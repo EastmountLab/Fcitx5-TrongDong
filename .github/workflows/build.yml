@@ -73,7 +73,7 @@ jobs:
       - name: Prepare Fcitx5 Prefab
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gettext meson ninja-build
+          sudo apt-get install -y build-essential extra-cmake-modules gettext meson ninja-build
           host=build-android/host
           git -C "$host" submodule update --init --recursive --depth 1 \
             lib/fcitx5/src/main/cpp/fcitx5 lib/fcitx5/src/main/cpp/prebuilt
