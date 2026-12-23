@@ -1,0 +1,217 @@
+#pragma once
+#include "wire-observer.h"
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <string>
+#include <vector>
+#include <sys/types.h>
+
+struct bpf_object;
+struct bpf_link;
+struct ring_buffer;
+
+namespace td {
+
+    struct EbpfWaylandTarget {
+        pid_t    pid         = 0; // actual client process, never compositor
+        uint64_t socketInode = 0; // accepted socket on compositor side
+        uint64_t clientInode = 0; // exact connected application socket
+        uint32_t keyboard    = 0; // wl_keyboard resource id in this client connection
+        uint32_t serial      = 0;
+        uint64_t generation  = 0; // changes on keyboard focus transitions
+    };
+
+    struct EbpfX11Target {
+        pid_t                      pid         = 0;
+        uint64_t                   socketInode = 0;
+        uint64_t                   clientInode = 0;
+        uint32_t                   window      = 0;
+        uint32_t                   root        = 0;
+        uint8_t                    extension   = 0; // 0 = core event; otherwise XInput2 extension opcode
+        uint16_t                   sequence    = 0;
+        uint64_t                   generation  = 0;
+        std::vector<unsigned char> xiEvent;
+    };
+
+    class EbpfWaylandObserver final {
+      public:
+        static EbpfWaylandObserver& instance();
+        int                          start();
+        bool                         focused(EbpfWaylandTarget& result);
+        bool                         stillFocused(const EbpfWaylandTarget& expected);
+        // The X11 focused window is supplied by GetInputFocus; the socket owner
+        // is determined solely by UNIX_DIAG_PEER and observed event delivery.
+        bool focusedX11(uint32_t window, uint32_t root, uint8_t xiExtension, EbpfX11Target& result);
+        bool stillFocusedX11(const EbpfX11Target& expected);
+        // Family of the connection whose server-side socket has this inode:
+        // 0 unknown, TD_EBPF_FAMILY_WAYLAND, TD_EBPF_FAMILY_X11. Used to
+        // classify sockets the shim inherited (WAYLAND_SOCKET) and never
+        // connected through the hooked connect().
+        uint32_t familyForInode(uint64_t inode);
+        // Monotonic epoch bumped whenever the focused Wayland or X11 target
+        // changes.  The daemon publishes it to the addon so a request can be
+        // rejected if focus moved between submission and execution.
+        uint64_t focusGeneration();
+        // Kernel-side drain observation: true when the client has read every
+        // byte the compositor sent and the stream ends on a message boundary.
+        bool nativeDrained(uint64_t clientInode);
+        // Wayland xdg_toplevel.set_app_id observed on the client socket.
+        std::string appIdForClientInode(uint64_t clientInode);
+        // app_id of the currently focused Wayland client (empty if unknown).
+        std::string focusedAppId();
+        // Account for bytes injected through SOCKMAP so nativeDrained waits
+        // for the client to consume them before the next burst.
+        void noteInjectedBytes(uint64_t clientInode, size_t bytes);
+        // Register/unregister a client socket inode for read-byte accounting.
+        void trackClientInode(uint64_t clientInode, int32_t pid = 0);
+        void untrackClientInode(uint64_t clientInode);
+        // Exclude the addon host (fcitx5) from focus candidates.  After the
+        // daemon migration getpid() is the daemon, not fcitx5.
+        void setExcludedPid(pid_t pid);
+        // The peer pid of a reported display socket is the compositor or X11
+        // server.  Learned from SO_PEERCRED on the received FD; no libwayland
+        // uprobe or private struct layout is involved.
+        void noteServerPid(pid_t pid, bool isX11);
+        // Create the connection immediately when the shim reports a display
+        // socket, without waiting for the periodic /proc refresh.
+        void noteClientSocket(uint64_t clientInode, int32_t pid, bool isX11);
+        // True once the worker has completed its first connection refresh:
+        // the UNIX_DIAG table and the focus cache are populated.
+        bool refreshedOnce();
+        void stop();
+
+        EbpfWaylandObserver(const EbpfWaylandObserver&)            = delete;
+        EbpfWaylandObserver& operator=(const EbpfWaylandObserver&) = delete;
+        EbpfWaylandObserver(EbpfWaylandObserver&&)                 = delete;
+        EbpfWaylandObserver& operator=(EbpfWaylandObserver&&)      = delete;
+
+      private:
+        EbpfWaylandObserver() = default;
+        ~EbpfWaylandObserver();
+
+        struct PendingWire {
+            uint32_t objectId   = 0;
+            uint32_t opcode     = 0;
+            uint32_t serial     = 0;
+            uint32_t format     = 0;
+            uint32_t keymapSize = 0;
+        };
+        struct Connection {
+            uint32_t                   pid              = 0;
+            bool                       isX11            = false;
+            uint32_t                   lastX11Window    = 0;
+            uint32_t                   lastX11Root      = 0;
+            uint8_t                    lastX11Extension = 0;
+            uint16_t                   lastX11Sequence  = 0;
+            std::vector<unsigned char> lastXiEvent;
+            uint64_t                   lastX11KeyboardNs = 0;
+            uint64_t                   lastX11Generation = 0;
+            bool                       boundaryKnown     = true;
+            bool                       atBoundary        = true;
+            size_t                     boundaryRemaining = 0;
+            size_t                     boundaryHeaderLen = 0;
+            unsigned char              boundaryHeader[8] = {};
+            uint64_t                   lastBytesNs       = 0;
+            uint64_t                   injectedBytes     = 0;
+            uint64_t                   clientInode       = 0;
+            std::vector<unsigned char> tail;
+            std::vector<unsigned char> rx;
+            std::vector<unsigned char> resync;
+            std::deque<PendingWire>    pendingWire;
+            uint32_t                   keyboardObjectId = 0;
+            uint32_t                   keymapFormat     = 0;
+            uint32_t                   keymapSize       = 0;
+            bool                       keymapKnown      = false;
+            int                        missed           = 0;
+        };
+        struct ClientParser {
+            uint32_t      remaining    = 0;
+            uint32_t      header_len   = 0;
+            unsigned char header[8]    = {};
+            uint32_t      object_id    = 0;
+            uint32_t      opcode       = 0xFFFFFFFFU;
+            uint32_t      size         = 0;
+            uint32_t      payload_len  = 0;
+            unsigned char payload[256] = {};
+            uint32_t      seat_ids[4]  = {};
+            uint32_t      seat_count   = 0;
+            uint32_t      xdg_wm_base_ids[4] = {};
+            uint32_t      xdg_wm_base_count  = 0;
+            uint32_t      xdg_surface_ids[16] = {};
+            uint32_t      xdg_surface_count   = 0;
+            uint32_t      xdg_toplevel_ids[16] = {};
+            uint32_t      xdg_toplevel_count   = 0;
+            char          app_id[128] = {};
+            uint64_t      lastUsed     = 0;
+        };
+        int               initialize();
+        void              run();
+        void              keyboardRun();
+        void              refreshLoop();
+        bool              refreshConnections();
+        void              onObservation(const td_wire_event& event);
+        void              onBytes(const td_wire_event& event);
+        void              onX11Bytes(Connection& conn, const td_wire_event& event);
+        void              updateBoundary(Connection& conn, const unsigned char* data, size_t length);
+        void              setBaselineLocked(uint64_t serverInode, uint64_t clientInode);
+        void              watchPid(pid_t pid);
+        void              watchDescendants(pid_t root);
+        void              processWaylandBytes(uint64_t inode, Connection& conn, int32_t tgid, const unsigned char* data, size_t length);
+        bool              tryProtocolResyncLocked(uint64_t inode, Connection& conn);
+        void              processClientBytes(uint64_t clientInode, int32_t tgid, const unsigned char* data, size_t length);
+        void              applyKeyboardMessageLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t opcode, uint32_t serial, uint32_t format, uint32_t keymapSize);
+        void              applyPendingWireLocked(uint64_t inode, Connection& conn);
+        static int        ringCallback(void* context, void* data, size_t size);
+
+        std::mutex        mutex_;
+        std::mutex        trackMutex_;
+        std::thread       worker_;
+        std::thread       keyboardThread_;
+        std::thread       refreshThread_;
+        std::atomic<bool> stop_{false};
+        // Bumped after every connection refresh; the daemon waits for the
+        // first one so its first emit does not race the initial UNIX_DIAG
+        // scan.
+        std::atomic<uint64_t>                    refreshCount_{0};
+        int                                      refreshRetries_ = 0;
+        bpf_object*                              object_         = nullptr;
+        ring_buffer*                             ring_           = nullptr;
+        ring_buffer*                             keyboardRing_   = nullptr;
+        std::vector<bpf_link*>                   links_;
+        int                                      watcherFd_        = -1;
+        int                                      lostFd_           = -1;
+        int                                      lostReasonsFd_    = -1;
+        int                                      sentBytesFd_      = -1;
+        int                                      readBytesFd_      = -1;
+        int                                      trackedInodesFd_  = -1;
+        int                                      trackedTgidsFd_   = -1;
+        int                                      trackedServersFd_ = -1;
+        int                                      clientCaptureFd_  = -1;
+        pid_t                                    compositor_       = 0;
+        pid_t                                    x11Server_        = 0;
+        uint64_t                                 lostCount_        = 0;
+        uint64_t                                 focusGeneration_  = 0;
+        EbpfWaylandTarget                       focused_;
+        std::unordered_map<uint64_t, Connection> connections_;
+        struct UnknownBytes {
+            int32_t                    tgid     = 0;
+            bool                       overflow = false;
+            std::vector<unsigned char> data;
+        };
+        std::unordered_map<uint64_t, UnknownBytes> unknownBytes_;
+        std::unordered_map<uint64_t, ClientParser> clientParsers_;
+        std::atomic<bool>                          refreshRequested_{false};
+        std::atomic<pid_t>                         excludedPid_{0};
+        std::unordered_set<uint64_t>               trackedClientInodes_;
+        std::unordered_map<uint64_t, int32_t>      trackedClientPids_;
+        std::unordered_set<uint64_t>               trackedServerInodes_;
+        std::unordered_set<uint64_t>               baselineSet_;
+        std::unordered_set<uint64_t>               boundaryLost_;
+    };
+} // namespace td

@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "addon.hpp"
+#if TD_WITH_EBPF
+#include "ebpf/client.hpp"
+#endif
+#include "log.hpp"
+#include <cerrno>
+#include <fcitx-utils/utf8.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/instance.h>
+#include <string_view>
+#include <chrono>
+
+namespace td::frontend {
+using namespace fcitx;
+
+bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool explicitEcho) {
+    if (s.applying) {
+        return false;
+    }
+    auto f = frame(ic, s, explicitEcho);
+#if TD_WITH_EBPF
+    markDaemonAvailability(f, s);
+    const auto origin = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
+#endif
+    TdPlan p;
+    const int stepRc = td_step_bridge(engine_.get(), s.policy.get(), &f, k, &p);
+    if (stepRc == 0) {
+        TD_ERROR("delivery: core did not produce an edit plan");
+        return false;
+    }
+    if (p.wait_snapshot && !p.replace_selection) {
+        if (wait) {
+            *wait = true;
+        }
+        return false;
+    }
+    if (p.commit_len > sizeof(p.commit) || p.preedit_len > sizeof(p.preedit) ||
+        p.suggestions_len > sizeof(p.suggestions)) {
+        TD_ERROR("delivery: edit plan exceeds frontend buffer bounds");
+        clear(ic, s);
+        return false;
+    }
+    struct Guard {
+        TdEngine* engine;
+        InputContext& ic;
+        Context& s;
+        ~Guard() {
+            s.applying = false;
+            if (s.observedWhileApplying && s.enabled && ic.hasFocus()) {
+                auto f = frame(ic, s);
+                td_observe(engine, s.policy.get(), &f);
+            }
+            s.observedWhileApplying = false;
+        }
+    } guard{engine_.get(), ic, s};
+    s.applying = true;
+#if TD_WITH_EBPF
+    const auto lane = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
+    // Official Preedit/Surrounding plans stay in Fcitx, including a final
+    // Surrounding echo that arrives after the daemon becomes available.
+    if (p.from_ebpf) {
+        if (origin == Lane::Ebpf && lane == Lane::Ebpf && requestedMode(&ic) == Mode::Ebpf &&
+            !p.surrounding_edit && !p.erase_after && !p.preedit_len) {
+            return applyEbpf(ic, s, p);
+        }
+        clear(ic, s);
+        return false;
+    }
+#endif
+    const bool replacesText = p.surrounding_edit || p.erase || p.erase_after || p.replace_selection;
+    const auto consumed =
+        replacesText ? applySurrounding(ic, s, f, p, explicitEcho) : applyPreedit(ic, s, p);
+    if (consumed && p.wait_snapshot) {
+        if (wait)
+            *wait = true;
+        dispatchAfterFrontendUpdate(ic, s, s.observedWhileApplying);
+        return false; // Queue this key until the cleared selection is confirmed.
+    }
+    return consumed;
+}
+
+#if TD_WITH_EBPF
+bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p) {
+    if (p.erase == 0 && p.commit_len == 0) {
+        return p.consume != 0;
+    }
+    auto& client = td::EbpfClient::instance();
+    std::u32string text;
+    const std::string_view commit(p.commit, p.commit_len);
+    for (const uint32_t ch : fcitx::utf8::MakeUTF8CharRange(commit)) {
+        text.push_back(static_cast<char32_t>(ch));
+    }
+    const uint64_t requestId = client.nextRequestId();
+    s.ebpfRequestId = requestId;
+    s.ebpfLastInjectionNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    s.ebpfEcho.clear();
+    // Frontends other than native Wayland text-input echo synthetic keys back
+    // through Fcitx. Track the exact press sequence the daemon is about to
+    // emit so those echoes can be ignored instead of retyped.
+    if (ic.frontendName() != "wayland_v2") {
+        for (uint32_t i = 0; i < p.erase; ++i)
+            s.ebpfEcho.push_back(8U);
+        for (const uint32_t ch : fcitx::utf8::MakeUTF8CharRange(commit))
+            s.ebpfEcho.push_back(ch);
+    }
+    auto icRef = ic.watch();
+    const bool started =
+        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId](int result) {
+            if (shuttingDown_.load(std::memory_order_acquire)) {
+                return;
+            }
+            ebpfDispatcher_.schedule([this, icRef, requestId, result] {
+                if (!icRef.isValid()) {
+                    return;
+                }
+                auto* ic = icRef.get();
+                auto& s = *ic->propertyFor(&factory_);
+                if (s.ebpfRequestId != requestId) {
+                    return;
+                }
+                s.ebpfRequestId = 0;
+                if (result != 0) {
+                    s.ebpfEcho.clear();
+                    TD_WARN("delivery: daemon edit failed (status=" << result << ")");
+                    clear(*ic, s);
+                    updateLane(*ic, s, true);
+                    if (canEdit(*ic, s) && requestedMode(ic) == Mode::Ebpf) {
+                        const auto* notice = result == -ETIMEDOUT ? "Trống Đồng: daemon timed out"
+                                             : result == -ECONNRESET
+                                                 ? "Trống Đồng: daemon disconnected"
+                                                 : "Trống Đồng: edit was not completed";
+                        instance_->showCustomInputMethodInformation(ic, label(notice));
+                    }
+                    return;
+                }
+                if (s.enabled && ic->hasFocus()) {
+                    drainKeys(*ic, s);
+                    updateLane(*ic, s);
+                }
+            });
+        });
+    if (!started) {
+        TD_WARN("delivery: daemon did not accept the edit request");
+        s.ebpfRequestId = 0;
+        s.ebpfEcho.clear();
+        clear(ic, s);
+        return false;
+    }
+    return p.consume != 0;
+}
+#endif
+
+} // namespace td::frontend

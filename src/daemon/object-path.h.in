@@ -1,0 +1,2 @@
+#pragma once
+#define TD_EBPF_OBJECT_PATH "@TD_EBPF_OBJECT_PATH@"

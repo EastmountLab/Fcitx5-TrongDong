@@ -1,0 +1,6 @@
+[wrap-git]
+directory = utf8proc
+url = https://github.com/JuliaStrings/utf8proc.git
+revision = 79cdd5ab40c79afa559f689ffc13b76812dee1ac
+depth = 1
+patch_directory = utf8proc

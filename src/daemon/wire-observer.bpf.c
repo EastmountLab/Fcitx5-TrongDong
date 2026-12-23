@@ -1,0 +1,558 @@
+/* Observe the Wayland server's actual successful sends, and identify
+ * wl_keyboard events at the libwayland-server dispatch boundary.
+ * Does not modify socket traffic or compositor memory.
+ */
+#include "wire-observer.h"
+#include <linux/bpf.h>
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_tracing.h>
+#include <bpf/bpf_core_read.h>
+
+/* PT_REGS_PARM* needs a struct pt_regs definition, which normally comes from
+ * vmlinux.h. This object only reads the argument registers of a uprobe, so the
+ * minimal kernel layout is declared here for the architectures enabled in Meson.
+ * Offsets match the kernel's struct pt_regs; nothing else is read. The x86_64
+ * layout is the default so editors and clangd (which do not pass the target
+ * define) still parse this file; Meson sets __TARGET_ARCH_*.
+ */
+#if defined(__TARGET_ARCH_arm64)
+struct pt_regs {
+    unsigned long regs[31];
+    unsigned long sp, pc, pstate;
+};
+#elif defined(__TARGET_ARCH_riscv)
+struct pt_regs {
+    unsigned long epc, ra, sp, gp, tp, t0, t1, t2, s0, s1;
+    unsigned long a0, a1, a2, a3, a4, a5, a6, a7;
+    unsigned long s2, s3, s4, s5, s6, s7, s8, s9, s10, s11;
+    unsigned long t3, t4, t5, t6;
+};
+#else
+struct pt_regs {
+    unsigned long r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8;
+    unsigned long rax, rcx, rdx, rsi, rdi;
+    unsigned long orig_rax, rip, cs, eflags, rsp, ss;
+};
+#endif
+
+/* Processes whose sends are observed: the Wayland compositor (learned from
+ * the libwayland-server uprobe) and the X11 server (registered by the
+ * observer). The socket inode is resolved from the fd in the kernel, so the
+ * observer never has to read the server's /proc/<pid>/fd, which is
+ * unreadable when the server is non-dumpable (kwin_wayland carries
+ * cap_sys_nice). */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 64);
+    __type(key, __u32);
+    __type(value, __u8);
+} watched_tgids SEC(".maps");
+
+/* Minimal CO-RE view of the task's fd table, used to map an fd to the socket
+ * inode without reading /proc. Field names are resolved against the kernel
+ * BTF at load time. */
+struct task_struct {
+    struct files_struct* files;
+} __attribute__((preserve_access_index));
+
+struct files_struct {
+    struct fdtable* fdt;
+} __attribute__((preserve_access_index));
+
+struct fdtable {
+    struct file** fd;
+} __attribute__((preserve_access_index));
+
+struct file {
+    struct inode* f_inode;
+} __attribute__((preserve_access_index));
+
+struct inode {
+    unsigned long i_ino;
+} __attribute__((preserve_access_index));
+
+static __always_inline __u64 fd_inode(__s32 fd) {
+    if (fd < 0)
+        return 0;
+    struct task_struct* task = (struct task_struct*)bpf_get_current_task();
+    if (!task)
+        return 0;
+    struct files_struct* files = BPF_CORE_READ(task, files);
+    if (!files)
+        return 0;
+    struct fdtable* fdt = BPF_CORE_READ(files, fdt);
+    if (!fdt)
+        return 0;
+    struct file** fds = BPF_CORE_READ(fdt, fd);
+    if (!fds)
+        return 0;
+    struct file* file = NULL;
+    if (bpf_core_read(&file, sizeof(file), &fds[fd]))
+        return 0;
+    if (!file)
+        return 0;
+    struct inode* inode = BPF_CORE_READ(file, f_inode);
+    if (!inode)
+        return 0;
+    return BPF_CORE_READ(inode, i_ino);
+}
+
+struct inflight_send {
+    __u64 user_msg;
+    __u64 user_iov_len;
+    __u32 kind;
+    __u64 inode;
+    __u32 tgid;
+    __s32 fd;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, struct inflight_send);
+} inflight SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, struct inflight_send);
+} inflight_client SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, TD_WIRE_RING_BYTES);
+} observations SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, TD_WIRE_KEYBOARD_RING_BYTES);
+} keyboard_events SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} lost_events SEC(".maps");
+
+/* Reserve failures cannot publish to the ring they failed to reserve on, so
+ * they are counted per inode here and drained by user space each poll. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u32);
+} lost_reasons SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} lost_by_inode SEC(".maps");
+
+/* Kernel-side byte accounting used to replace FD-dependent FIONREAD drain
+ * checks.  server_sent_bytes is keyed by the compositor/X11 server-side
+ * socket inode; client_read_bytes is keyed by the application-side socket
+ * inode.  tracked_client_inodes is populated by the daemon when a socket is
+ * registered in SOCKHASH. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} tracked_client_inodes SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} client_request_inodes SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} tracked_server_inodes SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u32);
+    __type(value, __u64);
+} tracked_client_tgids SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} server_sent_bytes SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} client_read_bytes SEC(".maps");
+
+struct inflight_read {
+    __u64 inode;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, struct inflight_read);
+} inflight_reads SEC(".maps");
+
+/* A loss is reported as a ringbuf event carrying the affected inode, so the
+ * observer can drop cached state for exactly that connection instead of
+ * invalidating every client on any unrelated loss. */
+static __always_inline void lost(__u64 inode, __u32 reason) {
+    __u64* n = bpf_map_lookup_elem(&lost_by_inode, &inode);
+    if (n)
+        __sync_fetch_and_add(n, 1);
+    else
+        bpf_map_update_elem(&lost_by_inode, &inode, (__u64[]){1}, BPF_ANY);
+    __u32* r = bpf_map_lookup_elem(&lost_reasons, &inode);
+    if (r)
+        __sync_fetch_and_or(r, 1U << reason);
+    else {
+        __u32 value = 1U << reason;
+        bpf_map_update_elem(&lost_reasons, &inode, &value, BPF_ANY);
+    }
+}
+
+/* Raw tracepoints (raw_tp/sys_enter, raw_tp/sys_exit) avoid tracefs, which
+ * is root-only: libbpf cannot read the tracepoint ids there without
+ * CAP_DAC_READ_SEARCH. The raw tracepoint context carries the pt_regs pointer
+ * and the syscall number (enter) or return value (exit). */
+#if defined(__TARGET_ARCH_x86)
+#define TD_NR_READ     0
+#define TD_NR_WRITE    1
+#define TD_NR_READV    19
+#define TD_NR_WRITEV   20
+#define TD_NR_SENDTO   44
+#define TD_NR_RECVFROM 45
+#define TD_NR_SENDMSG  46
+#define TD_NR_RECVMSG  47
+#elif defined(__TARGET_ARCH_arm64) || defined(__TARGET_ARCH_riscv)
+#define TD_NR_READ     63
+#define TD_NR_WRITE    64
+#define TD_NR_READV    65
+#define TD_NR_WRITEV   66
+#define TD_NR_SENDTO   206
+#define TD_NR_RECVFROM 207
+#define TD_NR_SENDMSG  211
+#define TD_NR_RECVMSG  212
+#else
+#error "unsupported architecture"
+#endif
+
+struct user_iov {
+    void* base;
+    __u64 len;
+};
+struct user_msghdr {
+    void*            name;
+    __u32            name_len;
+    __u32            _pad;
+    struct user_iov* iov;
+    __u64            iov_len;
+    void*            control;
+    __u64            control_len;
+    __u32            flags;
+    __u32            _pad2;
+};
+
+/* Capture the successful byte count from the syscall's exit tracepoint.
+ * Wayland usually uses sendmsg; Xorg commonly uses writev. Some servers
+ * use write/sendto. All four paths feed the same per-connection observer. */
+enum {
+    TD_MSGHDR = 1,
+    TD_IOVEC  = 2,
+    TD_DIRECT = 3
+};
+
+static __always_inline int record_enter(struct pt_regs* regs, __u32 kind) {
+    __u64 task = bpf_get_current_pid_tgid();
+    __u32 tgid = (__u32)(task >> 32);
+    if (!bpf_map_lookup_elem(&watched_tgids, &tgid) && !bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
+        return 0;
+    __s32 fd    = (__s32)PT_REGS_PARM1(regs);
+    __u64 inode = fd_inode(fd);
+    if (!inode || !bpf_map_lookup_elem(&tracked_server_inodes, &inode))
+        return 0;
+    struct inflight_send item = {
+        .user_msg     = (__u64)PT_REGS_PARM2(regs),
+        .user_iov_len = (__u64)PT_REGS_PARM3(regs),
+        .kind         = kind,
+        .inode        = inode,
+        .tgid         = tgid,
+        .fd           = fd,
+    };
+    bpf_map_update_elem(&inflight, &task, &item, BPF_ANY);
+    return 0;
+}
+
+static __always_inline int emit_chunks(const struct inflight_send* item, __u64 address, __u64 length, __u32 event_kind) {
+    __u64 remaining = length;
+    for (int chunk = 0; chunk < TD_WIRE_MAX_CHUNKS; ++chunk) {
+        if (!remaining)
+            break;
+        __u32                    size  = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
+        struct td_wire_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
+        if (!event) {
+            lost(item->inode, 1);
+            return -1;
+        }
+        __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
+        event->kind         = event_kind;
+        event->tgid         = item->tgid;
+        event->fd           = item->fd;
+        event->inode        = item->inode;
+        event->timestamp_ns = bpf_ktime_get_ns();
+        event->length       = size;
+        if (bpf_probe_read_user(event->data, size, (const void*)(address + length - remaining))) {
+            bpf_ringbuf_discard(event, 0);
+            lost(item->inode, 2);
+            return -1;
+        }
+        bpf_ringbuf_submit(event, 0);
+        remaining -= size;
+    }
+    /* A send longer than the chunk budget is truncated: the head chunks are
+     * still usable for prefix matching, but the connection's reassembly
+     * buffer must be reset so the next send starts on a message boundary. */
+    if (remaining)
+        lost(item->inode, 3);
+    return 0;
+}
+
+static __always_inline int emit_client_chunks(const struct inflight_send* item, __u64 address, __u64 length) {
+    __u64 remaining = length;
+    for (int chunk = 0; chunk < 8; ++chunk) {
+        if (!remaining)
+            break;
+        __u32                    size  = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
+        struct td_wire_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
+        if (!event)
+            return 0;
+        __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
+        event->kind         = TD_WIRE_CLIENT_BYTES;
+        event->tgid         = item->tgid;
+        event->inode        = item->inode;
+        event->length       = size;
+        event->timestamp_ns = bpf_ktime_get_ns();
+        if (bpf_probe_read_user(event->data, size, (const void*)(address + length - remaining))) {
+            bpf_ringbuf_discard(event, 0);
+            return 0;
+        }
+        bpf_ringbuf_submit(event, 0);
+        remaining -= size;
+    }
+    return 0;
+}
+
+static __always_inline int emit_inflight(const struct inflight_send* item, __u64 ret, __u32 event_kind) {
+    __u64 remaining = ret;
+    if (item->kind == TD_DIRECT)
+        return emit_chunks(item, item->user_msg, remaining, event_kind);
+
+    struct user_iov* iov_ptr   = (struct user_iov*)item->user_msg;
+    __u64            iov_count = item->user_iov_len;
+    if (item->kind == TD_MSGHDR) {
+        struct user_msghdr msg = {};
+        if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item->user_msg)) {
+            lost(item->inode, 4);
+            return 0;
+        }
+        iov_ptr   = msg.iov;
+        iov_count = msg.iov_len;
+    }
+    if (!iov_ptr || !iov_count)
+        return 0;
+    if (iov_count > 256) {
+        lost(item->inode, 5);
+        return 0;
+    }
+    /* Bounded capture: never silently report a truncated send as complete. */
+#pragma clang loop unroll(disable)
+    for (int i = 0; i < 2; ++i) {
+        if ((__u64)i >= iov_count || !remaining)
+            break;
+        struct user_iov iov = {};
+        if (bpf_probe_read_user(&iov, sizeof(iov), iov_ptr + i)) {
+            lost(item->inode, 6);
+            return 0;
+        }
+        __u64 bytes = iov.len < remaining ? iov.len : remaining;
+        if (emit_chunks(item, (__u64)iov.base, bytes, event_kind) < 0)
+            return 0;
+        remaining -= bytes;
+    }
+    if (remaining)
+        lost(item->inode, 7);
+    return 0;
+}
+
+static __always_inline int record_exit(long ret) {
+    __u64                 task   = bpf_get_current_pid_tgid();
+    struct inflight_send* active = bpf_map_lookup_elem(&inflight, &task);
+    if (!active)
+        return 0;
+    struct inflight_send item = *active;
+    bpf_map_delete_elem(&inflight, &task);
+    if (ret <= 0)
+        return 0;
+    __u64* sent = bpf_map_lookup_elem(&server_sent_bytes, &item.inode);
+    if (sent) {
+        __sync_fetch_and_add(sent, (__u64)ret);
+    } else {
+        __u64 initial = (__u64)ret;
+        if (bpf_map_update_elem(&server_sent_bytes, &item.inode, &initial, BPF_ANY) != 0)
+            lost(item.inode, 8);
+    }
+    return emit_inflight(&item, (__u64)ret, TD_WIRE_BYTES);
+}
+
+static __always_inline int record_read_enter(struct pt_regs* regs) {
+    __u64 task = bpf_get_current_pid_tgid();
+    __u32 tgid = (__u32)(task >> 32);
+    if (!bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
+        return 0;
+    __s32 fd    = (__s32)PT_REGS_PARM1(regs);
+    __u64 inode = fd_inode(fd);
+    if (!inode || !bpf_map_lookup_elem(&tracked_client_inodes, &inode))
+        return 0;
+    struct inflight_read item = {.inode = inode};
+    bpf_map_update_elem(&inflight_reads, &task, &item, BPF_ANY);
+    return 0;
+}
+
+static __always_inline int record_read_exit(long ret) {
+    __u64                 task = bpf_get_current_pid_tgid();
+    struct inflight_read* item = bpf_map_lookup_elem(&inflight_reads, &task);
+    if (!item)
+        return 0;
+    __u64 inode = item->inode;
+    bpf_map_delete_elem(&inflight_reads, &task);
+    if (ret <= 0)
+        return 0;
+    __u64* read = bpf_map_lookup_elem(&client_read_bytes, &inode);
+    if (read) {
+        __sync_fetch_and_add(read, (__u64)ret);
+    } else {
+        __u64 initial = (__u64)ret;
+        if (bpf_map_update_elem(&client_read_bytes, &inode, &initial, BPF_ANY) != 0)
+            lost(inode, 9);
+    }
+    return 0;
+}
+
+SEC("raw_tp/sys_enter")
+int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
+    struct pt_regs regs;
+    if (bpf_probe_read_kernel(&regs, sizeof(regs), (const void*)ctx->args[0]))
+        return 0;
+    const long syscall_nr = (long)ctx->args[1];
+    if (syscall_nr == TD_NR_SENDMSG)
+        return record_enter(&regs, TD_MSGHDR);
+    if (syscall_nr == TD_NR_WRITEV)
+        return record_enter(&regs, TD_IOVEC);
+    if (syscall_nr == TD_NR_WRITE || syscall_nr == TD_NR_SENDTO)
+        return record_enter(&regs, TD_DIRECT);
+    if (syscall_nr == TD_NR_READ || syscall_nr == TD_NR_READV || syscall_nr == TD_NR_RECVFROM || syscall_nr == TD_NR_RECVMSG)
+        return record_read_enter(&regs);
+    return 0;
+}
+SEC("raw_tp/sys_exit")
+int td_sys_exit(struct bpf_raw_tracepoint_args* ctx) {
+    const long ret = (long)ctx->args[1];
+    record_exit(ret);
+    record_read_exit(ret);
+    return 0;
+}
+
+SEC("raw_tp/sys_enter")
+int td_client_write_enter(struct bpf_raw_tracepoint_args* ctx) {
+    struct pt_regs regs;
+    if (bpf_probe_read_kernel(&regs, sizeof(regs), (const void*)ctx->args[0]))
+        return 0;
+    const long syscall_nr = (long)ctx->args[1];
+    __u32      kind       = 0;
+    if (syscall_nr == TD_NR_SENDMSG)
+        kind = TD_MSGHDR;
+    else if (syscall_nr == TD_NR_WRITEV)
+        kind = TD_IOVEC;
+    else if (syscall_nr == TD_NR_WRITE || syscall_nr == TD_NR_SENDTO)
+        kind = TD_DIRECT;
+    else
+        return 0;
+    const __u64 task = bpf_get_current_pid_tgid();
+    const __u32 tgid = (__u32)(task >> 32);
+    if (!bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
+        return 0;
+    const __s32 fd    = (__s32)PT_REGS_PARM1(&regs);
+    const __u64 inode = fd_inode(fd);
+    if (!inode || !bpf_map_lookup_elem(&tracked_client_inodes, &inode))
+        return 0;
+    if (!bpf_map_lookup_elem(&client_request_inodes, &inode))
+        return 0;
+    struct inflight_send item = {
+        .user_msg     = (__u64)PT_REGS_PARM2(&regs),
+        .user_iov_len = (__u64)PT_REGS_PARM3(&regs),
+        .kind         = kind,
+        .inode        = inode,
+        .tgid         = tgid,
+        .fd           = fd,
+    };
+    bpf_map_update_elem(&inflight_client, &task, &item, BPF_ANY);
+    return 0;
+}
+
+SEC("raw_tp/sys_exit")
+int td_client_write_exit(struct bpf_raw_tracepoint_args* ctx) {
+    const long            ret    = (long)ctx->args[1];
+    const __u64           task   = bpf_get_current_pid_tgid();
+    struct inflight_send* active = bpf_map_lookup_elem(&inflight_client, &task);
+    if (!active)
+        return 0;
+    struct inflight_send item = *active;
+    bpf_map_delete_elem(&inflight_client, &task);
+    if (ret <= 0)
+        return 0;
+    __u64 remaining = (__u64)ret;
+    if (item.kind == TD_DIRECT) {
+        emit_client_chunks(&item, item.user_msg, remaining);
+        return 0;
+    }
+    struct user_iov* iov_ptr   = (struct user_iov*)item.user_msg;
+    __u64            iov_count = item.user_iov_len;
+    if (item.kind == TD_MSGHDR) {
+        struct user_msghdr msg = {};
+        if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item.user_msg))
+            return 0;
+        iov_ptr   = msg.iov;
+        iov_count = msg.iov_len;
+    }
+    if (!iov_ptr || !iov_count)
+        return 0;
+    for (int i = 0; i < 2 && iov_count; ++i) {
+        if ((__u64)i >= iov_count || !remaining)
+            break;
+        struct user_iov iov = {};
+        if (bpf_probe_read_user(&iov, sizeof(iov), iov_ptr + i))
+            return 0;
+        __u64 bytes = iov.len < remaining ? iov.len : remaining;
+        emit_client_chunks(&item, (__u64)iov.base, bytes);
+        remaining -= bytes;
+    }
+    return 0;
+}
+
+char LICENSE[] SEC("license") = "GPL";

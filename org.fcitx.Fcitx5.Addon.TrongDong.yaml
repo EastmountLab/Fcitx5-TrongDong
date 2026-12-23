@@ -1,0 +1,61 @@
+app-id: org.fcitx.Fcitx5.Addon.TrongDong
+branch: stable
+runtime: org.fcitx.Fcitx5
+runtime-version: stable
+sdk: org.kde.Sdk//6.11
+build-extension: true
+separate-locales: false
+
+build-options:
+  prefix: /app/addons/TrongDong
+  env:
+    CMAKE_PREFIX_PATH: /app
+  strip: true
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - '*.a'
+
+modules:
+  - name: trongdong
+    buildsystem: meson
+    run-tests: true
+    config-opts:
+      - --libdir=lib
+      - --wrap-mode=nodownload
+      - -Dfcitx5=enabled
+      - -Ddictionary_gui=enabled
+      - -Debpf=disabled
+      - -Dbundled_utf8proc=true
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - .git
+          - .flatpak-builder
+          - build
+          - build-flatpak
+          - build-android
+          - build-android-test
+          - android
+          - stage
+          - src/shim
+          - src/ebpf
+          - subprojects/bronzecore
+          - subprojects/packagecache
+          - subprojects/utf8proc
+          - subprojects/.wraplock
+      - type: git
+        url: https://github.com/EastmountLab/BronzeCore.git
+        # Keep in sync with subprojects/bronzecore.wrap.
+        commit: 55eb223c111ef477a9a08898daae328796b163e2
+        dest: subprojects/bronzecore
+      - type: git
+        url: https://github.com/JuliaStrings/utf8proc.git
+        commit: 79cdd5ab40c79afa559f689ffc13b76812dee1ac
+        dest: subprojects/utf8proc
+      - type: file
+        path: subprojects/packagefiles/utf8proc/meson.build
+        dest: subprojects/utf8proc

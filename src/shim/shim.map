@@ -1,0 +1,8 @@
+/* The shim only interposes the syscall wrappers it needs. */
+{
+global:
+    connect;
+    recvmsg;
+local:
+    *;
+};

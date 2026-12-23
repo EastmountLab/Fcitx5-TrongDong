@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "backspace.hpp"
+#include "cold_start.hpp"
+#include "completion.hpp"
+#include "echo.hpp"
+#include "plan.hpp"
+#include "reopen.hpp"
+#include "segment.hpp"
+#include "state.hpp"
+#include "word.hpp"
+
+namespace td {
+namespace {
+enum class SnapshotStatus { Ready, Handled, Invalid };
+
+SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f,
+                               const std::optional<Snapshot>& snap, uint32_t key, TdPlan& plan) {
+    if (c.echo && snap && c.matches(*snap)) {
+        c.confirmEcho();
+    } else if (c.echo) {
+        const bool waiting = earlierCompletion(c, f) ||
+                             (snap ? c.matchesEarlierEcho(*snap) : !(f.flags & TD_SURROUNDING));
+        // A queued boundary must not slip past a word whose replacement is
+        // still in flight. Modifier/navigation commands remain immediate.
+        if (waiting && (printable(key) || key == 8 || key == TD_ESCAPE)) {
+            if (!c.lane)
+                c.codec = e.outputCodec(f);
+            // Some frontends do not publish a new snapshot after a bare
+            // deletion. A following literal append can elicit its echo
+            // without using the predicted snapshot as authority to delete.
+            const bool deleteOnly = c.echo->start == c.echo->end && !c.echo->beforeDelete.empty();
+            if (!c.echo->positioned && (!(f.flags & TD_SERIAL_ECHO) || deleteOnly) &&
+                appendWhileAwaitingEcho(e, c, key, plan))
+                return SnapshotStatus::Handled;
+            plan.wait_snapshot = 1;
+            return SnapshotStatus::Handled;
+        }
+        c.clear();
+        return SnapshotStatus::Invalid;
+    } else if (c.lane == Lane::Surrounding && (!snap || !c.matches(*snap))) {
+        c.clear();
+        return SnapshotStatus::Invalid;
+    }
+    return SnapshotStatus::Ready;
+}
+} // namespace
+
+void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPlan& plan) {
+    if (!focused(f) || key == TD_DISCARD) {
+        c.clear();
+        return;
+    }
+    c.appChanged(f);
+#if TD_WITH_EBPF
+    c.graphemeErase = e.graphemeErase(f);
+    // A composition from a lost session cannot be transferred to a fallback lane.
+    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane == Lane::Ebpf)
+        c.clear();
+#endif
+    const auto snap = snapshot(f);
+    bool invalidated = false;
+    if (c.epoch != e.epoch) {
+        if (c.lane == Lane::Preedit && hasPreedit(f))
+            append(plan, c.owned);
+        invalidated = c.lane == Lane::Surrounding;
+        c.clear();
+        c.epoch = e.epoch;
+    }
+    if (c.cold && !e.wantsSurrounding(f)) {
+        c.clear();
+#if TD_WITH_EBPF
+        // When the daemon returns, don't reinterpret a raw prefix that the
+        // app hasn't acknowledged yet. Explicit mode changes still reset it.
+        c.literal = e.requested(f) == 2 && !(f.flags & TD_DAEMON_UNAVAILABLE);
+#endif
+    }
+    if (c.literal) {
+        if (nonWord(key) && key != 8)
+            c.literal = false;
+        return;
+    }
+    if (!invalidated && continueCompletion(e, c, f, key, plan))
+        return;
+    const bool moved =
+        !invalidated && !c.echo && c.lane == Lane::Surrounding && snap && c.cursor != snap->cursor;
+    switch (refreshSnapshot(e, c, f, snap, key, plan)) {
+    case SnapshotStatus::Handled:
+        return;
+    case SnapshotStatus::Invalid:
+        invalidated = true;
+        break;
+    case SnapshotStatus::Ready:
+        break;
+    }
+    if (c.lane == Lane::Preedit && !hasPreedit(f)) {
+        append(plan, c.owned);
+        c.clear();
+        return;
+    }
+    if (!c.lane)
+        c.codec = e.outputCodec(f);
+    if (!invalidated && !c.lane && !c.echo && e.wantsSurrounding(f) &&
+        continueColdStart(e, c, f, snap, key, plan))
+        return;
+    const auto lane = e.delivery(c, f);
+    if (lane == Lane::Surrounding && !c.lane && snap && (!invalidated || moved) &&
+        reopenWord(e, c, *snap, f.flags & TD_COMMIT_CURSOR, key, plan))
+        return;
+    if (invalidated || lane == Lane::Pass)
+        return;
+#if TD_WITH_EBPF
+    plan.from_ebpf = lane == Lane::Ebpf;
+#endif
+    if (key == 8 && planOutputBackspace(e, c, lane, snap, plan))
+        return;
+    if (e.autoSegment && !c.outputEdited) {
+        segmentStep(e, c, lane, snap, key, plan);
+        return;
+    }
+    wordStep(e, c, lane, snap, key, plan);
+}
+
+} // namespace td

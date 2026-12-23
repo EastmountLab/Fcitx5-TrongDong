@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "state.hpp"
+
+namespace td {
+bool continueColdStart(const TdEngine&, TdContext&, const TdFrame&, const std::optional<Snapshot>&,
+                       uint32_t key, TdPlan&);
+} // namespace td

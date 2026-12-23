@@ -1,0 +1,9 @@
+/build*/
+/stage/
+/subprojects/bronzecore/
+/subprojects/packagecache/
+/subprojects/.wraplock
+
+/.flatpak-builder/
+
+/subprojects/utf8proc/

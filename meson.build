@@ -1,0 +1,247 @@
+project('trongdong', 'c', 'cpp', version : '0.1.0', meson_version : '>=1.3',
+  default_options : ['cpp_std=c++20', 'buildtype=release', 'b_ndebug=false'])
+is_android = host_machine.system() == 'android'
+if is_android
+  subdir('android')
+else
+  fcitx = dependency('Fcitx5Core', version: '>=5.1.11', required: get_option('fcitx5'))
+endif
+if fcitx.found()
+  bc = subproject('bronzecore', default_options: ['default_library=static', 'b_staticpic=true'])
+  bc_dep = bc.get_variable('bronzecore_dep')
+  bc_dictionary = bc.get_variable('common_dictionary')
+  bc_dictionary_license = bc.get_variable('common_dictionary_notices')[1]
+  adir = get_option('fcitx_addon_dir')
+  if adir == ''
+    adir = get_option('libdir') / 'fcitx5'
+  endif
+  ddir = get_option('fcitx_data_dir')
+  if ddir == ''
+    ddir = get_option('datadir') / 'fcitx5'
+  endif
+  if is_android or get_option('bundled_utf8proc')
+    unicode = subproject('utf8proc').get_variable('utf8proc_dep')
+  else
+    unicode = dependency('libutf8proc')
+  endif
+  td_sys_deps = [dependency('threads')]
+  foreach dep : ['dl', 'm']
+    td_sys_deps += meson.get_compiler('cpp').find_library(dep, required: false)
+  endforeach
+  ebpf_enabled = false
+  ebpf_opt = get_option('ebpf')
+  if ebpf_opt.allowed() and host_machine.system() == 'linux'
+    libbpf = dependency('libbpf', required: false)
+    xcb = dependency('xcb', required: false)
+    xcb_xinput = dependency('xcb-xinput', required: false)
+    xcb_xtest = dependency('xcb-xtest', required: false)
+    bpf_clang = find_program('clang', 'clang-21', 'clang-20', 'clang-19', 'clang-18',
+                             'clang-17', required: false)
+    ebpf_enabled = libbpf.found() and xcb.found() and xcb_xinput.found() and xcb_xtest.found() and bpf_clang.found()
+  endif
+  td_feature_args = ['-DTD_WITH_EBPF=' + (ebpf_enabled ? '1' : '0')]
+  td_includes = [include_directories('src', 'src/policy')]
+  if ebpf_enabled
+    td_includes += [include_directories('src/ebpf')]
+  endif
+  policy_sources = files(
+    'src/policy/backspace.cpp',
+    'src/policy/canonical.cpp',
+    'src/policy/codec.cpp',
+    'src/policy/completion.cpp',
+    'src/policy/cold_start.cpp',
+    'src/policy/configure.cpp',
+    'src/policy/dictionary.cpp',
+    'src/policy/echo.cpp',
+    'src/policy/keymap.cpp',
+    'src/policy/lexicon.cpp',
+    'src/policy/plan.cpp',
+    'src/policy/profiles.cpp',
+    'src/policy/reopen.cpp',
+    'src/policy/runtime.cpp',
+    'src/policy/segment.cpp',
+    'src/policy/snapshot.cpp',
+    'src/policy/state.cpp',
+    'src/policy/step.cpp',
+    'src/policy/word.cpp',
+    'src/policy/word_file.cpp',
+  )
+  addon_sources = files(
+    'src/config/app_profiles.cpp',
+    'src/config/settings.cpp',
+    'src/config/custom_keymap.cpp',
+    'src/config/dedicated_keys.cpp',
+    'src/config/lexicon_editor.cpp',
+    'src/config/dictionary_editor.cpp',
+    'src/android/editors.cpp',
+    'src/fcitx/config_dialogs.cpp',
+    'src/fcitx/addon.cpp',
+    'src/ui/language.cpp',
+    'src/fcitx/context.cpp',
+    'src/fcitx/delivery.cpp',
+    'src/fcitx/delivery_preedit.cpp',
+    'src/fcitx/delivery_surrounding.cpp',
+    'src/fcitx/delivery_ui.cpp',
+    'src/fcitx/echo_queue.cpp',
+    'src/fcitx/events.cpp',
+    'src/fcitx/factory.cpp',
+    'src/fcitx/keys.cpp',
+    'src/fcitx/map_menu.cpp',
+    'src/fcitx/menus.cpp',
+    'src/fcitx/log.cpp',
+  )
+  dict_gui_opt = get_option('dictionary_gui')
+  dict_gui = false
+  if not is_android and dict_gui_opt.allowed()
+    dict_qt = dependency('qt6', modules: ['Widgets', 'DBus'], required: dict_gui_opt)
+    dict_widgets = dependency('Fcitx5Qt6WidgetsAddons', method: 'cmake',
+      modules: ['Fcitx5Qt6::WidgetsAddons'], required: dict_gui_opt)
+    dict_gui = dict_qt.found() and dict_widgets.found()
+  endif
+  if dict_gui
+    subdir('src/ui/dictionary')
+  endif
+  td_config_args = td_feature_args + ['-DTD_WITH_DICTIONARY_GUI=' + (dict_gui ? '1' : '0')]
+  td_addon_args = td_config_args
+  if ebpf_enabled
+    addon_sources += files('src/ebpf/client.cpp')
+    daemon_path = join_paths(get_option('prefix'), get_option('bindir'), 'trongdongd')
+    td_addon_args += ['-DTD_EBPF_DAEMON_PATH="' + daemon_path + '"']
+  endif
+  td_policy = static_library('td-policy', policy_sources,
+    include_directories: td_includes,
+    dependencies: [fcitx, bc_dep, unicode], cpp_args: td_feature_args,
+    gnu_symbol_visibility: 'hidden', pic: true)
+  trongdong = shared_module('trongdong', addon_sources,
+    include_directories: td_includes,
+    dependencies: [fcitx, bc_dep, unicode] + td_sys_deps,
+    cpp_args: td_addon_args,
+    link_with: td_policy, gnu_symbol_visibility: 'hidden',
+    link_args: ['-Wl,--exclude-libs,ALL'],
+    install: true, install_dir: adir)
+
+  install_data('data/trongdong-addon.conf', rename : 'trongdong.conf', install_dir : ddir / 'addon')
+  install_data('data/trongdong.conf', install_dir : ddir / 'inputmethod')
+  install_data('data/fcitx-trongdong.svg',
+    install_dir : get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps')
+  install_data(bc_dictionary, bc_dictionary_license,
+    install_dir: get_option('datadir') / 'trongdong')
+  if not is_android
+    smoke = executable('addon-smoke', 'tests/addon_smoke.cpp',
+      include_directories: td_includes,
+      dependencies : [fcitx, unicode] + td_sys_deps, cpp_args: td_feature_args)
+    test('fcitx5-addon-smoke', find_program('tests/run-smoke.sh'),
+      args : [smoke, trongdong], depends : [trongdong])
+    test('fcitx5-addon-logging', find_program('tests/run-smoke.sh'),
+      args : [smoke, trongdong, '--check-logging'], depends : [trongdong])
+    test('fcitx5-addon-discovery', find_program('tests/discover.sh'),
+      args : [smoke.full_path(), trongdong.full_path(),
+        meson.project_source_root() / 'data/trongdong-addon.conf',
+        meson.project_source_root() / 'data/trongdong.conf'],
+      depends : [smoke, trongdong])
+
+    td_policy_tests = executable('td-policy-tests', 'tests/policy.cpp',
+      include_directories: td_includes,
+      dependencies: [fcitx, bc_dep, unicode], link_with: td_policy, cpp_args: td_feature_args)
+    test('native-addon-policy', td_policy_tests)
+    test('native-surrounding-cold-start', td_policy_tests, args: ['--cold-start'])
+    if ebpf_enabled
+      config_ui_test = executable('td-config-ui-test',
+        ['tests/config_ui.cpp', 'src/config/settings.cpp', 'src/config/app_profiles.cpp',
+         'src/config/custom_keymap.cpp', 'src/config/dedicated_keys.cpp',
+         'src/config/lexicon_editor.cpp', 'src/ui/language.cpp', 'src/fcitx/log.cpp'],
+        include_directories: td_includes,
+        dependencies: [fcitx, bc_dep, unicode], link_with: td_policy, cpp_args: td_config_args)
+      test('native-config-ui', find_program('tests/run-smoke.sh'), args: [config_ui_test])
+      session_name_test = executable('td-session-name-test', 'tests/session_name.c',
+        include_directories: td_includes,
+        c_args: ['-D_POSIX_C_SOURCE=200809L', '-UNDEBUG'])
+      test('native-session-socket-name', session_name_test)
+      ipc_test = executable('td-ipc-tests', ['tests/ipc.cpp', 'src/ebpf/client.cpp'],
+        include_directories: td_includes,
+        dependencies: td_sys_deps,
+        cpp_args: ['-DTD_EBPF_DAEMON_PATH="/dev/null"', '-UNDEBUG'])
+      test('native-addon-daemon-ipc', ipc_test)
+      test('native-addon-daemon-ipc-timeout', ipc_test, args: ['timeout'])
+      test('native-addon-daemon-ipc-stuck-exit', ipc_test, args: ['stuck-exit'])
+      ipc_guard_test = executable('td-daemon-ipc-guards', 'tests/daemon-ipc-guards.cpp',
+        include_directories: include_directories('src/daemon'),
+        cpp_args: ['-UNDEBUG'])
+      test('native-daemon-ipc-guards', ipc_guard_test)
+    endif
+  endif
+  if ebpf_enabled
+      cpu = host_machine.cpu_family()
+      if cpu == 'x86_64'
+        bpf_arch = 'x86'
+      elif cpu == 'aarch64'
+        bpf_arch = 'arm64'
+      elif cpu == 'riscv64'
+        bpf_arch = 'riscv'
+      else
+        error('eBPF observer supports x86_64, aarch64 and riscv64')
+      endif
+      observer_name = 'trongdong-observer.bpf.o'
+      observer_dir = get_option('libdir') / 'trongdong'
+      bpf_object = custom_target(observer_name,
+        input: 'src/daemon/wire-observer.bpf.c',
+        output: observer_name,
+        command: [bpf_clang, '-target', 'bpf', '-O2', '-g',
+          '-D__TARGET_ARCH_' + bpf_arch,
+          '-I' + meson.project_source_root() / 'src/ebpf',
+          '-I' + meson.project_source_root() / 'src/daemon',
+          '-c', '@INPUT@', '-o', '@OUTPUT@'],
+        depend_files: files('src/daemon/wire-observer.h'),
+        install: true, install_dir: observer_dir)
+      object_path = join_paths(get_option('prefix'), observer_dir, observer_name)
+      configure_file(input: 'src/daemon/object-path.h.in', output: 'object-path.h',
+        configuration: {'TD_EBPF_OBJECT_PATH': object_path})
+      daemon_sources = files(
+        'src/daemon/daemon.cpp',
+        'src/daemon/fd-source.cpp',
+        'src/daemon/fd-source-cache.cpp',
+        'src/daemon/fd-source-ipc.cpp',
+        'src/daemon/keyboard.cpp',
+        'src/daemon/keymap.cpp',
+        'src/daemon/sockmap-transport.cpp',
+        'src/daemon/wayland-observer.cpp',
+        'src/daemon/x11-keymap.cpp',
+        'src/daemon/x11.cpp',
+        'src/ebpf/keymap-c.c',
+        'src/fcitx/log.cpp',
+      )
+      fcitx5_executable = get_option('fcitx5_executable')
+      if not fcitx5_executable.startswith('/') or fcitx5_executable.contains('"') or fcitx5_executable.contains('\\')
+        error('fcitx5_executable must be an absolute path without quotes or backslashes')
+      endif
+      daemon = executable('trongdongd', daemon_sources,
+        cpp_args: ['-DTD_FCITX5_EXECUTABLE="' + fcitx5_executable + '"'],
+        include_directories: include_directories('.', 'src', 'src/ebpf', 'src/daemon'),
+        dependencies: [fcitx, bc_dep, libbpf, xcb, xcb_xinput, xcb_xtest] + td_sys_deps,
+        install: true, install_dir: get_option('bindir'))
+      shim = shared_module('trongdong-shim', files('src/shim/shim.c', 'src/shim/activation.c', 'src/shim/keymap-cache.c'),
+        include_directories: include_directories('src', 'src/ebpf'),
+        override_options: ['c_std=c11'],
+        c_args: ['-D_GNU_SOURCE'],
+        dependencies: [meson.get_compiler('c').find_library('dl', required: false)],
+        link_args: ['-Wl,-Bsymbolic-functions',
+          '-Wl,--version-script=' + meson.project_source_root() / 'src/shim/shim.map'],
+        gnu_symbol_visibility: 'hidden',
+        install: true, install_dir: get_option('libdir'))
+      nm = find_program('nm')
+      test('shim-exports', find_program('src/shim/test-shim.sh'),
+        args: [nm.full_path(), shim], depends: shim)
+  elif ebpf_opt.enabled()
+    error('eBPF build requires Linux, libbpf, xcb, xcb-xinput, xcb-xtest and clang')
+  endif
+endif
+
+if not is_android
+  compose_test_dep = dependency('xkbcommon', required: false)
+endif
+if not is_android and compose_test_dep.found()
+  compose_layout_test = executable('td-compose-layout-test', 'tests/compose-layout.cpp',
+    include_directories: include_directories('src/daemon'),
+    dependencies: compose_test_dep)
+  test('native-compose-layout', compose_layout_test)
+endif

@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "addon.hpp"
+#if TD_WITH_EBPF
+#include "ebpf/client.hpp"
+#endif
+#include "log.hpp"
+#include <fcitx-utils/key.h>
+#include <fcitx/inputcontext.h>
+
+namespace td::frontend {
+using namespace fcitx;
+
+void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
+    auto& ic = *e.inputContext();
+    const auto key = e.key();
+    if (!ic.hasFocus() || e.isRelease() || key.isModifier()) {
+        return;
+    }
+    auto& s = *ic.propertyFor(&factory_);
+    if (!s.enabled || s.applying) {
+        return;
+    }
+#if TD_WITH_EBPF
+    if (!s.ebpfEcho.empty()) {
+        uint32_t token = 0;
+        if (key.sym() == FcitxKey_BackSpace)
+            token = 8U;
+        else
+            token = Key::keySymToUnicode(key.sym());
+        if (token != 0U && token == s.ebpfEcho.front()) {
+            s.ebpfEcho.pop_front();
+            // Let the application handle its own injected key event.
+            return;
+        }
+        if (token != 0U) {
+            TD_DEBUG("delivery: unexpected echo; cleared echo queue");
+            s.ebpfEcho.clear();
+        }
+    }
+#endif
+    if (!canEdit(ic, s)) {
+#if TD_WITH_EBPF
+        cancelEbpf(s);
+#endif
+        discardHeld(s);
+        return;
+    }
+    if (handleShortcut(e, s))
+        return;
+#if TD_WITH_EBPF
+    if (s.ebpfRequestId != 0 && !td::EbpfClient::instance().available()) {
+        TD_WARN("delivery: daemon disconnected with an edit pending");
+        cancelEbpf(s);
+        clear(ic, s);
+        updateLane(ic, s, true);
+        if (canEdit(ic, s) && requestedMode(&ic) == Mode::Ebpf)
+            instance_->showCustomInputMethodInformation(&ic, label("Trống Đồng: daemon disconnected"));
+    }
+#endif
+    const auto k = translateKey(key, s.hasSuggestions);
+#if TD_WITH_EBPF
+    if (s.ebpfRequestId != 0) {
+        if (k == 8 || (k >= 32 && k <= 126)) {
+            enqueue(ic, s, k);
+            e.filterAndAccept();
+        } else {
+            // Do not keep an edit pending across navigation, commands or
+            // Escape; the original key remains available to the application.
+            cancelEbpf(s);
+            clear(ic, s);
+        }
+        return;
+    }
+#endif
+    routeKey(e, s, k);
+}
+
+static bool matches(const Key& key, const KeyList& keys) {
+    return !keys.empty() && key.checkKeyList(keys);
+}
+
+bool Addon::handleShortcut(KeyEvent& e, Context& s) {
+    auto& ic = *e.inputContext();
+    const auto key = e.key();
+    const bool repeat = e.rawKey().states().test(KeyState::Repeat);
+    std::optional<uint8_t> mode;
+    if (matches(key, *settings_.shortcuts->cycleModeKey)) {
+        mode = TD_MODE_CYCLE;
+    } else if (matches(key, *settings_.shortcuts->preeditKey)) {
+        mode = 0;
+    } else if (matches(key, *settings_.shortcuts->surroundingKey)) {
+        mode = 1;
+#if TD_WITH_EBPF
+    } else if (matches(key, *settings_.ebpf->ebpfKey)) {
+        mode = 2;
+#endif
+    }
+    if (mode) {
+        if (!repeat && setMode(&ic, *mode) && *mode == TD_MODE_CYCLE && ic.hasFocus()) {
+            instance_->showCustomInputMethodInformation(&ic, modeAction_.shortText(&ic));
+        }
+        e.filterAndAccept();
+        return true;
+    }
+    return false;
+}
+
+uint32_t Addon::translateKey(const Key& key, bool hasSuggestions) const {
+    if (matches(key, *settings_.shortcuts->restoreKey))
+        return TD_RAW;
+    if (matches(key, *settings_.shortcuts->macroKey))
+        return TD_MACRO;
+    if (hasSuggestions) {
+        if (matches(key, *settings_.shortcuts->suggestion1Key))
+            return TD_SUGGEST_1;
+        if (matches(key, *settings_.shortcuts->suggestion2Key))
+            return TD_SUGGEST_2;
+        if (matches(key, *settings_.shortcuts->suggestion3Key))
+            return TD_SUGGEST_3;
+    }
+    if (key.states().testAny(KeyStates{KeyState::Ctrl} | KeyState::Alt | KeyState::Super))
+        return TD_FLUSH;
+    if (key.sym() == FcitxKey_Escape)
+        return TD_ESCAPE;
+    if (key.sym() == FcitxKey_BackSpace)
+        return 8;
+    const auto u = Key::keySymToUnicode(key.sym());
+    return u >= 32 && u <= 126 ? u : TD_FLUSH;
+}
+
+void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
+    auto& ic = *e.inputContext();
+    const bool ordered = k == 8 || k == TD_ESCAPE || (k >= 32 && k <= 126);
+    if (!ordered) {
+        // Navigation and shortcuts are never queued or replayed.
+        drainKeys(ic, s);
+        if (!s.heldKeys.empty()) {
+            settleHeldLiteral(ic, s);
+        }
+    }
+    if (ordered && !s.heldKeys.empty()) {
+        enqueue(ic, s, k);
+        if (!s.echoDispatch || !s.echoDispatch->isEnabled() || ic.frontendName() != "wayland_v2") {
+            drainKeys(ic, s);
+        }
+        e.filterAndAccept();
+    } else {
+        bool wait = false;
+        if (deliver(ic, s, k, &wait)) {
+            e.filterAndAccept();
+        } else if (wait) {
+            enqueue(ic, s, k);
+            e.filterAndAccept();
+        }
+    }
+    updateLane(ic, s);
+}
+
+} // namespace td::frontend

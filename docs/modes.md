@@ -1,0 +1,35 @@
+# Chế độ nhập
+
+## Preedit
+
+Chế độ mặc định. Trống Đồng gửi chữ đang soạn qua preedit và chốt chữ qua
+Fcitx5. Ứng dụng quyết định cách hiển thị preedit.
+
+## Surrounding
+
+Trống Đồng sửa văn bản qua API Surrounding Text của Fcitx5 khi ứng dụng báo
+nội dung và vị trí con trỏ khớp. Sau khi gõ ở ô nhập mới, bộ gõ có thể nhận
+lại từ đang gõ khi snapshot đầu tiên khớp. Với Unicode, bộ gõ so khớp cả
+NFC, NFD và dạng trộn, rồi tính vùng xóa theo văn bản ứng dụng thực sự báo về.
+
+Để sửa dấu của từ đã chốt, đặt con trỏ ở cuối từ. Escape khôi phục từ ban
+đầu khi đang sửa lại. Sửa phần chữ sau con trỏ cần ứng dụng hỗ trợ chốt
+chữ kèm vị trí con trỏ. Đổi focus hoặc snapshot xung đột hủy thao tác.
+
+Nếu ứng dụng bôi đen phần gợi ý tự điền, bộ gõ có thể nhận ra hậu tố đó khi
+phần văn bản còn lại khớp. Vùng chọn thông thường vẫn do ứng dụng xử lý.
+
+## eBPF
+
+Chế độ tùy chọn dùng [daemon và shim](transport.md).
+
+Khi chế độ này không sẵn sàng, **Default fallback when eBPF is unavailable**
+chọn **Passthrough**, **Preedit** (mặc định) hoặc **Surrounding**. **Passthrough**
+đưa phím gốc vào ứng dụng. Nếu chế độ dự phòng không dùng được, phím cũng
+đi nguyên trạng. Cột **Fallback** trong hồ sơ ứng dụng có thể ghi đè mặc định.
+
+## Chọn chế độ
+
+Menu lưu chế độ theo ứng dụng. **Use global mode for this app** khôi phục
+chế độ chung cho ứng dụng đó. Phím **Cycle output mode** hiện thông báo
+Fcitx5 với chế độ vừa chọn.

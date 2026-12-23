@@ -1,0 +1,16 @@
+# Kiểm thử
+
+```sh
+meson test -C build --print-errorlogs
+```
+
+| Nhóm | Phạm vi |
+|---|---|
+| BronzeCore | Nhập liệu, kiểm tra chính tả, từ điển và encoder |
+| `native-addon-policy`, `native-surrounding-cold-start` | Hồ sơ ứng dụng, macro, phân đoạn, NFC/NFD và Surrounding |
+| `fcitx5-addon-smoke`, `fcitx5-addon-logging`, `fcitx5-addon-discovery` | Nạp addon, luồng nhập Fcitx5, cấu hình và log |
+| `native-compose-layout` | Dữ liệu layout Compose với libxkbcommon |
+| Native config và IPC (bản có eBPF) | Cấu hình, phiên IPC, timeout và kiểm tra dữ liệu đầu vào |
+| `shim-exports` (bản có eBPF) | Các symbol công khai của shim |
+
+Xem thêm [cách bật log](logging.md).

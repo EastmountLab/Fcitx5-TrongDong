@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "profiles.hpp"
+#include "codec.hpp"
+#include "text.hpp"
+#include <algorithm>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
+namespace td {
+namespace {
+#if TD_WITH_EBPF
+constexpr std::string_view header = "app_id,mode,encoding,fallback,keymap,erase";
+constexpr std::string_view previousHeader = "app_id,mode,encoding,fallback,keymap";
+constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
+enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, ColumnCount };
+constexpr std::array<string_view, ColumnCount> columnNames{
+    "app_id", "mode", "encoding", "fallback", "keymap", "erase"};
+#else
+constexpr std::string_view header = "app_id,mode,encoding";
+enum ProfileColumn { AppId, Mode, Encoding, ColumnCount };
+constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding"};
+#endif
+
+bool validAppId(string_view name) {
+    return !name.empty() && name.size() <= 1024 && utf8Valid(name) && !anyScalar(name, control);
+}
+
+std::optional<uint8_t> choice(string_view value, std::span<const string_view> names) {
+    if (value.empty())
+        return {};
+    const auto it = std::ranges::find(names, value);
+    if (it == names.end()) {
+#if TD_WITH_EBPF
+        throw std::invalid_argument("Unknown app profile choice");
+#else
+        return {};
+#endif
+    }
+    return static_cast<uint8_t>(it - names.begin());
+}
+
+std::string csvField(string_view& row) {
+    if (!row.starts_with('"')) {
+        const auto end = row.find(',');
+        const auto field = row.substr(0, end);
+        if (field.find('"') != field.npos)
+            throw std::invalid_argument("Quote in an unquoted app profile field");
+        row.remove_prefix(field.size());
+        return std::string(field);
+    }
+    row.remove_prefix(1);
+    std::string result;
+    while (!row.empty()) {
+        const auto ch = row.front();
+        row.remove_prefix(1);
+        if (ch != '"') {
+            result += ch;
+        } else if (row.starts_with('"')) {
+            row.remove_prefix(1);
+            result += '"';
+        } else {
+            return result;
+        }
+    }
+    throw std::invalid_argument("Unclosed quoted app profile field");
+}
+
+template <typename Visitor>
+size_t visitCsvRow(string_view row, Visitor visit) {
+    for (size_t i = 0;; ++i) {
+        visit(i, csvField(row));
+        if (row.empty())
+            return i + 1;
+        if (!row.starts_with(','))
+            throw std::invalid_argument("Expected comma after app profile field");
+        row.remove_prefix(1);
+    }
+}
+
+struct ProfileColumns {
+    static constexpr size_t missing = string_view::npos;
+    std::array<size_t, ColumnCount> positions;
+    size_t width;
+
+    explicit ProfileColumns(string_view row) {
+        positions.fill(missing);
+        width = visitCsvRow(row, [&](size_t index, const std::string& name) {
+            const auto it = std::ranges::find(columnNames, trim(name));
+            if (it == columnNames.end())
+                return;
+            auto& position = positions[it - columnNames.begin()];
+            if (position != missing)
+                throw std::invalid_argument("Duplicate app profile column: " + name);
+            position = index;
+        });
+        if (positions[AppId] == missing)
+            throw std::invalid_argument("App profiles CSV requires an app_id column");
+    }
+
+    std::array<std::string, ColumnCount> read(string_view row) const {
+        std::array<std::string, ColumnCount> fields;
+        visitCsvRow(row, [&](size_t index, std::string value) {
+            if (index >= width)
+                throw std::invalid_argument("App profile row has fields without headers");
+            const auto it = std::ranges::find(positions, index);
+            if (it != positions.end())
+                fields[it - positions.begin()] = std::move(value);
+        });
+        return fields;
+    }
+};
+
+void writeField(std::string& out, string_view value) {
+    if (value.find_first_of(",\"") == value.npos) {
+        out += value;
+        return;
+    }
+    out += '"';
+    for (auto ch : value) {
+        out += ch;
+        if (ch == '"')
+            out += '"';
+    }
+    out += '"';
+}
+} // namespace
+
+AppProfiles readAppProfiles(string_view input) {
+    AppProfiles profiles;
+    if (input.empty())
+        return profiles;
+    if (input.starts_with("\xef\xbb\xbf"))
+        input.remove_prefix(3);
+    const ProfileColumns columns(trim(cut(input, '\n')));
+    while (!input.empty()) {
+        auto row = cut(input, '\n');
+        if (row.ends_with('\r'))
+            row.remove_suffix(1);
+        if (row.empty())
+            continue;
+#if TD_WITH_EBPF
+        auto [name, mode, encoding, fallback, keymap, erase] = columns.read(row);
+#else
+        auto [name, mode, encoding] = columns.read(row);
+#endif
+        if (!validAppId(name) ||
+            !profiles
+                 .try_emplace(std::move(name),
+#if TD_WITH_EBPF
+                              AppPreference{choice(mode, modes), choice(encoding, codecNames),
+                                            choice(fallback, fallbacks), choice(keymap, keymaps),
+                                            choice(erase, eraseUnits)})
+#else
+                              AppPreference{choice(mode, modes), choice(encoding, codecNames)})
+#endif
+                 .second)
+            throw std::invalid_argument("Invalid or duplicate app ID in profiles");
+    }
+    std::erase_if(profiles, [](const auto& row) { return row.second.empty(); });
+    return profiles;
+}
+
+std::string writeAppProfiles(const AppProfiles& profiles) {
+#if TD_WITH_EBPF
+    const bool hasKeymap = std::ranges::any_of(profiles, [](const auto& row) {
+        return row.second.keymap.has_value();
+    });
+    const bool hasErase = std::ranges::any_of(profiles, [](const auto& row) {
+        return row.second.erase.has_value();
+    });
+    std::string result(hasErase ? header : hasKeymap ? previousHeader : fallbackHeader);
+#else
+    std::string result(header);
+#endif
+    result += '\n';
+    for (const auto& [name, selection] : profiles) {
+        if (!validAppId(name) || (selection.mode && *selection.mode >= modes.size()) ||
+#if TD_WITH_EBPF
+            (selection.encoding && *selection.encoding >= codecNames.size()) ||
+            (selection.fallback && *selection.fallback >= fallbacks.size()) ||
+            (selection.keymap && *selection.keymap >= keymaps.size()) ||
+            (selection.erase && *selection.erase >= eraseUnits.size()))
+#else
+            (selection.encoding && *selection.encoding >= codecNames.size()))
+#endif
+            throw std::invalid_argument("Invalid app profile");
+        if (selection.empty())
+            continue;
+        writeField(result, name);
+        result += ',';
+        if (selection.mode)
+            writeField(result, modes[*selection.mode]);
+        result += ',';
+        if (selection.encoding)
+            writeField(result, codecNames[*selection.encoding]);
+#if TD_WITH_EBPF
+        result += ',';
+        if (selection.fallback)
+            writeField(result, fallbacks[*selection.fallback]);
+        if (hasKeymap || hasErase) {
+            result += ',';
+            if (selection.keymap)
+                writeField(result, keymaps[*selection.keymap]);
+        }
+        if (hasErase) {
+            result += ',';
+            if (selection.erase)
+                writeField(result, eraseUnits[*selection.erase]);
+        }
+#endif
+        result += '\n';
+    }
+    return result;
+}
+
+void updateAppProfile(AppProfiles& profiles, string_view name, bool encoding,
+                      std::optional<uint8_t> value) {
+    auto position = profiles.find(name);
+    if (position == profiles.end()) {
+        if (!value)
+            return;
+        position = profiles.try_emplace(std::string(name)).first;
+    }
+    auto& prefs = position->second;
+    (encoding ? prefs.encoding : prefs.mode) = value;
+    if (prefs.empty())
+        profiles.erase(position);
+}
+
+} // namespace td

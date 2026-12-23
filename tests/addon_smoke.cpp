@@ -1,0 +1,1260 @@
+#include "fcitx/context.hpp"
+#include "android/editors.hpp"
+// Loads the same module and exercises Fcitx Core's real InputContext API.
+// This recording frontend stands in for a display server or application.
+#include <fcitx/action.h>
+#include <fcitx/addonfactory.h>
+#include <fcitx/addonmanager.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputmethodengine.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <fcitx/menu.h>
+#include <fcitx/statusarea.h>
+#include <fcitx/userinterfacemanager.h>
+#include <fcitx-config/iniparser.h>
+#include <fcitx-utils/utf8.h>
+#include <fcitx-utils/event.h>
+#include <dlfcn.h>
+#include <utf8proc.h>
+#include <cstdlib>
+#include <iostream>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+using namespace fcitx;
+
+#define CHECK(x) do { if (!(x)) { std::cerr<<"line "<<__LINE__<<": "<<#x<<"\n"; std::exit(1); } } while (0)
+class Client final : public InputContextV2 {
+public:
+    Client(Instance &i, bool sur=true,std::string app="test"): InputContextV2(i.inputContextManager(),app) {
+        created();
+        setCapabilityFlags(sur ? CapabilityFlags{CapabilityFlag::Preedit}|CapabilityFlag::SurroundingText : CapabilityFlags{CapabilityFlag::Preedit});
+        setEnablePreedit(true);
+        setText("",0,0);
+    }
+    ~Client() override { destroy(); }
+    const char *frontend() const override { return "headless-trongdong"; }
+    void setText(std::string s,unsigned cursor,unsigned anchor) {
+        text=std::move(s); cursor_=cursor; anchor_=anchor; publish();
+    }
+    void publish() {
+        surroundingText().setText(text,cursor_,anchor_);
+        updateSurroundingText();
+    }
+    std::string preedit() const { return inputPanel().clientPreedit().toString(); }
+    void simulate(std::string_view s) { commitStringImpl(std::string(s)); }
+    void commitStringImpl(const std::string &s) override {
+        commitAt(s, utf8::length(s));
+    }
+    void commitStringWithCursorImpl(const std::string &s, size_t cursor) override {
+        commitAt(s, cursor);
+    }
+    unsigned cursor() const { return cursor_; }
+    void commitAt(const std::string &s, size_t offset) {
+        const auto a=std::min(cursor_,anchor_), b=std::max(cursor_,anchor_);
+        text.replace(byte(a),byte(b)-byte(a),s);
+        cursor_=anchor_=a+static_cast<unsigned>(offset);
+        if (normalizeNfc) {
+            const auto split = byte(cursor_);
+            const auto nfc = [](std::string value) {
+                const auto ptr = reinterpret_cast<const uint8_t*>(value.c_str());
+                std::unique_ptr<uint8_t, decltype(&std::free)> out(utf8proc_NFC(ptr), std::free);
+                CHECK(out);
+                return std::string(reinterpret_cast<const char*>(out.get()));
+            };
+            const auto left = nfc(text.substr(0, split));
+            text = left + nfc(text.substr(split));
+            cursor_ = anchor_ = static_cast<unsigned>(utf8::length(left));
+        }
+        ++commits;
+        if (!stale) { publish(); }
+    }
+    void deleteSurroundingTextImpl(int offset,unsigned size) override {
+        CHECK(offset <= 0 && static_cast<unsigned>(-offset) <= cursor_);
+        const unsigned start = cursor_ + offset;
+        CHECK(start + size <= utf8::length(text));
+        text.erase(byte(start), byte(start + size) - byte(start));
+        cursor_=anchor_=start;
+        ++deletes;
+        if (!stale) { publish(); }
+    }
+    void forwardKeyImpl(const ForwardKeyEvent &) override {}
+    void updatePreeditImpl() override {}
+    std::string text;
+    bool stale=false,normalizeNfc=false;
+    unsigned deletes=0, commits=0;
+private:
+    size_t byte(unsigned n) const {
+        if (n==0) { return 0; }
+        CHECK(n <= utf8::length(text));
+        return static_cast<size_t>(utf8::ncharByteLength(text.begin(),n));
+    }
+    unsigned cursor_=0, anchor_=0;
+};
+
+template <typename Panel> std::string modePopup(const Panel& panel) {
+    if constexpr (requires { panel.overlayMessage(); })
+        return panel.overlayMessage().toString();
+    else
+        return panel.auxUp().toString();
+}
+struct Run {
+    InputMethodEngine &engine;
+    InputMethodEntry entry{"trongdong","Trống Đồng","vi","trongdong"};
+    void focus(Client &c) {
+        c.focusIn();
+        InputContextEvent e(&c,EventType::InputContextFocusIn);
+        engine.activate(entry,e);
+    }
+    void unfocus(Client &c) {
+        InputContextEvent e(&c,EventType::InputContextFocusOut);
+        engine.deactivate(entry,e); c.focusOut();
+    }
+    bool key(Client &c,KeySym k,bool release=false,KeyStates states=KeyStates{}) {
+        KeyEvent e(&c,Key(k,states),release);
+        engine.keyEvent(entry,e);
+        return e.accepted();
+    }
+    void textKeys(Client &c,std::string_view s) { for (auto k:s) { CHECK(key(c,static_cast<KeySym>(k))); } }
+    void customMap(std::initializer_list<std::pair<const char*, const char*>> bindings) {
+        RawConfig rules;
+        rules.get("Bindings", true);
+        unsigned index = 0;
+        for (const auto& [key, action] : bindings) {
+            const auto path = "Bindings/" + std::to_string(index++);
+            rules.setValueByPath(path + "/Key", key);
+            rules.setValueByPath(path + "/Action", action);
+        }
+        engine.setSubConfig("custom-keymap", rules);
+    }
+    void settings(std::initializer_list<std::pair<const char *,const char *>> options) {
+        RawConfig conf, profiles;
+        for (const auto& [path, value] : options) {
+            auto& target = std::string_view(path).starts_with("AppProfiles/") ? profiles : conf;
+            target.setValueByPath(path, value);
+        }
+        engine.setConfig(conf);
+        if (profiles.get("AppProfiles"))
+            engine.setSubConfig("app-profiles", profiles);
+    }
+};
+int main(int argc,char **argv) {
+    CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging"));
+    const bool checkLogging = argc == 3;
+    const bool discover=std::string_view(argv[1])=="--discover";
+    char arg0[]="td-headless", arg1[]="--disable=all", arg2[]="--enable=trongdong";
+    char verbose[] = "--verbose=trongdong=5";
+    char *args[]={arg0,arg1,discover ? arg2 : checkLogging ? verbose : nullptr,nullptr};
+    Instance instance(discover || checkLogging ? 3 : 2,args);
+    instance.addonManager().registerDefaultLoader(nullptr);
+    instance.initialize();
+    std::unique_ptr<AddonInstance> direct;
+    AddonInstance *addon=nullptr;
+    if (discover) {
+        addon=instance.addonManager().addon("trongdong",true);
+    } else {
+        auto *lib=dlopen(argv[1],RTLD_LOCAL|RTLD_NOW);
+        if (!lib) { std::cerr << dlerror() << '\n'; return 1; }
+        auto factory=reinterpret_cast<AddonFactory*(*)()>(dlsym(lib,"fcitx_addon_factory_instance"));
+        CHECK(factory);
+        direct.reset(factory()->create(&instance.addonManager()));
+        addon=direct.get();
+    }
+    auto *engine=dynamic_cast<InputMethodEngine*>(addon);
+    CHECK(engine);
+    Run r{*engine};
+#if TD_ANDROID_CONFIG
+    if (!checkLogging) {
+        RawConfig schema, initial;
+        engine->getConfig()->dumpDescription(schema);
+        engine->getConfig()->save(initial);
+        for (const auto* path : {"Settings/Shortcuts", "Settings/Appearance",
+                                 "Output$OutputSettings/EditAppProfiles",
+                                 "Output$OutputSettings/NFD",
+                                 "Typing$TypingSettings/InputMethod/Enum/5",
+                                 "AndroidEditors$AndroidEditors/Bindings",
+                                 "Typing$TypingSettings/InputMethod/SubConfigPath",
+                                 "Lexicon$LexiconSettings/EditDictionary",
+                                 "Lexicon$LexiconSettings/EditLexicon",
+                                 "Lexicon$LexiconSettings/DictionaryPath",
+                                 "Lexicon$LexiconSettings/ImportPath",
+                                 "Lexicon$LexiconSettings/ExportPath"})
+            if (schema.get(path)) {
+                std::cerr << "Unexpected Android setting: " << path << '\n';
+                return 1;
+            }
+        CHECK(!engine->getSubConfig("custom-keymap"));
+        CHECK(*schema.valueByPath("Typing$TypingSettings/InputMethod/Enum/3") == "Telex + VNI");
+        CHECK(*schema.valueByPath("Typing$TypingSettings/InputMethod/Enum/4") == "Telex + VNI + VIQR");
+        CHECK(instance.userInterfaceManager().lookupAction("trongdong-map-telex-vni"));
+        CHECK(instance.userInterfaceManager().lookupAction("trongdong-map-telex-vni-viqr"));
+        CHECK(!instance.userInterfaceManager().lookupAction("trongdong-map-custom"));
+        CHECK(schema.valueByPath("Output$OutputSettings/OutputCodec/Enum/3") &&
+              *schema.valueByPath("Output$OutputSettings/OutputCodec/Enum/3") == "Unicode NFD");
+        for (const auto* path : {"Profiles", "Rules", "Words"}) {
+            const auto* type = schema.valueByPath(std::string("AndroidEditors$AndroidEditors/") +
+                                                  path + "/Type");
+            CHECK(type && *type == "List|String");
+        }
+        CHECK(initial.valueByPath("AndroidEditors/Words/0") &&
+              *initial.valueByPath("AndroidEditors/Words/0") == "đắk");
+        RawConfig edits;
+        edits.setValueByPath("Typing/InputMethod", "Custom"); // old Android setting
+        edits.setValueByPath("Output/OutputCodec", "Unicode NFD");
+        edits.setValueByPath("AndroidEditors/Profiles/0", "org.test.editor,,Unicode NFD");
+        edits.setValueByPath("AndroidEditors/Rules/0", "macro | dc | được | rồi");
+        edits.setValueByPath("AndroidEditors/Words/0", "mới");
+        edits.setValueByPath("Appearance/Language", "Vi"); // ignored on Android
+        edits.setValueByPath("Lexicon/DictionaryPath", "/not/accessible");
+        engine->setConfig(edits);
+        engine->reloadConfig();
+        RawConfig readback, persisted;
+        engine->getConfig()->save(readback);
+        for (const auto* path : {"Profiles/0", "Rules/0", "Words/0"}) {
+            const auto key = std::string("AndroidEditors/") + path;
+            CHECK(readback.valueByPath(key) && *readback.valueByPath(key) == *edits.valueByPath(key));
+        }
+        CHECK(*readback.valueByPath("Typing/InputMethod") == "Telex");
+        CHECK(*readback.valueByPath("Output/OutputCodec") == "Unicode NFD");
+        CHECK(readback.valueByPath("Appearance/Language") &&
+              *readback.valueByPath("Appearance/Language") == "System");
+        readAsIni(persisted, "conf/trongdong.conf");
+        CHECK(!persisted.valueByPath("AndroidEditors/Words/0"));
+        RawConfig bad;
+        bad.setValueByPath("AndroidEditors/Rules/0", "no such rule | x");
+        bad.setValueByPath("AndroidEditors/Words/0", "khác");
+        engine->setConfig(bad);
+        RawConfig unchanged;
+        engine->getConfig()->save(unchanged);
+        CHECK(*unchanged.valueByPath("AndroidEditors/Words/0") == "mới");
+        RawConfig cleared;
+        cleared.get("AndroidEditors/Rules", true);
+        engine->setConfig(cleared);
+        RawConfig empty;
+        engine->getConfig()->save(empty);
+        CHECK(!empty.valueByPath("AndroidEditors/Rules/0"));
+        Client combined(instance, false, "android-typing-fixture");
+        r.settings({{"Output/OutputCodec","Unicode"},{"Typing/InputMethod","Telex + VNI"}});
+        r.focus(combined);
+        r.textKeys(combined, "tieeng1");
+        CHECK(combined.preedit() == "tiếng");
+        r.unfocus(combined);
+        r.settings({{"Typing/InputMethod","Telex + VNI + VIQR"}});
+        r.focus(combined);
+        r.textKeys(combined, "tieeng'");
+        CHECK(combined.preedit() == "tiếng");
+        r.unfocus(combined);
+        return 0;
+    }
+#endif
+    const auto* systemLanguage = std::getenv("LANGUAGE");
+    const auto oldLanguage = systemLanguage ? std::string(systemLanguage) : std::string{};
+    const bool hadLanguage = systemLanguage != nullptr;
+    const auto checkLocale = [&](const char* modeName, const char* styleName) {
+        RawConfig description;
+        engine->getConfig()->dumpDescription(description);
+        const auto* mode = description.valueByPath("Output$OutputSettings/Mode/Description");
+        const auto* style =
+            description.valueByPath("Typing$TypingSettings/SyllableHandling/Description");
+        CHECK(mode && *mode == modeName && style && *style == styleName);
+        CHECK(!description.get("Output$OutputSettings/NFD"));
+    };
+    CHECK(setenv("LANGUAGE", "vi_VN:en", 1) == 0);
+    r.settings({{"Appearance/Language","System"}});
+    checkLocale("Chế độ gõ", "Xử lý âm tiết");
+    r.settings({{"Appearance/Language","En"}});
+    checkLocale("Output mode", "Syllable handling");
+    CHECK(setenv("LANGUAGE", "en", 1) == 0);
+    r.settings({{"Appearance/Language","Vi"}});
+    engine->reloadConfig();
+    checkLocale("Chế độ gõ", "Xử lý âm tiết");
+    {
+        RawConfig saved, description;
+        readAsIni(saved, "conf/trongdong.conf");
+        engine->getConfig()->dumpDescription(description);
+        const auto* language = saved.valueByPath("Appearance/Language");
+        CHECK(language && *language == "Vi");
+        const auto* label =
+            description.valueByPath("Typing$TypingSettings/SyllableHandling/EnumI18n/1");
+        CHECK(label && *label == "Đặt dấu tự do");
+        RawConfig profilesDescription;
+        const auto* profiles = engine->getSubConfig("app-profiles");
+        CHECK(profiles && !description.get("Settings/AppProfiles"));
+        profiles->dumpDescription(profilesDescription);
+        const auto* profilesButton = description.valueByPath("Output$OutputSettings/EditAppProfiles/Description");
+        CHECK(profilesButton && *profilesButton == "Sửa hồ sơ ứng dụng…");
+        const auto* modeHelp = profilesDescription.valueByPath("AppProfiles$AppProfile/Mode/Tooltip");
+        CHECK(modeHelp && *modeHelp == "Mặc định dùng chế độ gõ chung.");
+        const auto* modeTitle = profilesDescription.valueByPath("AppProfiles$AppProfile/Mode/Description");
+        CHECK(modeTitle && *modeTitle == "Chế độ gõ");
+        const auto map = description.get("Typing$TypingSettings/InputMethod");
+        CHECK(map && !description.get("Typing$TypingSettings/EditCustomKeymap"));
+        CHECK(map->valueByPath("Enum/3") && *map->valueByPath("Enum/3") == "Telex + VNI");
+        CHECK(map->valueByPath("Enum/4") && *map->valueByPath("Enum/4") == "Telex + VNI + VIQR");
+        CHECK(map->valueByPath("Enum/5") && *map->valueByPath("Enum/5") == "Custom");
+        CHECK(map->valueByPath("EnumI18n/5") && *map->valueByPath("EnumI18n/5") == "Tự đặt");
+        CHECK(map->valueByPath("SubConfigPath/5") &&
+              *map->valueByPath("SubConfigPath/5") == "fcitx://config/addon/trongdong/custom-keymap");
+        for (unsigned i = 0; i < 5; ++i)
+            CHECK(!map->valueByPath("SubConfigPath/" + std::to_string(i)));
+        const auto* custom = engine->getSubConfig("custom-keymap");
+        CHECK(custom && !engine->getSubConfig("missing"));
+        RawConfig customSchema;
+        custom->dumpDescription(customSchema);
+        const auto* keyType = customSchema.valueByPath("Bindings$CustomBinding/Key/Type");
+        CHECK(keyType && *keyType == "Key");
+        const auto* action = customSchema.valueByPath("Bindings$CustomBinding/Action/EnumI18n/1");
+        CHECK(action && *action == "Dấu sắc");
+        const auto* stable = description.valueByPath("Typing$TypingSettings/SyllableHandling/Enum/1");
+        CHECK(stable && *stable == "Free Marking");
+        const auto* profile = profilesDescription.valueByPath("AppProfiles$AppProfile/Mode/EnumI18n/0");
+        CHECK(profile && *profile == "Mặc định");
+        Client localized(instance, false, "localized-menu");
+        r.focus(localized);
+        auto& uim = instance.userInterfaceManager();
+        CHECK(uim.lookupAction("trongdong-map")->shortText(&localized) == "Kiểu gõ: Telex");
+        CHECK(uim.lookupAction("trongdong-codec")->shortText(&localized) == "Bảng mã: Unicode");
+        CHECK(uim.lookupAction("trongdong-mode")->shortText(&localized) == "Chế độ gõ: Gạch chân");
+        CHECK(uim.lookupAction("trongdong-mode-global")->shortText(&localized) ==
+              "Dùng chế độ gõ chung cho ứng dụng này");
+        r.unfocus(localized);
+    }
+    if (hadLanguage) {
+        CHECK(setenv("LANGUAGE", oldLanguage.c_str(), 1) == 0);
+    } else {
+        CHECK(unsetenv("LANGUAGE") == 0);
+    }
+    r.settings({{"Appearance/Language","En"}});
+    if (checkLogging) {
+        r.customMap({{"BAD_RULE_PAYLOAD", "Acute"}});
+        Client redacted(instance, false, "logging-test");
+        redacted.setText("PRIVATE_SURROUNDING_PAYLOAD", 0, 0);
+        r.settings({{"Output/Mode", "Preedit"}, {"Typing/InputMethod", "Telex"}});
+        r.focus(redacted);
+        CHECK(r.key(redacted, FcitxKey_q));
+        CHECK(redacted.preedit() == "q");
+        r.unfocus(redacted);
+        return 0;
+    }
+    {
+        RawConfig defaults;
+        engine->getConfig()->save(defaults);
+        CHECK(defaults.valueByPath("Typing/Spelling") && *defaults.valueByPath("Typing/Spelling")=="Relaxed");
+        CHECK(defaults.valueByPath("Typing/Restore") && *defaults.valueByPath("Typing/Restore")=="Immediate");
+        CHECK(defaults.valueByPath("Typing/ModernTone") && *defaults.valueByPath("Typing/ModernTone")=="True");
+
+        Client defaultsClient(instance,false,"default-settings");
+        r.focus(defaultsClient);
+        r.textKeys(defaultsClient,"hoaf");
+        CHECK(defaultsClient.preedit()=="hoà");
+        CHECK(r.key(defaultsClient,FcitxKey_space) && defaultsClient.text=="hoà ");
+        r.textKeys(defaultsClient,"thuyr");
+        CHECK(defaultsClient.preedit()=="thuỷ");
+        r.unfocus(defaultsClient);
+        r.settings({{"Typing/InputMethod","VNI"}});
+        r.focus(defaultsClient);
+        r.textKeys(defaultsClient,"fcitx5");
+        CHECK(defaultsClient.preedit()=="fcitx5");
+        CHECK(r.key(defaultsClient,FcitxKey_space) && defaultsClient.text=="hoà fcitx5 ");
+        r.unfocus(defaultsClient);
+    }
+    r.settings({{"Typing/Spelling","Off"},{"Typing/Restore","Off"},{"Typing/ModernTone","False"}});
+    {
+        Client deletion(instance,true,"visible-backspace");
+        r.settings({{"Typing/InputMethod","VNI"}});
+        r.focus(deletion);
+        r.textKeys(deletion,"go64");
+        CHECK(deletion.preedit()=="gỗ");
+        CHECK(r.key(deletion,FcitxKey_BackSpace) && deletion.preedit()=="g");
+        CHECK(r.key(deletion,FcitxKey_space) && deletion.text=="g ");
+        r.unfocus(deletion);
+        r.settings({{"Output/Mode","Surrounding"},{"Output/OutputCodec","Unicode NFD"}});
+        deletion.setText("⟂-right",1,1);
+        r.focus(deletion);
+        r.textKeys(deletion,"go64");
+        CHECK(deletion.text=="⟂go\u0302\u0303-right");
+        const auto deletes=deletion.deletes;
+        CHECK(r.key(deletion,FcitxKey_BackSpace) && deletion.text=="⟂go\u0302-right");
+        CHECK(r.key(deletion,FcitxKey_BackSpace) && deletion.text=="⟂go-right");
+        CHECK(r.key(deletion,FcitxKey_BackSpace) && deletion.text=="⟂g-right");
+        CHECK(deletion.deletes==deletes+3);
+        r.textKeys(deletion,"o6");
+        CHECK(deletion.text=="⟂go\u0302-right");
+        r.unfocus(deletion);
+        Client normalized(instance,true,"app-normalizing-nfc");
+        normalized.normalizeNfc=true;
+        normalized.setText("🙂-right",1,1);
+        r.focus(normalized);
+        r.textKeys(normalized,"go64");
+        CHECK(normalized.text=="🙂gỗ-right");
+        CHECK(r.key(normalized,FcitxKey_BackSpace) && normalized.text=="🙂gô-right");
+        CHECK(r.key(normalized,FcitxKey_BackSpace) && normalized.text=="🙂go-right");
+        CHECK(r.key(normalized,FcitxKey_BackSpace) && normalized.text=="🙂g-right");
+        r.textKeys(normalized,"o65");
+        CHECK(normalized.text=="🙂gộ-right");
+        CHECK(r.key(normalized,FcitxKey_space) && normalized.text=="🙂gộ -right");
+        r.textKeys(normalized,"a1");
+        CHECK(normalized.text=="🙂gộ á-right");
+        CHECK(r.key(normalized,FcitxKey_space));
+        r.textKeys(normalized,"a81 o71 u71");
+        CHECK(normalized.text=="🙂gộ á ắ ớ ứ-right");
+        CHECK(r.key(normalized,FcitxKey_BackSpace) && normalized.text=="🙂gộ á ắ ớ ư-right");
+        CHECK(r.key(normalized,FcitxKey_BackSpace) && normalized.text=="🙂gộ á ắ ớ u-right");
+        r.unfocus(normalized);
+        Client reopen(instance,true,"surrounding-reopen");
+        reopen.normalizeNfc=true;
+        reopen.setCapabilityFlags(CapabilityFlags{CapabilityFlag::Preedit} | CapabilityFlag::SurroundingText |
+                                  CapabilityFlag::CommitStringWithCursor);
+        r.focus(reopen);
+        reopen.setText("🙂tiếng Việt",3,3);
+        CHECK(r.key(reopen,FcitxKey_5) && reopen.text=="🙂tiệng Việt" && reopen.cursor()==3);
+        reopen.setText(reopen.text,6,6);
+        CHECK(r.key(reopen,FcitxKey_2) && reopen.text=="🙂tiềng Việt" && reopen.cursor()==6);
+        CHECK(r.key(reopen,FcitxKey_Escape) && reopen.text=="🙂tiệng Việt");
+        CHECK(r.key(reopen,FcitxKey_space));
+        CHECK(r.key(reopen,FcitxKey_5) && reopen.text=="🙂tiệng 5 Việt");
+        r.unfocus(reopen);
+        r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},{"Output/OutputCodec","Unicode"}});
+    }
+    {
+        r.settings({{"Output/Mode","Surrounding"},{"Typing/InputMethod","Telex"},{"Output/OutputCodec","Unicode"}});
+        Client completion(instance,true,"inline-completion");
+        r.focus(completion);
+        r.textKeys(completion,"a");
+        completion.setText("abc",3,1);
+        CHECK(r.key(completion,FcitxKey_n) && completion.text=="an" && !completion.deletes);
+        completion.setText("anh ấy",2,6);
+        CHECK(r.key(completion,FcitxKey_h) && completion.text=="anh" && !completion.deletes);
+        completion.setText("anh ấy",6,3);
+        CHECK(r.key(completion,FcitxKey_s) && completion.text=="anh" && !completion.deletes);
+        CHECK(r.key(completion,FcitxKey_space) && completion.text=="ánh " && completion.deletes==1);
+        r.unfocus(completion);
+        r.settings({{"Output/Mode","Preedit"}});
+    }
+    {
+        r.settings({{"Output/Mode","Surrounding"},{"Typing/InputMethod","VNI"},{"Output/OutputCodec","Unicode"}});
+        Client cold(instance,false,"surrounding-cold-start");
+        r.focus(cold);
+        CHECK(!r.key(cold,FcitxKey_t));
+        cold.simulate("t");
+        CHECK(!r.key(cold,FcitxKey_a));
+        cold.simulate("a");
+        cold.setCapabilityFlags(CapabilityFlags{CapabilityFlag::Preedit} |
+                                CapabilityFlag::SurroundingText);
+        cold.publish();
+        CHECK(r.key(cold,FcitxKey_i) && cold.text=="tai");
+        CHECK(r.key(cold,FcitxKey_5) && cold.text=="tại" && cold.deletes==1);
+        r.unfocus(cold);
+        r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"}});
+    }
+    r.settings({{"Typing/GraphemeBackspace","False"}});
+
+    Client a(instance,true,""), b(instance,true,""), noSur(instance,false,"");
+    r.focus(a); r.textKeys(a,"tieengs");
+    CHECK(a.preedit()=="tiếng"); CHECK(a.text.empty());
+    CHECK(r.key(a,FcitxKey_space)); CHECK(a.text=="tiếng " && a.preedit().empty());
+    CHECK(!r.key(a,FcitxKey_BackSpace)); CHECK(!r.key(a,FcitxKey_s,true));
+    r.textKeys(a,"as"); CHECK(r.key(a,FcitxKey_BackSpace)); CHECK(a.preedit()=="a");
+    CHECK(r.key(a,FcitxKey_BackSpace)); CHECK(a.preedit().empty()); CHECK(!r.key(a,FcitxKey_BackSpace));
+    r.textKeys(a,"chaof"); CHECK(a.preedit()=="chào");
+    CHECK(r.key(a,FcitxKey_period)); CHECK(a.text=="tiếng chào.");
+    r.textKeys(a,"a"); CHECK(!r.key(a,FcitxKey_c,false,KeyState::Ctrl)); CHECK(a.text=="tiếng chào.a");
+    r.textKeys(a,std::string(33,'b'));
+    CHECK(a.text=="tiếng chào.a"+std::string(32,'b') && a.preedit()=="b");
+    r.unfocus(a); r.focus(b); CHECK(a.preedit().empty() && b.preedit().empty());
+    r.textKeys(b,"as"); CHECK(b.preedit()=="á"); CHECK(r.key(b,FcitxKey_Escape)); CHECK(b.text.empty());
+    r.unfocus(b);
+
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex + VNI"}});
+    r.focus(a); r.textKeys(a,"tieeng1"); CHECK(a.preedit()=="tiếng"); r.unfocus(a);
+    r.focus(a); r.textKeys(a,"chaof."); CHECK(a.preedit().empty()); r.unfocus(a);
+    r.settings({{"Output/Mode","Classic"},{"Typing/InputMethod","Telex + VNI + VIQR"}});
+    r.focus(a); r.textKeys(a,"chaof."); CHECK(a.preedit()=="chạo"); r.unfocus(a);
+    r.settings({{"Typing/InputMethod","VNI"}});
+    r.focus(a); r.textKeys(a,"a10"); CHECK(a.preedit()=="a"); r.unfocus(a);
+    r.settings({{"Typing/InputMethod","VIQR"}});
+    r.focus(a); r.textKeys(a,"tie^ng'"); CHECK(a.preedit()=="tiếng"); r.unfocus(a);
+    r.customMap({{"x", "Acute"}, {"z", "Remove tone"}, {"q", "Breve"}});
+    r.settings({{"Typing/InputMethod","Custom"}});
+    r.focus(a); r.textKeys(a,"axz"); CHECK(a.preedit()=="a"); r.unfocus(a);
+    // Popup saves must survive reload, and an invalid rewrite must leave the old map intact.
+    r.customMap({{"x", "Grave"}, {"x", "Acute"}});
+    engine->reloadConfig();
+    r.focus(a); r.textKeys(a,"aqx"); CHECK(a.preedit()=="ắ"); r.unfocus(a);
+    r.settings({{"Typing/InputMethod","Telex"},{"Typing/PendingTone","Anywhere"}});
+    r.focus(a); r.textKeys(a,"sa"); CHECK(a.preedit()=="á"); r.unfocus(a);
+    r.settings({{"Typing/PendingTone","Off"},{"Output/OutputCodec","Unicode NFD"}});
+    r.focus(a); r.textKeys(a,"aws"); CHECK(a.preedit()=="a\u0306\u0301"); r.unfocus(a);
+
+    r.settings({{"Output/Mode","Surrounding"},{"Output/OutputCodec","Unicode"}});
+    r.focus(a);
+    a.setText("👋-right",1,1);
+    const auto preDeletes=a.deletes;
+    r.textKeys(a,"af"); CHECK(a.preedit().empty() && a.text=="👋à-right");
+    CHECK(a.deletes==preDeletes+1);
+    CHECK(r.key(a,FcitxKey_BackSpace)); CHECK(a.text=="👋a-right");
+    CHECK(r.key(a,FcitxKey_space)); CHECK(a.text=="👋a -right");
+    a.setText("",0,0); r.textKeys(a,"as"); CHECK(a.text=="á");
+    a.setText("á",0,0); // cursor moved: old suffix must never be touched
+    const auto noDeletes=a.deletes;
+    CHECK(!r.key(a,FcitxKey_f)); CHECK(a.text=="á" && a.preedit().empty() && a.deletes==noDeletes);
+    r.unfocus(a);
+    r.focus(a);
+    a.setText("hello",4,2);
+    CHECK(!r.key(a,FcitxKey_a) && !r.key(a,FcitxKey_s));
+    CHECK(a.text=="hello" && a.preedit().empty() && a.deletes==noDeletes);
+    r.unfocus(a);
+    r.focus(a);
+    a.setText("",0,0); a.stale=true; r.textKeys(a,"as ");
+    CHECK(a.text=="a" && a.preedit().empty() && a.deletes==noDeletes);
+    a.stale=false; a.publish();
+    // Real update callbacks dispatch after the enclosing protocol handler.
+    // Feeding a following key also services the already-confirmed queue.
+    r.textKeys(a,"b");
+    CHECK(a.text=="á b" && a.preedit().empty() && a.deletes==noDeletes+1);
+    r.unfocus(a);
+    r.focus(a); a.setText("",0,0); a.stale=true;
+    r.textKeys(a,"as");
+    CHECK(a.text=="a");
+    CHECK(r.key(a,FcitxKey_BackSpace)); // Undo the uncommitted queued mark.
+    a.stale=false; a.publish();
+    CHECK(r.key(a,FcitxKey_space) && a.text=="a ");
+    a.setText("",0,0); a.stale=true;
+    r.textKeys(a,"as");
+    r.unfocus(a);
+    r.focus(a); a.stale=false; a.publish();
+    CHECK(a.text=="a"); // Do not replay keys after focus is lost, even to the same field.
+    r.unfocus(a);
+    r.settings({{"Output/Mode","Auto"}});
+    r.focus(noSur); CHECK(r.key(noSur,FcitxKey_d) && noSur.preedit()=="d");
+    r.unfocus(noSur);
+    r.focus(b); b.setCapabilityFlags(CapabilityFlag::PasswordOrSensitive);
+    CHECK(!r.key(b,FcitxKey_a) && b.preedit().empty() && b.text.empty());
+    r.unfocus(b);
+    // --discover exercises the same actions through the installed addon loader.
+    auto &ui=instance.userInterfaceManager();
+    auto *mode=ui.lookupAction("trongdong-mode");
+    auto *preedit=ui.lookupAction("trongdong-mode-preedit");
+    auto *surround=ui.lookupAction("trongdong-mode-surrounding");
+#if TD_WITH_EBPF
+    auto *ebpf=ui.lookupAction("trongdong-mode-ebpf");
+    CHECK(mode && preedit && surround && ebpf && mode->menu());
+#else
+    CHECK(mode && preedit && surround && mode->menu());
+    CHECK(!ui.lookupAction("trongdong-mode-ebpf"));
+#endif
+    auto *globalMode=ui.lookupAction("trongdong-mode-global");
+#if TD_WITH_EBPF
+    CHECK(globalMode && mode->menu()->actions()==std::vector<Action*>({preedit,surround,ebpf,globalMode}));
+#else
+    CHECK(globalMode && mode->menu()->actions()==std::vector<Action*>({preedit,surround,globalMode}));
+#endif
+
+    auto *maps=ui.lookupAction("trongdong-map");
+    auto *telex=ui.lookupAction("trongdong-map-telex");
+    auto *vni=ui.lookupAction("trongdong-map-vni");
+    auto *viqr=ui.lookupAction("trongdong-map-viqr");
+    auto *telexVni=ui.lookupAction("trongdong-map-telex-vni");
+    auto *mixed=ui.lookupAction("trongdong-map-telex-vni-viqr");
+    auto *custom=ui.lookupAction("trongdong-map-custom");
+    CHECK(maps && maps->menu() && telex && vni && viqr && telexVni && mixed && custom);
+    CHECK(maps->menu()->actions()==std::vector<Action*>({telex,vni,viqr,telexVni,mixed,custom}));
+
+    Client mapEditor(instance,true,"map-menu-test");
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"}});
+    r.customMap({});
+    r.focus(mapEditor);
+    CHECK(telex->isChecked(&mapEditor) && maps->shortText(&mapEditor)=="Input method: Telex");
+    custom->activate(&mapEditor);
+    CHECK(telex->isChecked(&mapEditor) && !custom->isChecked(&mapEditor));
+    r.textKeys(mapEditor,"as");
+    CHECK(mapEditor.preedit()=="á");
+    vni->activate(&mapEditor);
+    CHECK(mapEditor.text=="á" && mapEditor.preedit().empty());
+    CHECK(vni->isChecked(&mapEditor) && !telex->isChecked(&mapEditor));
+    CHECK(maps->shortText(&mapEditor)=="Input method: VNI");
+    r.textKeys(mapEditor,"a2");
+    CHECK(mapEditor.preedit()=="à");
+    r.unfocus(mapEditor);
+    engine->reloadConfig();
+    r.focus(mapEditor);
+    CHECK(vni->isChecked(&mapEditor));
+    r.settings({{"Output/Mode","Surrounding"}});
+    mapEditor.setText("",0,0);
+    r.textKeys(mapEditor,"a2");
+    CHECK(mapEditor.text=="à" && mapEditor.preedit().empty());
+    telex->activate(&mapEditor);
+    CHECK(r.key(mapEditor,FcitxKey_space));
+    r.textKeys(mapEditor,"as");
+    CHECK(mapEditor.text=="à á" && mapEditor.preedit().empty());
+    r.unfocus(mapEditor);
+    vni->activate(&mapEditor); // An inactive context cannot change the global map.
+    CHECK(telex->isChecked(&mapEditor));
+
+    r.settings({{"Output/Mode","Preedit"}});
+    r.customMap({{"x", "Acute"}, {"z", "Remove tone"}});
+    engine->reloadConfig();
+    mapEditor.setText("",0,0);
+    r.focus(mapEditor);
+    viqr->activate(&mapEditor);
+    r.textKeys(mapEditor,"a'");
+    CHECK(viqr->isChecked(&mapEditor) && mapEditor.preedit()=="á");
+    mixed->activate(&mapEditor);
+    r.textKeys(mapEditor,"a2");
+    CHECK(mixed->isChecked(&mapEditor) && mapEditor.preedit()=="à" && mapEditor.text=="á");
+    custom->activate(&mapEditor);
+    r.textKeys(mapEditor,"ax");
+    CHECK(custom->isChecked(&mapEditor) && mapEditor.preedit()=="á" && mapEditor.text=="áà");
+    telex->activate(&mapEditor);
+    r.unfocus(mapEditor);
+
+    r.settings({{"Output/Mode","Classic"},{"Shortcuts/CycleModeKey/0","Control+Alt+F6"}});
+    a.setText("",0,0); r.focus(a);
+    auto *codecs=ui.lookupAction("trongdong-codec");
+    CHECK(codecs && codecs->menu() && codecs->menu()->actions().size()==17);
+    CHECK(a.statusArea().actions(StatusGroup::InputMethod)==std::vector<Action*>({mode,maps,codecs}));
+    CHECK(mode->shortText(&a)=="Mode: Preedit" && preedit->isChecked(&a));
+    r.textKeys(a,"as");
+    const auto before=a.commits;
+    surround->activate(&a);
+    CHECK(surround->isChecked(&a) && !preedit->isChecked(&a));
+    CHECK(mode->shortText(&a)=="Mode: Surrounding → Preedit");
+    CHECK(a.preedit()=="á" && a.commits==before);
+    RawConfig saved; readAsIni(saved,"conf/trongdong.conf");
+    CHECK(saved.valueByPath("Output/Mode") && *saved.valueByPath("Output/Mode")=="Surrounding");
+    CHECK(r.key(a,FcitxKey_space) && a.text=="á " && a.commits==before+1);
+    CHECK(mode->shortText(&a)=="Mode: Surrounding");
+    const auto beforeDelete=a.deletes;
+    r.textKeys(a,"af");
+    CHECK(a.text=="á à" && a.preedit().empty() && a.deletes==beforeDelete+1);
+    const auto beforeModeSelect=a.commits;
+    preedit->activate(&a);
+    CHECK(mode->shortText(&a)=="Mode: Preedit → Surrounding");
+    CHECK(a.text=="á à" && a.commits==beforeModeSelect);
+    CHECK(r.key(a,FcitxKey_space) && a.text=="á à " && a.commits==beforeModeSelect+1);
+    CHECK(mode->shortText(&a)=="Mode: Preedit");
+
+    r.textKeys(a,"as");
+    r.settings({{"Output/Mode","Surrounding"}});
+    CHECK(a.preedit()=="á" && mode->shortText(&a)=="Mode: Surrounding → Preedit");
+    CHECK(r.key(a,FcitxKey_space) && a.text=="á à á " && a.commits==beforeModeSelect+2);
+    r.unfocus(a);
+    CHECK(a.statusArea().actions(StatusGroup::InputMethod).empty());
+
+    r.focus(noSur);
+    CHECK(mode->shortText(&noSur)=="Mode: Surrounding (unavailable)");
+    CHECK(!r.key(noSur,FcitxKey_a) && noSur.preedit().empty());
+    CHECK(r.key(noSur,FcitxKey_F6,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
+#if TD_WITH_EBPF
+    CHECK(ebpf->isChecked(&noSur));
+    CHECK(mode->shortText(&noSur)=="Mode: eBPF → Preedit");
+    CHECK(modePopup(noSur.inputPanel())=="Mode: eBPF → Preedit");
+    CHECK(mode->longText(&noSur).find("eBPF")!=std::string::npos);
+    preedit->activate(&a); // stale menu activation must not change preference
+    CHECK(ebpf->isChecked(&noSur));
+    CHECK(r.key(noSur,FcitxKey_a) && r.key(noSur,FcitxKey_s) && noSur.preedit()=="á");
+    r.unfocus(noSur);
+    r.focus(a);
+    CHECK(mode->shortText(&a)=="Mode: eBPF → Preedit");
+    CHECK(a.preedit().empty());
+    a.setCapabilityFlags(CapabilityFlag::PasswordOrSensitive);
+    CHECK(mode->shortText(&a)=="Mode: eBPF (unavailable)");
+    CHECK(!r.key(a,FcitxKey_s) && a.text=="á à á ");
+    r.unfocus(a);
+
+    // A Preedit plan belongs to the official frontend even if the policy
+    // switches lanes as the delimiter ends composition.
+    Client crossMode(instance, true, "cross-mode");
+    r.settings({{"Output/Mode", "Preedit"}});
+    r.focus(crossMode);
+    r.textKeys(crossMode, "as");
+    ebpf->activate(&crossMode);
+    CHECK(crossMode.preedit() == "á");
+    CHECK(r.key(crossMode, FcitxKey_space) && crossMode.text == "á ");
+    CHECK(mode->shortText(&crossMode) == "Mode: eBPF → Preedit");
+    auto* state = crossMode.propertyAs<td::frontend::Context>("trongdong_context");
+    CHECK(state);
+    state->ebpfRequestId = 100;
+    CHECK(!r.key(crossMode, FcitxKey_Tab) && state->ebpfRequestId == 0);
+    state->ebpfRequestId = 101;
+    CHECK(r.key(crossMode, FcitxKey_F6, false, KeyStates{KeyState::Ctrl} | KeyState::Alt));
+    CHECK(preedit->isChecked(&crossMode) && state->ebpfRequestId == 0);
+    ebpf->activate(&crossMode);
+    state->ebpfRequestId = 102;
+    CHECK(r.key(crossMode, FcitxKey_a));
+    CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
+    CHECK(r.key(crossMode, FcitxKey_f));
+    CHECK(crossMode.preedit() == "à");
+    CHECK(r.key(crossMode, FcitxKey_space));
+    CHECK(crossMode.text == "á à " && crossMode.preedit().empty());
+    state->ebpfRequestId = 103;
+    state->heldKeys.push_back('a'); // A key held while the previous field was editable.
+    crossMode.setCapabilityFlags(CapabilityFlag::PasswordOrSensitive);
+    CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
+    CHECK(!r.key(crossMode, FcitxKey_s) && state->heldKeys.empty());
+    r.unfocus(crossMode);
+
+    Client noFallback(instance, false, "no-preedit-fallback");
+    noFallback.setCapabilityFlags(CapabilityFlags{});
+    r.focus(noFallback);
+    ebpf->activate(&noFallback);
+    CHECK(mode->shortText(&noFallback) == "Mode: eBPF (unavailable)");
+    CHECK(!r.key(noFallback, FcitxKey_a) && !r.key(noFallback, FcitxKey_BackSpace) &&
+          !r.key(noFallback, FcitxKey_space));
+    CHECK(noFallback.text.empty() && noFallback.preedit().empty());
+    r.unfocus(noFallback);
+
+    // App overrides are isolated even though both use the same addon.
+    Client appA(instance,false,"mode-a"), appB(instance,false,"mode-b");
+    r.settings({{"Output/Mode","Preedit"}});
+    r.focus(appA); ebpf->activate(&appA);
+    CHECK(mode->shortText(&appA)=="Mode: eBPF → Preedit");
+    r.unfocus(appA);
+    r.focus(appB); CHECK(mode->shortText(&appB)=="Mode: Preedit"); r.unfocus(appB);
+    r.focus(appA); CHECK(ebpf->isChecked(&appA)); r.unfocus(appA);
+
+    // A daemon outage can use Preedit, never Surrounding.
+    Client verified(instance,true,"verified-editor");
+    r.focus(verified); ebpf->activate(&verified);
+    CHECK(mode->shortText(&verified)=="Mode: eBPF → Preedit");
+    surround->activate(&verified);
+    r.textKeys(verified,"as");
+    CHECK(verified.text=="á" && verified.deletes==1);
+    CHECK(r.key(verified,FcitxKey_space) && verified.text=="á ");
+    ebpf->activate(&verified);
+    CHECK(mode->shortText(&verified)=="Mode: eBPF → Preedit");
+    r.unfocus(verified);
+#else
+    CHECK(preedit->isChecked(&noSur));
+    CHECK(modePopup(noSur.inputPanel())=="Mode: Preedit");
+    CHECK(r.key(noSur,FcitxKey_a) && r.key(noSur,FcitxKey_s) && noSur.preedit()=="á");
+    r.unfocus(noSur);
+    Client appA(instance,true,"mode-a"), appB(instance,true,"mode-b");
+    r.settings({{"Output/Mode","Preedit"}});
+    r.focus(appA);
+    surround->activate(&appA);
+    CHECK(surround->isChecked(&appA));
+    r.unfocus(appA);
+    r.focus(appB);
+    CHECK(preedit->isChecked(&appB));
+    r.unfocus(appB);
+#endif
+
+    Client editor(instance,false,"lexicon-test");
+    RawConfig lexicon;
+    lexicon.setValueByPath("Entries/0/Kind", "Automatic expansion");
+    lexicon.setValueByPath("Entries/0/Word", "bt");
+    lexicon.setValueByPath("Entries/0/Expansion", "viết luôn");
+    lexicon.setValueByPath("Entries/1/Kind", "Expand on shortcut");
+    lexicon.setValueByPath("Entries/1/Word", "se");
+    lexicon.setValueByPath("Entries/1/Expansion", "chỉ riêng");
+    lexicon.setValueByPath("Entries/2/Kind", "Keep original keys");
+    lexicon.setValueByPath("Entries/2/Word", "as");
+    lexicon.setValueByPath("Entries/3/Kind", "Accept word");
+    lexicon.setValueByPath("Entries/3/Word", "tiếng");
+    lexicon.setValueByPath("Entries/4/Kind", "Automatic expansion");
+    lexicon.setValueByPath("Entries/4/Word", "path");
+    lexicon.setValueByPath("Entries/4/Expansion", "C:\\tmp\tA\nB");
+    engine->setSubConfig("lexicon", lexicon);
+    engine->reloadConfig();
+    RawConfig savedLexicon;
+    engine->getSubConfig("lexicon")->save(savedLexicon);
+    bool foundEscapedExpansion = false;
+    CHECK(savedLexicon.get("Entries"));
+    savedLexicon.get("Entries")->visitSubItems(
+        [&](const RawConfig& row, const std::string&) {
+            const auto* word = row.valueByPath("Word");
+            const auto* expansion = row.valueByPath("Expansion");
+            if (word && *word == "path")
+                foundEscapedExpansion = expansion && *expansion == "C:\\tmp\tA\nB";
+            return true;
+        });
+    CHECK(foundEscapedExpansion);
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},{"Lexicon/MacrosAuto","True"},
+                {"Lexicon/Suggestions","True"}, {"Shortcuts/MacroKey/0","Control+Alt+M"},
+                {"Shortcuts/RestoreKey/0","Control+Alt+R"},{"Shortcuts/ToggleKey/0","Control+Alt+T"}});
+    r.focus(editor);
+    r.textKeys(editor,"bt"); CHECK(r.key(editor,FcitxKey_space));
+    CHECK(editor.text=="viết luôn " && editor.preedit().empty());
+    r.textKeys(editor,"se");
+    CHECK(r.key(editor,FcitxKey_M,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
+    CHECK(editor.text=="viết luôn chỉ riêng");
+    r.textKeys(editor,"as"); CHECK(editor.preedit()=="á");
+    CHECK(r.key(editor,FcitxKey_space)); CHECK(editor.text=="viết luôn chỉ riêngas ");
+    r.textKeys(editor,"af"); CHECK(editor.preedit()=="à");
+    CHECK(r.key(editor,FcitxKey_R,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
+    CHECK(editor.text=="viết luôn chỉ riêngas af");
+    CHECK(!r.key(editor,FcitxKey_space)); // separate from temporarily literal Raw
+    r.textKeys(editor,"ti");
+    CHECK(editor.inputPanel().auxDown().toString()=="1. tiếng");
+    CHECK(r.key(editor,FcitxKey_1,false,KeyState::Alt));
+    CHECK(editor.text=="viết luôn chỉ riêngas aftiếng");
+    CHECK(editor.inputPanel().auxDown().toString().empty());
+    r.textKeys(editor,"as"); CHECK(editor.preedit()=="á");
+    CHECK(!r.key(editor,FcitxKey_T,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
+    r.unfocus(editor);
+    editor.setText("",0,0);
+    r.focus(editor);
+    r.textKeys(editor,"af"); CHECK(editor.preedit()=="à");
+    r.unfocus(editor);
+
+    const char *sandbox=std::getenv("XDG_RUNTIME_DIR");
+    CHECK(sandbox);
+    const auto imported=std::string(sandbox)+"/aux-import.tsv";
+    const auto exported=std::string(sandbox)+"/aux-export.tsv";
+    { std::ofstream file(imported); file << "macro\tbrb\tquay lại ngay\n"; CHECK(file.good()); }
+    r.settings({{"Lexicon/ImportPath",imported.c_str()},{"Lexicon/ExportPath",exported.c_str()}});
+    { std::ifstream file(exported);
+      const std::string payload((std::istreambuf_iterator<char>(file)),{});
+      CHECK(payload.find("macro\tbrb\tquay lại ngay")!=std::string::npos); }
+    CHECK(std::remove(imported.c_str())==0);
+    engine->reloadConfig(); // imported data is persisted; the file is no longer present
+    Client afterReload(instance,false,"post-import");
+    r.focus(afterReload); r.textKeys(afterReload,"brb");
+    CHECK(r.key(afterReload,FcitxKey_space) && afterReload.text=="quay lại ngay ");
+    r.unfocus(afterReload);
+
+    // Native syllable handling, exercised through the actual addon.
+    RawConfig syllableDescription;
+    engine->getConfig()->dumpDescription(syllableDescription);
+    const auto syllable = syllableDescription.get("Typing$TypingSettings/SyllableHandling");
+    CHECK(syllable);
+    const auto checkValue = [](const RawConfig& conf, const char* path, const char* expected) {
+        const auto* value = conf.valueByPath(path);
+        if (!value || *value != expected) {
+            std::cerr << path << ": expected " << expected << ", got "
+                      << (value ? *value : "(missing)") << '\n';
+            std::exit(1);
+        }
+    };
+    checkValue(*syllable, "Enum/0", "Off");
+    checkValue(*syllable, "Enum/1", "Free Marking");
+    checkValue(*syllable, "Enum/2", "Auto Segment");
+    CHECK(!syllableDescription.get("Typing$TypingSettings/FreeMarking"));
+    CHECK(!syllableDescription.get("Typing$TypingSettings/AutoSegment"));
+    checkValue(*syllable, "DefaultValue", "Off");
+    const auto checkSyllableReload = [&](const char* expected) {
+        RawConfig ini, current;
+        readAsIni(ini, "conf/trongdong.conf");
+        const auto checkSelection = [&](const RawConfig& config) {
+            const auto* value = config.valueByPath("Typing/SyllableHandling");
+            if (value || std::string_view(expected) != "Off")
+                checkValue(config, "Typing/SyllableHandling", expected);
+        };
+        checkSelection(ini);
+        engine->reloadConfig();
+        engine->getConfig()->save(current);
+        checkSelection(current);
+    };
+    Client seg(instance,true,"segment-editor");
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},
+                {"Typing/SyllableHandling","Auto Segment"},{"Lexicon/CommonDictionary","True"},
+                {"Typing/Spelling","Off"},{"Typing/Restore","Off"}});
+    checkSyllableReload("Auto Segment");
+    r.focus(seg);
+    r.textKeys(seg,"aaa");CHECK(seg.preedit()=="aa");
+    CHECK(r.key(seg,FcitxKey_space) && seg.text=="aa ");
+    r.textKeys(seg,"goxtieengsvieetj");CHECK(seg.preedit()=="gõtiếngviệt");
+    CHECK(r.key(seg,FcitxKey_space) && seg.text=="aa gõtiếngviệt ");
+    r.unfocus(seg);
+    r.settings({{"Output/Mode","Surrounding"},{"Typing/SyllableHandling","Auto Segment"}});
+    seg.setText("",0,0);r.focus(seg);
+    r.textKeys(seg,"goxtieengsvieetj");CHECK(seg.text=="gõtiếngviệt" && seg.preedit().empty());
+    CHECK(r.key(seg,FcitxKey_space) && seg.text=="gõtiếngviệt ");
+    r.unfocus(seg);
+    r.settings({{"Output/Mode","Preedit"},{"Typing/SyllableHandling","Free Marking"},{"Typing/Spelling","Strict"}});
+    checkSyllableReload("Free Marking");
+    seg.setText("",0,0);r.focus(seg);
+    r.textKeys(seg,"iaa");CHECK(seg.preedit()=="iâ");
+    r.unfocus(seg);
+    r.settings({{"Typing/SyllableHandling","Off"},{"Typing/Spelling","Off"},{"Lexicon/CommonDictionary","False"}});
+
+    checkSyllableReload("Off");
+
+    // In Strict mode the checkbox only relaxes initial consonants.
+    Client foreign(instance,true,"foreign-onset-editor");
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},{"Typing/Spelling","Strict"},{"Typing/Restore","OnCommit"}});
+    r.focus(foreign);
+    r.textKeys(foreign,"zuif");
+    CHECK(r.key(foreign,FcitxKey_space) && foreign.text=="zuif ");
+    r.unfocus(foreign);
+    r.settings({{"Typing/ForeignOnset","True"}});
+    engine->reloadConfig();
+    foreign.setText("",0,0); r.focus(foreign);
+    r.textKeys(foreign,"fenes");
+    CHECK(r.key(foreign,FcitxKey_space) && foreign.text=="fến ");
+    r.unfocus(foreign);
+    r.settings({{"Output/Mode","Surrounding"}});
+    foreign.setText("",0,0); r.focus(foreign);
+    r.textKeys(foreign,"zuif");
+    CHECK(r.key(foreign,FcitxKey_space) && foreign.text=="zùi ");
+    r.unfocus(foreign);
+    r.settings({{"Output/Mode","Preedit"},{"Typing/ForeignOnset","False"},{"Typing/Spelling","Off"},{"Typing/Restore","Off"}});
+    // Applying configuration loads the dictionary.
+    Client dictClient(instance,false,"dictionary-fixture");
+    const auto dictPath=std::string(sandbox)+"/word-list.txt";
+    const auto dictionaryPage = [&](unsigned index) {
+        const auto* browser = engine->getSubConfig("dictionary");
+        CHECK(browser);
+        RawConfig schema, data;
+        browser->dumpDescription(schema);
+        browser->save(data);
+        CHECK(!data.get("Words"));
+        const auto* addUri = schema.valueByPath("DictionaryEditorSettings/AddWord/External");
+        CHECK(addUri && *addUri == "fcitx://config/addon/trongdong/dictionary-add");
+        const auto* uri = schema.valueByPath(
+            "DictionaryEditorSettings/Page/SubConfigPath/" + std::to_string(index));
+        CHECK(uri && uri->starts_with("fcitx://config/addon/trongdong/"));
+        return uri->substr(std::string_view("fcitx://config/addon/trongdong/").size());
+    };
+    const auto checkDictionaryWords = [&](std::initializer_list<const char*> expected) {
+        const auto* dialog = engine->getSubConfig(dictionaryPage(0));
+        CHECK(dialog);
+        RawConfig schema, data;
+        dialog->dumpDescription(schema);
+        dialog->save(data);
+        const auto* listType = schema.valueByPath("DictionaryPageSettings/Words/Type");
+        CHECK(listType && *listType == "List|String" && !data.get("Entries"));
+        unsigned index = 0;
+        for (const auto* value : expected) {
+            const auto* word = data.valueByPath("Words/" + std::to_string(index++));
+            CHECK(word && *word == value);
+        }
+        CHECK(!data.valueByPath("Words/" + std::to_string(index)));
+    };
+    r.settings({{"Output/Mode","Preedit"},{"Typing/Spelling","Strict"},{"Typing/Restore","OnCommit"},
+                {"Lexicon/CommonDictionary","False"},{"Lexicon/DictionaryPath",dictPath.c_str()}});
+    CHECK(!engine->getSubConfig("dictionary"));
+    r.focus(dictClient);
+    r.textKeys(dictClient,"ddawks ");
+    CHECK(dictClient.text=="ddawks ");
+    r.unfocus(dictClient);
+    r.settings({{"Lexicon/CommonDictionary","True"},{"Lexicon/DictionaryPath",""}});
+    checkDictionaryWords({"đắk"});
+    r.focus(dictClient);
+    r.textKeys(dictClient,"ddawks ");
+    CHECK(dictClient.text=="ddawks đắk ");
+    r.unfocus(dictClient);
+
+    { std::ofstream file(dictPath); file << "lắk\n"; CHECK(file.good()); }
+    r.settings({{"Lexicon/DictionaryPath",dictPath.c_str()}});
+    checkDictionaryWords({"lắk"});
+    r.focus(dictClient);
+    r.textKeys(dictClient,"lawks ");
+    CHECK(dictClient.text=="ddawks đắk lắk ");
+    r.unfocus(dictClient);
+    { std::ofstream file(dictPath); file << "đắk\n"; CHECK(file.good()); }
+    r.focus(dictClient);
+    r.textKeys(dictClient,"lawks ");
+    CHECK(dictClient.text=="ddawks đắk lắk lắk ");
+    r.unfocus(dictClient);
+    engine->reloadConfig();
+    r.focus(dictClient);
+    r.textKeys(dictClient,"lawks ddawks ");
+    CHECK(dictClient.text=="ddawks đắk lắk lắk lawks đắk ");
+    r.unfocus(dictClient);
+    CHECK(std::remove(dictPath.c_str())==0);
+    engine->reloadConfig();
+    r.focus(dictClient);
+    r.textKeys(dictClient,"ddawks ");
+    CHECK(dictClient.text.ends_with("đắk đắk "));
+    r.unfocus(dictClient);
+    r.settings({{"Lexicon/CommonDictionary","False"},{"Lexicon/DictionaryPath",""},{"Typing/Spelling","Off"},{"Typing/Restore","Off"}});
+
+    // Edit the bundled list in place in the UI; the bundled file stays unchanged.
+    checkDictionaryWords({"đắk"});
+    r.settings({{"Lexicon/CommonDictionary","True"},{"Typing/Spelling","Strict"},
+                {"Typing/Restore","OnCommit"}});
+    RawConfig revisedWords;
+    revisedWords.setValueByPath("Words/0", "lă\u0301k");
+    revisedWords.setValueByPath("Words/1", "hừm");
+    engine->setSubConfig(dictionaryPage(0), revisedWords);
+    engine->reloadConfig();
+    checkDictionaryWords({"hừm", "lắk"});
+    Client editedDict(instance,false,"edited-dictionary");
+    r.focus(editedDict);
+    r.textKeys(editedDict,"lawks ddawks ");
+    CHECK(editedDict.text == "lắk ddawks ");
+    r.unfocus(editedDict);
+    RawConfig noWords;
+    noWords.get("Words", true);
+    engine->setSubConfig(dictionaryPage(0), noWords);
+    engine->reloadConfig();
+    checkDictionaryWords({});
+    const auto addTargetPage = dictionaryPage(0);
+    const auto* addWordDialog = engine->getSubConfig("dictionary-add");
+    CHECK(addWordDialog);
+    RawConfig addWordSchema;
+    addWordDialog->dumpDescription(addWordSchema);
+    CHECK(*addWordSchema.valueByPath("DictionaryAddSettings/Word/Type") == "String");
+    RawConfig addWord;
+    addWord.setValueByPath("Word", "lă\u0301k");
+    engine->setSubConfig("dictionary-add", addWord);
+    engine->setSubConfig("dictionary-add", addWord);
+    addWord.setValueByPath("Word", "hai từ");
+    engine->setSubConfig("dictionary-add", addWord);
+    RawConfig refreshedPage;
+    engine->getSubConfig(addTargetPage)->save(refreshedPage);
+    CHECK(*refreshedPage.valueByPath("Words/0") == "lắk");
+    CHECK(!refreshedPage.valueByPath("Words/1"));
+    engine->reloadConfig();
+    checkDictionaryWords({"lắk"});
+    RawConfig restoreDict;
+    restoreDict.setValueByPath("RestoreSource", "True");
+    engine->setSubConfig("dictionary", restoreDict);
+    engine->reloadConfig();
+    checkDictionaryWords({"đắk"});
+    {
+        std::ofstream file(dictPath);
+        for (int i = 1000; i < 1250; ++i)
+            file << "word" << i << '\n';
+        CHECK(file.good());
+    }
+    r.settings({{"Lexicon/DictionaryPath", dictPath.c_str()}});
+    const auto second = dictionaryPage(1);
+    RawConfig page;
+    const auto* secondDialog = engine->getSubConfig(second);
+    CHECK(secondDialog);
+    secondDialog->save(page);
+    CHECK(page.get("Words")->subItems().size() == 100);
+    CHECK(*page.valueByPath("Words/0") == "word1100");
+    page.setValueByPath("Words/0", "word1100edited");
+    engine->setSubConfig(second, page);
+    RawConfig savedPage;
+    engine->getSubConfig(second)->save(savedPage);
+    CHECK(*savedPage.valueByPath("Words/0") == "word1100edited");
+    const auto first = dictionaryPage(0);
+    RawConfig firstPage;
+    engine->getSubConfig(first)->save(firstPage);
+    CHECK(*firstPage.valueByPath("Words/99") == "word1099");
+    CHECK(!engine->getSubConfig(second));
+    const auto third = dictionaryPage(2);
+    RawConfig thirdPage;
+    engine->getSubConfig(third)->save(thirdPage);
+    CHECK(thirdPage.get("Words")->subItems().size() == 50);
+    CHECK(*thirdPage.valueByPath("Words/49") == "word1249");
+    CHECK(std::remove(dictPath.c_str()) == 0);
+    r.settings({{"Lexicon/DictionaryPath", ""}});
+    r.settings({{"Lexicon/CommonDictionary","False"},{"Typing/Spelling","Off"},
+                {"Typing/Restore","Off"}});
+
+    // Verify global selection, per-app persistence, switch-at-boundary and real replacements.
+    auto *selectVni=ui.lookupAction("trongdong-codec-vni");
+    auto *selectGlobal=ui.lookupAction("trongdong-codec-global");
+    CHECK(selectVni && selectGlobal);
+    Client legacy(instance,true,"legacy-editor"), other(instance,false,"normal-editor");
+    r.settings({{"Output/OutputCodec","TCVN3"},{"Output/Mode","Preedit"},
+                {"AppProfiles/0/AppId","codec-fixture"},{"AppProfiles/0/Encoding","Unicode"}});
+    r.focus(legacy);
+    CHECK(codecs->shortText(&legacy)=="Encoding: TCVN3");
+    r.textKeys(legacy,"bas"); CHECK(legacy.preedit()=="b¸");
+    selectVni->activate(&legacy);
+    CHECK(selectVni->isChecked(&legacy));
+    CHECK(r.key(legacy,FcitxKey_space) && legacy.text=="b¸ ");
+    r.textKeys(legacy,"bas");
+    CHECK(r.key(legacy,FcitxKey_space) && legacy.text=="b¸ baù ");
+    r.unfocus(legacy);
+    engine->reloadConfig();
+    r.focus(other);
+    CHECK(codecs->shortText(&other)=="Encoding: TCVN3");
+    r.textKeys(other,"bas");
+    CHECK(r.key(other,FcitxKey_space) && other.text=="b¸ ");
+    r.unfocus(other);
+    Client profile(instance,false,"codec-fixture");
+    r.focus(profile);
+    CHECK(codecs->shortText(&profile)=="Encoding: Unicode");
+    r.textKeys(profile,"bas");
+    CHECK(r.key(profile,FcitxKey_space) && profile.text=="bá ");
+    r.unfocus(profile);
+    r.settings({{"Output/Mode","Surrounding"}});
+    legacy.setText("prefix ",7,7); r.focus(legacy);
+    CHECK(selectVni->isChecked(&legacy));
+    r.textKeys(legacy,"basf");
+    CHECK(legacy.text=="prefix baø" && legacy.preedit().empty() && legacy.deletes==1);
+    CHECK(r.key(legacy,FcitxKey_BackSpace) && legacy.text=="prefix baù" && legacy.deletes==2);
+    CHECK(r.key(legacy,FcitxKey_space) && legacy.text=="prefix baù ");
+    selectGlobal->activate(&legacy);
+    CHECK(codecs->shortText(&legacy)=="Encoding: TCVN3");
+    r.unfocus(legacy);
+    engine->reloadConfig();
+    r.focus(legacy); CHECK(codecs->shortText(&legacy)=="Encoding: TCVN3"); r.unfocus(legacy);
+    r.settings({{"Output/OutputCodec","NCR Hex"},{"Output/Mode","Preedit"},
+                {"AppProfiles/0/AppId","nfd-editor"},{"AppProfiles/0/Encoding","Unicode NFD"}});
+    Client entities(instance,true,"ncr-editor"), decomposed(instance,true,"nfd-editor");
+    r.focus(entities);
+    r.textKeys(entities,"aas"); CHECK(entities.preedit()=="&#x1EA5;");
+    CHECK(r.key(entities,FcitxKey_space) && entities.text=="&#x1EA5; ");
+    r.unfocus(entities);
+    r.settings({{"Output/Mode","Surrounding"}});
+    entities.setText("",0,0);
+    r.focus(entities);
+    r.textKeys(entities,"aas");
+    CHECK(entities.text=="&#x1EA5;" && entities.preedit().empty());
+    CHECK(r.key(entities,FcitxKey_BackSpace) && entities.text=="&#xE2;");
+    r.unfocus(entities);
+    r.focus(decomposed);
+    CHECK(codecs->shortText(&decomposed)=="Encoding: Unicode NFD");
+    decomposed.setText("👋-right", 1, 1);
+    r.textKeys(decomposed,"aasf");
+    CHECK(decomposed.text=="👋a\u0302\u0300-right" && decomposed.preedit().empty());
+    CHECK(r.key(decomposed,FcitxKey_BackSpace));
+    CHECK(decomposed.text=="👋a\u0302\u0301-right");
+    CHECK(r.key(decomposed,FcitxKey_space));
+    CHECK(decomposed.text=="👋a\u0302\u0301 -right");
+    r.textKeys(decomposed,"aws");
+    CHECK(r.key(decomposed,FcitxKey_Escape));
+    CHECK(decomposed.text=="👋a\u0302\u0301 -right");
+    r.unfocus(decomposed);
+    r.settings({{"Output/OutputCodec","Unicode"},{"Output/Mode","Preedit"}});
+    {
+        const auto csvPath=std::string(std::getenv("XDG_CONFIG_HOME"))+"/fcitx5/conf/trongdong-apps.csv";
+        { std::ofstream file(csvPath); file << "encoding,comment,app_id,mode\nVNI Windows,ignored,profile-editor,Surrounding\n"; CHECK(file.good()); }
+        engine->reloadConfig();
+        auto csvText=[&] {
+            std::ifstream in(csvPath);
+            CHECK(in.good());
+            return std::string(std::istreambuf_iterator<char>(in),{});
+        };
+        CHECK(csvText()=="encoding,comment,app_id,mode\nVNI Windows,ignored,profile-editor,Surrounding\n");
+        RawConfig savedIni;
+        readAsIni(savedIni,"conf/trongdong.conf");
+        CHECK(!savedIni.get("AppProfiles"));
+        for (const auto key : {"RememberAppMode", "RememberAppCodec", "RememberAppFallback"})
+            CHECK(!savedIni.get(key));
+        RawConfig description;
+        engine->getConfig()->dumpDescription(description);
+        for (const auto key : {"RememberAppMode", "RememberAppCodec", "RememberAppFallback"})
+            CHECK(!description.get(std::string("Settings/") + key));
+        for (const auto& [key, type] :
+             {std::pair{"Typing", "Typing$TypingSettings"}, {"Output", "Output$OutputSettings"},
+              {"Shortcuts", "Shortcuts$ShortcutsSettings"}, {"Lexicon", "Lexicon$LexiconSettings"}}) {
+            const auto field = description.get(std::string("Settings/") + key);
+            CHECK(field && field->valueByPath("Type") && *field->valueByPath("Type") == type);
+        }
+        CHECK(!description.get("Settings/AppProfiles"));
+        CHECK(!description.get("Shortcuts$ShortcutsSettings/ToggleKey"));
+        RawConfig profilesDescription;
+        engine->getSubConfig("app-profiles")->dumpDescription(profilesDescription);
+        auto list=profilesDescription.get("AppProfilesSettings/AppProfiles");
+        CHECK(list && list->valueByPath("Type") &&
+              list->valueByPath("Type")->starts_with("List|"));
+        CHECK(list->valueByPath("ListDisplayOption") && *list->valueByPath("ListDisplayOption")=="AppId");
+        const auto rowType=list->valueByPath("Type")->substr(5);
+        for (const auto key : {"Mode", "Encoding"}) {
+            const auto field=profilesDescription.get(rowType+"/"+key);
+            CHECK(field && field->valueByPath("Type") && *field->valueByPath("Type")=="Enum");
+            CHECK(field->valueByPath("Enum/0") && *field->valueByPath("Enum/0")=="Default");
+        }
+#if TD_WITH_EBPF
+        CHECK(description.valueByPath("Ebpf$EbpfSettings/EbpfKeymap/Enum/2") &&
+              *description.valueByPath("Ebpf$EbpfSettings/EbpfKeymap/Enum/2") == "Compose");
+        CHECK(profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/3") &&
+              *profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/3") == "Compose");
+#else
+        CHECK(!description.valueByPath("Output$OutputSettings/Mode/Enum/2"));
+        CHECK(!description.get("Settings/Ebpf"));
+        CHECK(!description.get("Ebpf$EbpfSettings"));
+        CHECK(!profilesDescription.get("AppProfiles$Ebpf$EbpfProfile"));
+        for (const auto key : {"Fallback", "Keymap", "Erase"})
+            CHECK(!profilesDescription.get(rowType + "/" + key));
+        r.settings({{"Output/Mode","Surrounding"}});
+        r.settings({{"Output/Mode","eBPF"}});
+        RawConfig reduced;
+        engine->getConfig()->save(reduced);
+        CHECK(reduced.valueByPath("Output/Mode") && *reduced.valueByPath("Output/Mode") == "Preedit");
+#endif
+        Client profilesClient(instance,true,"profile-editor");
+        r.focus(profilesClient);
+        CHECK(surround->isChecked(&profilesClient) && selectVni->isChecked(&profilesClient));
+        globalMode->activate(&profilesClient);
+        CHECK(preedit->isChecked(&profilesClient) && selectVni->isChecked(&profilesClient));
+#if TD_WITH_EBPF
+        CHECK(csvText()=="app_id,mode,encoding,fallback\nprofile-editor,,VNI Windows,\n");
+#else
+        CHECK(csvText()=="app_id,mode,encoding\nprofile-editor,,VNI Windows\n");
+#endif
+        r.unfocus(profilesClient);
+        r.settings({{"AppProfiles/0/AppId","profile-editor"},
+                    {"AppProfiles/0/Mode","Surrounding"},
+                    {"AppProfiles/0/Encoding","Unicode NFD"}});
+#if TD_WITH_EBPF
+        CHECK(csvText()=="app_id,mode,encoding,fallback\nprofile-editor,Surrounding,Unicode NFD,\n");
+#else
+        CHECK(csvText()=="app_id,mode,encoding\nprofile-editor,Surrounding,Unicode NFD\n");
+#endif
+        engine->reloadConfig();
+        r.focus(profilesClient);
+        CHECK(surround->isChecked(&profilesClient));
+        CHECK(codecs->shortText(&profilesClient)=="Encoding: Unicode NFD");
+        selectGlobal->activate(&profilesClient);
+#if TD_WITH_EBPF
+        CHECK(csvText()=="app_id,mode,encoding,fallback\nprofile-editor,Surrounding,,\n");
+#else
+        CHECK(csvText()=="app_id,mode,encoding\nprofile-editor,Surrounding,\n");
+#endif
+        r.unfocus(profilesClient);
+#if TD_WITH_EBPF
+        r.settings({{"Ebpf/EbpfKeymap", "Compose"}, {"AppProfiles/0/AppId", "profile-editor"},
+                    {"AppProfiles/0/Mode", "Surrounding"}, {"AppProfiles/0/Ebpf/Keymap", "Compose"}});
+        CHECK(csvText() == "app_id,mode,encoding,fallback,keymap\nprofile-editor,Surrounding,,,Compose\n");
+        RawConfig composeIni;
+        readAsIni(composeIni, "conf/trongdong.conf");
+        CHECK(composeIni.valueByPath("Ebpf/EbpfKeymap") &&
+              *composeIni.valueByPath("Ebpf/EbpfKeymap") == "Compose");
+        engine->reloadConfig();
+        RawConfig roundTrip;
+        engine->getConfig()->save(roundTrip);
+        CHECK(roundTrip.valueByPath("Ebpf/EbpfKeymap") &&
+              *roundTrip.valueByPath("Ebpf/EbpfKeymap") == "Compose");
+        CHECK(roundTrip.valueByPath("AppProfiles/0/Ebpf/Keymap") &&
+              *roundTrip.valueByPath("AppProfiles/0/Ebpf/Keymap") == "Compose");
+        r.settings({{"Ebpf/EbpfKeymap", "Extended"}});
+#endif
+        RawConfig cleared;
+        cleared.get("AppProfiles",true);
+        engine->setSubConfig("app-profiles", cleared);
+#if TD_WITH_EBPF
+        CHECK(csvText()=="app_id,mode,encoding,fallback\n");
+#else
+        CHECK(csvText()=="app_id,mode,encoding\n");
+#endif
+        engine->reloadConfig();
+        r.focus(profilesClient);
+        CHECK(preedit->isChecked(&profilesClient));
+        CHECK(codecs->shortText(&profilesClient)=="Encoding: Unicode");
+        r.unfocus(profilesClient);
+    }
+#if TD_WITH_EBPF
+    {
+        Client global(instance, true, "fallback-global"), overrideApp(instance, true, "fallback-override");
+        r.settings({{"Output/Mode", "eBPF"}, {"Ebpf/DefaultFallback", "Passthrough"}, {"AppProfiles/0/AppId", "fallback-override"}, {"AppProfiles/0/Ebpf/Fallback", "Surrounding"}});
+        engine->reloadConfig();
+        r.focus(global);
+        CHECK(!r.key(global, FcitxKey_a) && !r.key(global, FcitxKey_BackSpace) && !r.key(global, FcitxKey_space));
+        CHECK(global.text.empty() && global.preedit().empty());
+        r.unfocus(global);
+        r.focus(overrideApp);
+        CHECK(mode->shortText(&overrideApp) == "Mode: eBPF → Surrounding");
+        r.textKeys(overrideApp, "as");
+        CHECK(overrideApp.text == "á" && overrideApp.preedit().empty() && overrideApp.deletes == 1);
+        r.unfocus(overrideApp);
+
+        r.settings({{"AppProfiles/0/AppId", "fallback-override"}, {"AppProfiles/0/Ebpf/Fallback", "Default"}});
+        r.focus(overrideApp);
+        CHECK(!r.key(overrideApp, FcitxKey_a));
+        r.unfocus(overrideApp);
+
+        r.settings({{"Ebpf/DefaultFallback", "Preedit"}});
+        r.focus(global);
+        r.textKeys(global, "as");
+        CHECK(global.preedit() == "á" && global.text.empty());
+        r.unfocus(global);
+        r.settings({{"Output/Mode", "Preedit"}});
+    }
+#endif
+    std::cout << "Fcitx5 entry point: UTF-8, maps, focus, buffer, native mode chooser, hotkey and strict mode routing passed\n";
+}

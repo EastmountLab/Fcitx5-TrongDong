@@ -1,0 +1,789 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "codec.hpp"
+#include "lexicon.hpp"
+#include "profiles.hpp"
+#include "runtime.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <string_view>
+
+using namespace std::string_view_literals;
+
+#define CHECK(test)                                                                                \
+    do {                                                                                           \
+        if (!(test)) {                                                                             \
+            std::cerr << "line " << __LINE__ << ": " << #test << '\n';                             \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (false)
+
+namespace {
+TdBytes bytes(std::string_view value) { return {value.data(), value.size()}; }
+struct Fixture {
+    std::unique_ptr<TdEngine, decltype(&td_engine_free)> engine{td_engine_new(), td_engine_free};
+    std::unique_ptr<TdContext, decltype(&td_context_free)> context{td_context_new(),
+                                                                   td_context_free};
+    TdConfig config{};
+    Fixture() {
+        config.macros_auto = 1;
+#if TD_WITH_EBPF
+        config.fallback = 1;
+#endif
+    }
+    void configure() { CHECK(td_engine_configure(engine.get(), &config)); }
+    TdPlan key(uint32_t k, std::string_view text = {}, uint32_t cursor = 0, uint32_t anchor = 0,
+               uint32_t flags = TD_FOCUS | TD_PREEDIT, uint64_t revision = 0) {
+        const TdFrame frame{bytes("editor"), bytes(text), cursor, anchor, flags, revision};
+        TdPlan plan{};
+        CHECK(td_step_bridge(engine.get(), context.get(), &frame, k, &plan));
+        CHECK(plan.commit_len <= sizeof plan.commit);
+        CHECK(plan.preedit_len <= sizeof plan.preedit);
+        return plan;
+    }
+    std::string feed(std::string_view keys) {
+        std::string result;
+        for (const unsigned char k : keys) {
+            const auto p = key(k);
+            CHECK(p.consume != 0);
+            CHECK(p.erase == 0);
+            result.append(p.commit, p.commit_len);
+        }
+        return result;
+    }
+};
+std::string_view committed(const TdPlan& p) { return {p.commit, p.commit_len}; }
+std::string_view shown(const TdPlan& p) { return {p.preedit, p.preedit_len}; }
+
+void preeditOrder() {
+    for (bool segmented : {false, true}) {
+        Fixture f;
+        f.config.auto_segment = segmented;
+        f.configure();
+        CHECK(f.feed("  tieengs,  vieetj!  ") == "  tiếng,  việt!  ");
+        CHECK(f.key(TD_FLUSH).consume == 0);
+        CHECK(f.key(8).consume == 0);
+        CHECK(f.key(TD_ESCAPE).consume == 0);
+        CHECK(f.key('a').consume == 1);
+        CHECK(f.key(TD_ESCAPE).consume == 1);
+        CHECK(shown(f.key(TD_FLUSH)).empty());
+        CHECK(f.feed("aaa ") == "aa ");
+    }
+    Fixture f;
+    f.configure();
+    CHECK(f.feed(std::string(129, 'b') + ' ') == std::string(129, 'b') + ' ');
+}
+
+void ownedSuffixOnly() {
+    Fixture f;
+    f.config.mode = 1;
+    f.configure();
+    constexpr auto flags = TD_PREEDIT | TD_SURROUNDING | TD_FOCUS;
+    auto p = f.key('a', "🙂 ", 2, 2, flags);
+    CHECK(p.erase == 0 && committed(p) == "a");
+    p = f.key('s', "🙂 a", 3, 3, flags);
+    CHECK(p.erase == 1 && committed(p) == "á");
+    // An unrelated selection, cursor move, or stale echo cannot authorize an erase.
+    for (const auto sample : {"🙂 a", "🙂 x"}) {
+        p = f.key('f', sample, 3, 2, flags);
+        CHECK(p.erase == 0 && !p.surrounding_edit);
+    }
+    p = f.key('s', "secret", 6, 6, flags | TD_SENSITIVE);
+    CHECK(!p.consume && !p.commit_len && !p.preedit_len);
+}
+
+void surroundingMissingEcho() {
+    constexpr auto available = TD_PREEDIT | TD_SURROUNDING | TD_FOCUS;
+    constexpr auto temporarilyMissing = TD_PREEDIT | TD_FOCUS;
+    for (bool segmented : {false, true}) {
+        Fixture boundary;
+        boundary.config.mode = 1;
+        boundary.config.auto_segment = segmented;
+        boundary.configure();
+        CHECK(committed(boundary.key('a', {}, 0, 0, available)) == "a");
+        const auto marked = boundary.key('s', "a", 1, 1, available);
+        CHECK(marked.erase == 1 && committed(marked) == "á");
+        const auto space = boundary.key(' ', {}, 0, 0, temporarilyMissing);
+        CHECK(!space.wait_snapshot && space.erase == 0 && committed(space) == " ");
+        const auto next = boundary.key('v', {}, 0, 0, temporarilyMissing);
+        CHECK(!next.wait_snapshot && next.erase == 0 && committed(next) == "v");
+
+        for (bool echoed : {false, true}) {
+            Fixture f;
+            f.config.auto_segment = segmented;
+            f.config.mode = 1;
+            f.configure();
+            CHECK(committed(f.key('t', "", 0, 0, available)) == "t");
+            CHECK(committed(f.key('i', "t", 1, 1, available)) == "i");
+            CHECK(committed(f.key('e', "ti", 2, 2, available)) == "e");
+            const auto shaped = f.key('e', "tie", 3, 3, available);
+            CHECK(shaped.erase == 1 && committed(shaped) == "ê");
+            const TdFrame reset{bytes("editor"), {}, 0, 0, temporarilyMissing};
+            CHECK(td_defer_pending_reset(f.engine.get(), f.context.get(), &reset));
+            const TdFrame moved{bytes("other"), {}, 0, 0, temporarilyMissing};
+            CHECK(!td_defer_pending_reset(f.engine.get(), f.context.get(), &moved));
+            const TdFrame blurred{bytes("editor"), {}, 0, 0, TD_PREEDIT};
+            CHECK(!td_defer_pending_reset(f.engine.get(), f.context.get(), &blurred));
+            const TdFrame sensitive{bytes("editor"), {}, 0, 0, temporarilyMissing | TD_SENSITIVE};
+            CHECK(!td_defer_pending_reset(f.engine.get(), f.context.get(), &sensitive));
+            auto p = f.key('n', {}, 0, 0, temporarilyMissing);
+            CHECK(p.erase == 0 && p.consume && committed(p) == "n");
+            // Replacing the word requires an exact echo.
+            p = echoed ? f.key('s', "tiên", 4, 4, available) : f.key('s', "tiê", 3, 3, available);
+            if (echoed) {
+                CHECK(p.erase == 2 && committed(p) == "ến");
+            } else {
+                CHECK(p.erase == 0 && !p.surrounding_edit);
+            }
+        }
+    }
+}
+void parsingAndMacros() {
+    const auto lexicon = td::Lexicon::parse("\xef\xbb\xbf# words\r\naccept\ttiếng\r\n"
+                                            "keep_raw\tWindows\r\nmacro\txin\t chào\\n\\t\r\n"
+                                            "explicit\txin\tXin chào!\r\n");
+    CHECK(lexicon == td::Lexicon::parse(lexicon.serialize()));
+    CHECK(lexicon.suggestions("ti")[0] == "tiếng");
+    CHECK(*lexicon.automatic("xin") == " chào\n\t");
+    for (const auto invalid :
+         {"macro\tx\tbad\\z", "accept\tx\t", "accept\tx\nkeep_raw\tx", "accept\tx\xc2\xa0"}) {
+        bool rejected = false;
+        try {
+            (void)td::Lexicon::parse(invalid);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
+    Fixture f;
+    f.config.lexicon = bytes("macro|xy|Xin chào\nexplicit|xy|Chào!\nkeep_raw|as\n");
+    f.configure();
+    CHECK(f.feed("xy as ") == "Xin chào as ");
+    CHECK(f.feed("xy").empty());
+    CHECK(committed(f.key(TD_MACRO)) == "Chào!");
+    {
+        Fixture macros;
+        macros.config.lexicon = bytes("macro\tas\tAUTO RAW\nmacro\tá\tAUTO NFC\n"
+                                      "explicit\tas\tEXPLICIT RAW\nexplicit\tá\tEXPLICIT NFC\n");
+        macros.configure();
+        CHECK(macros.feed("as ") == "AUTO RAW ");
+        CHECK(macros.feed("as").empty());
+        CHECK(committed(macros.key(TD_MACRO)) == "EXPLICIT RAW");
+        macros.config.lexicon = bytes("macro\tas\tAUTO RAW\nexplicit\tá\tEXPLICIT NFC\n");
+        macros.configure();
+        CHECK(macros.feed("as").empty());
+        CHECK(committed(macros.key(TD_MACRO)) == "EXPLICIT NFC");
+        macros.config.lexicon = bytes("macro\tá\tAUTO NFC\n");
+        macros.configure();
+        CHECK(macros.feed("as ") == "á ");
+        CHECK(macros.feed("as").empty());
+        CHECK(committed(macros.key(TD_MACRO)) == "AUTO NFC");
+    }
+    f.config.lexicon = bytes("keep_raw\tx\naccept\tx\n");
+    CHECK(!td_engine_configure(f.engine.get(), &f.config));
+    CHECK(f.feed("xy ") == "Xin chào ");
+}
+
+void codecs() {
+    std::string storage;
+    CHECK(td::projectCodec(td::Codec::Tcvn3, "á €", storage, 24) == "¸ €");
+    CHECK(td::projectCodec(td::Codec::Tcvn3, "Á", storage, 24) == "Á");
+    CHECK(td::projectCodec(td::Codec::NcrHex, "ấ &", storage, 24) == "&#x1EA5; &#x26;");
+    CHECK(td::projectCodec(td::Codec::VietwareX, "ấ", storage, 24) == "áú");
+    CHECK(td::projectCodec(td::Codec::Windows1258, "ấ", storage, 24) == "âì");
+    CHECK(td::projectCodec(td::Codec::Viscii, "Ẳ", storage, 24) == "Ẳ");
+    CHECK(td::projectCodec(td::Codec::Viqr, "ấ?", storage, 24) == "a^'\\?");
+    CHECK(td::projectCodec(td::Codec::CUnicode, "ấ", storage, 24) == "\\u1EA5");
+    CHECK(td::projectCodec(td::Codec::CUtf8Octal, "ấ", storage, 24) == "\\341\\272\\245");
+    CHECK(td::projectCodec(td::Codec::VniWindows, "á", storage, 24) == "aù");
+    CHECK(td::projectCodec(td::Codec::VniWindows, "á🙂", storage, 24) == "á🙂");
+    CHECK(td::projectCodec(td::Codec::VniWindows, "á", storage, 2) == "á");
+    // Native word encoding must match the previous literal projection for
+    // every codec, including the separator and any formatter escaping.
+    for (size_t codec = 0; codec < td::codecNames.size(); ++codec) {
+        Fixture f;
+        f.config.codec = static_cast<uint8_t>(codec);
+        f.config.lexicon = bytes("macro|xy|Xin chào\nexplicit|xy|Chào!\nkeep_raw|as\n");
+        f.configure();
+        auto selected = static_cast<td::Codec>(codec);
+        const bool nfd = selected == td::Codec::UnicodeNfd;
+        for (const auto& [keys, text] :
+             {std::pair{"as ", "as "}, std::pair{"tieengs ", nfd ? "tie\u0302\u0301ng " : "tiếng "},
+              std::pair{"goox?", nfd ? "go\u0302\u0303?" : "gỗ?"}, std::pair{"xy ", "Xin chào "}}) {
+            const std::string expected(td::projectCodec(selected, text, storage, 4096));
+            CHECK(f.feed(keys) == expected);
+        }
+        CHECK(f.feed("xy").empty());
+        const std::string expected(td::projectCodec(selected, "Chào!", storage, 4096));
+        CHECK(committed(f.key(TD_MACRO)) == expected);
+    }
+    for (bool segmented : {false, true}) {
+        Fixture f;
+        f.config.codec = 1;
+
+        f.config.app_profiles = bytes("app_id,mode,encoding\neditor,,VNI Windows\n");
+        f.config.auto_segment = segmented;
+        f.config.nfd = 1;
+        f.configure();
+        CHECK(f.feed("as af ") == "aù aø ");
+        f.config.app_profiles = bytes("app_id,mode,encoding\neditor,,\n");
+        f.configure();
+        CHECK(f.feed("as ") == "¸ ");
+        f.config.app_profiles = bytes("app_id,mode,encoding\neditor,,something else\n");
+#if TD_WITH_EBPF
+        CHECK(!td_engine_configure(f.engine.get(), &f.config));
+#else
+        CHECK(td_engine_configure(f.engine.get(), &f.config));
+#endif
+        CHECK(f.feed("af ") == "µ ");
+    }
+    Fixture f;
+    f.config.mode = 1;
+    f.config.codec = 2;
+    f.configure();
+    constexpr auto flags = TD_PREEDIT | TD_SURROUNDING | TD_FOCUS;
+    CHECK(committed(f.key('a', {}, 0, 0, flags)) == "a");
+    const auto acute = f.key('s', "a", 1, 1, flags);
+    CHECK(acute.erase == 0 && committed(acute) == "ù");
+    const auto stale = f.key('f', "a", 1, 1, flags);
+    CHECK(stale.wait_snapshot && stale.erase == 0 && committed(stale).empty());
+    const auto grave = f.key('f', "aù", 2, 2, flags);
+    CHECK(!grave.wait_snapshot && grave.erase == 1 && committed(grave) == "ø");
+}
+void strictModesAndNfdEdits() {
+    constexpr auto flags = TD_FOCUS | TD_PREEDIT | TD_SURROUNDING;
+    Fixture f;
+    for (const auto mode : {0, 1}) {
+        f.config.mode = mode;
+        f.configure();
+        td_context_reset(f.context.get());
+        const auto available = mode == 0 ? TD_FOCUS | TD_SURROUNDING : TD_FOCUS | TD_PREEDIT;
+        const auto p = f.key('a', {}, 0, 0, available);
+        CHECK(!p.consume && !p.wait_snapshot && !p.erase && shown(p).empty() &&
+              committed(p).empty());
+    }
+#if TD_WITH_EBPF
+    // eBPF delivery needs neither preedit nor surrounding-text capability.
+    f.config.mode = 2;
+    f.configure();
+    td_context_reset(f.context.get());
+    const auto ebpf = f.key('a', {}, 0, 0, TD_FOCUS);
+    CHECK(ebpf.consume && ebpf.erase == 0 && committed(ebpf) == "a");
+    const auto ebpfAcute = f.key('s', {}, 0, 0, TD_FOCUS);
+    CHECK(ebpfAcute.consume && ebpfAcute.erase == 1 && committed(ebpfAcute) == "á");
+    constexpr auto offline = TD_FOCUS | TD_PREEDIT | TD_DAEMON_UNAVAILABLE;
+    const auto firstFallback = f.key('b', {}, 0, 0, offline);
+    CHECK(shown(firstFallback) == "b" && committed(firstFallback).empty() && !firstFallback.erase);
+    // Becoming ready doesn't migrate an unfinished word away from Preedit.
+    CHECK(shown(f.key('a', {}, 0, 0, TD_FOCUS | TD_PREEDIT)) == "ba");
+    CHECK(committed(f.key(' ', {}, 0, 0, TD_FOCUS | TD_PREEDIT)) == "ba ");
+    const TdFrame ready{bytes("editor"), {}, 0, 0, TD_FOCUS | TD_PREEDIT};
+    CHECK(td_lane(f.engine.get(), f.context.get(), &ready) == 2U);
+    td_context_reset(f.context.get());
+    const auto unavailable = f.key('a', {}, 0, 0, TD_FOCUS | TD_DAEMON_UNAVAILABLE);
+    CHECK(!unavailable.consume && committed(unavailable).empty() && shown(unavailable).empty());
+    f.config.fallback = 0;
+    f.configure();
+    td_context_reset(f.context.get());
+    CHECK(!f.key('a', {}, 0, 0, offline).consume);
+    CHECK(!f.key(8, {}, 0, 0, offline).consume);
+
+    f.config.app_profiles = bytes("app_id,mode,encoding,fallback\neditor,,,Surrounding\n");
+    f.configure();
+    td_context_reset(f.context.get());
+    const auto offlineSurrounding = flags | TD_DAEMON_UNAVAILABLE;
+    const auto fallbackWord = f.key('a', "", 0, 0, offlineSurrounding);
+    CHECK(fallbackWord.surrounding_edit && committed(fallbackWord) == "a");
+    const auto fallbackTone = f.key('s', "a", 1, 1, offlineSurrounding);
+    CHECK(fallbackTone.erase == 1 && !fallbackTone.from_ebpf && committed(fallbackTone) == "á");
+    const auto fallbackBoundary = f.key(' ', "á", 1, 1, flags);
+    CHECK(!fallbackBoundary.from_ebpf && committed(fallbackBoundary) == " ");
+    f.config.app_profiles = bytes("app_id,mode,encoding,fallback\neditor,,,\n");
+    f.configure();
+    td_context_reset(f.context.get());
+    CHECK(!f.key('a', {}, 0, 0, offlineSurrounding).consume);
+    f.config.app_profiles = {};
+#endif
+    f.config.mode = 1;
+    f.config.codec = 3;
+    for (const bool segmented : {false, true}) {
+        f.config.auto_segment = segmented;
+        f.configure();
+        td_context_reset(f.context.get());
+        CHECK(committed(f.key('a', "🙂-", 1, 1, flags)) == "a");
+        const auto acute = f.key('s', "🙂a-", 2, 2, flags);
+        CHECK(acute.erase == 0 && committed(acute) == "\u0301");
+        const auto stale = f.key('f', "🙂a-", 2, 2, flags);
+        CHECK(stale.wait_snapshot && !stale.erase && committed(stale).empty());
+        const auto grave = f.key('f', "🙂a\u0301-", 3, 3, flags);
+        CHECK(!grave.wait_snapshot && grave.erase == 1 && committed(grave) == "\u0300");
+        const auto backspace = f.key(8, "🙂a\u0300-", 3, 3, flags);
+        CHECK(backspace.erase == 1 && committed(backspace) == "\u0301");
+        const auto cancel = f.key(TD_ESCAPE, "🙂a\u0301-", 3, 3, flags);
+        CHECK(cancel.consume && cancel.erase == 2 && committed(cancel).empty());
+        const auto serial = flags | TD_SERIAL_ECHO;
+        const auto append = f.key('a', "🙂a\u0301-", 3, 3, serial);
+        CHECK(append.consume && !append.erase && committed(append) == "a");
+        const auto unconfirmed = f.key('f', "🙂a\u0301-", 3, 3, serial);
+        CHECK(unconfirmed.wait_snapshot && !unconfirmed.erase && committed(unconfirmed).empty());
+        const auto change = f.key('f', "🙂a-", 2, 2, serial);
+        CHECK(change.erase == 0 && committed(change) == "\u0300");
+    }
+}
+void coldSurroundingStart() {
+    constexpr auto absent = TD_FOCUS | TD_SERIAL_ECHO;
+    constexpr auto valid = absent | TD_SURROUNDING;
+    for (const bool segmented : {false, true}) {
+        for (const bool nfd : {false, true}) {
+            Fixture f;
+            f.config.mode = 1;
+            f.config.map = 1;
+            f.config.auto_segment = segmented;
+            f.config.codec = nfd ? 3 : 0;
+            f.configure();
+            CHECK(!f.key('t', {}, 0, 0, absent, 0).consume);
+            CHECK(!f.key('a', {}, 0, 0, absent, 0).consume);
+            const auto joined = f.key('i', "🙂 ta-right", 4, 4, valid, 1);
+            CHECK(joined.consume && !joined.erase && committed(joined) == "i");
+            const auto tone = f.key('5', "🙂 tai-right", 5, 5, valid, 2);
+            CHECK(tone.consume && tone.erase == (nfd ? 1U : 2U) &&
+                  committed(tone) == (nfd ? "\u0323i" : "ại"));
+        }
+    }
+    Fixture waiting;
+    waiting.config.mode = 1;
+    waiting.config.map = 1;
+    waiting.configure();
+    CHECK(!waiting.key('t', {}, 0, 0, absent, 1).consume);
+    CHECK(!waiting.key('a', "", 0, 0, valid, 2).consume);
+    CHECK(!waiting.key('i', "t", 1, 1, valid, 3).consume);
+    const auto held = waiting.key('5', "ta", 2, 2, valid, 4);
+    CHECK(held.wait_snapshot && !held.erase && committed(held).empty());
+    const auto received = waiting.key('5', "tai", 3, 3, valid, 5);
+    CHECK(received.consume && received.erase == 2 && committed(received) == "ại");
+
+    Fixture moved;
+    moved.config.mode = 1;
+    moved.config.map = 1;
+    moved.configure();
+    moved.key('t', {}, 0, 0, absent, 0);
+    moved.key('a', "A t!", 3, 3, valid, 1);
+    const auto different = moved.key('5', "B ta!", 4, 4, valid, 2);
+    CHECK(!different.consume && !different.erase);
+    moved.key(' ', {}, 0, 0, absent, 2);
+    CHECK(!moved.key('t', {}, 0, 0, absent, 2).consume);
+    const auto insideOtherWord = moved.key('5', "other-tx", 7, 7, valid, 3);
+    CHECK(!insideOtherWord.consume && !insideOtherWord.erase);
+
+    Fixture modeSwitch;
+    modeSwitch.config.mode = 1;
+    modeSwitch.config.map = 1;
+    modeSwitch.configure();
+    modeSwitch.key('t', {}, 0, 0, absent, 0);
+    const TdFrame frame{bytes("editor"), {}, 0, 0, TD_FOCUS | TD_PREEDIT};
+    CHECK(td_choose_mode(modeSwitch.engine.get(), modeSwitch.context.get(), &frame, 0));
+    CHECK(shown(modeSwitch.key('a')) == "a");
+}
+
+void inlineCompletion() {
+    constexpr auto flags = TD_FOCUS | TD_SURROUNDING | TD_SERIAL_ECHO;
+    for (const bool backwards : {false, true}) {
+        Fixture f;
+        f.config.mode = 1;
+        f.configure();
+        f.key('a', "🙂-right", 1, 1, flags, 1);
+        const auto cursor = backwards ? 5u : 2u;
+        const auto anchor = backwards ? 2u : 5u;
+        const auto append = f.key('n', "🙂abcé-right", cursor, anchor, flags, 2);
+        CHECK(append.replace_selection && append.consume && !append.wait_snapshot &&
+              !append.erase && committed(append) == "n");
+        const auto repeat = f.key('h', "🙂ance-right", 5, 3, flags, 3);
+        CHECK(repeat.replace_selection && !repeat.erase && committed(repeat) == "h");
+        const auto accent = f.key('s', "🙂anh ấy-right", 4, 7, flags, 4);
+        CHECK(accent.replace_selection && accent.wait_snapshot && !accent.erase &&
+              committed(accent).empty());
+        const auto waiting = f.key('s', "🙂anh ấy-right", 4, 7, flags, 4);
+        CHECK(waiting.wait_snapshot && !waiting.replace_selection && !waiting.erase);
+        const auto cleared = f.key('s', "🙂anh-right", 4, 4, flags, 5);
+        CHECK(cleared.consume && !cleared.replace_selection && cleared.erase == 3 &&
+              committed(cleared) == "ánh");
+    }
+    for (const bool atEnd : {false, true}) {
+        Fixture f;
+        f.config.mode = 1;
+        f.configure();
+        const auto dbus = flags | TD_DELETE_SELECTION;
+        f.key('a', "🙂-right", 1, 1, dbus, 1);
+        const auto edit = f.key('s', "🙂abc-right", atEnd ? 4 : 2, atEnd ? 2 : 4, dbus, 4);
+        CHECK(edit.consume && edit.replace_selection && !edit.wait_snapshot &&
+              edit.erase == (atEnd ? 3u : 1u) && edit.erase_after == (atEnd ? 0u : 2u) &&
+              committed(edit) == "á");
+        const auto stale = f.key('f', "🙂abc-right", atEnd ? 4 : 2, atEnd ? 2 : 4, dbus, 4);
+        CHECK(stale.wait_snapshot && !stale.erase && !stale.replace_selection);
+        const auto echoed = f.key('f', "🙂á-right", 2, 2, dbus, 5);
+        CHECK(echoed.consume && echoed.erase == 1 && committed(echoed) == "à");
+    }
+    for (const auto scenario : {0, 1, 2, 3, 4}) {
+        Fixture f;
+        f.config.mode = 1;
+        f.configure();
+        f.key('a', "z-existing", 1, 1, flags, 10);
+        TdPlan result{};
+        switch (scenario) {
+        case 0: // Choosing text already present is not a completion.
+            result = f.key('s', "za-existing", 2, 4, flags, 11);
+            break;
+        case 1: // Completion-looking state with the wrong owned text.
+            result = f.key('s', "zbZZ-existing", 2, 4, flags, 11);
+            break;
+        case 2: // Stale snapshot.
+            result = f.key('s', "zaZZ-existing", 2, 4, flags, 10);
+            break;
+        case 3:
+            result = f.key('s', "zaZZ-existing", 2, 4, flags | TD_SENSITIVE, 11);
+            break;
+        case 4:
+            result = f.key(TD_ESCAPE, "zaZZ-existing", 2, 4, flags, 11);
+            break;
+        }
+        CHECK(!result.replace_selection && !result.erase && !result.consume);
+    }
+    Fixture f;
+    f.config.mode = 1;
+    f.config.codec = 3;
+    f.configure();
+    f.key('a', "", 0, 0, flags, 1);
+    f.key('s', "a", 1, 1, flags, 2);
+    const auto accent = f.key('f', "ábc", 3, 1, flags, 3);
+    CHECK(accent.wait_snapshot && accent.replace_selection);
+    const auto normalized = f.key('f', "á", 1, 1, flags, 4);
+    CHECK(normalized.erase == 1 && committed(normalized) == "a\u0300");
+}
+
+void reopenSurroundingWord() {
+    constexpr auto flags = TD_FOCUS | TD_SURROUNDING | TD_SERIAL_ECHO;
+    for (const bool segmented : {false, true}) {
+        Fixture f;
+        f.config.mode = 1;
+        f.config.map = 1;
+        f.config.auto_segment = segmented;
+        f.config.grapheme = 1;
+        f.configure();
+        const auto reopen = f.key('5', "🙂tiếng Việt", 6, 6, flags, 1);
+        CHECK(reopen.consume && reopen.erase == 3 && committed(reopen) == "ệng");
+        const auto change = f.key('2', "🙂tiệng Việt", 6, 6, flags, 2);
+        CHECK(change.consume && change.erase == 3 && committed(change) == "ềng");
+        const auto escaped = f.key(TD_ESCAPE, "🙂tiềng Việt", 6, 6, flags, 3);
+        CHECK(escaped.consume && escaped.erase == 3 && committed(escaped) == "ếng");
+    }
+    Fixture f;
+    f.config.mode = 1;
+    f.config.map = 1;
+    f.configure();
+    CHECK(!f.key('5', "tiếng ", 6, 6, flags, 1).erase);
+    td_context_reset(f.context.get());
+    CHECK(!f.key('5', "abc_tiếng", 9, 9, flags, 1).erase);
+    td_context_reset(f.context.get());
+    CHECK(!f.key('5', "tiếng", 5, 0, flags, 1).consume);
+    CHECK(!f.key('5', "tiếng", 5, 5, flags | TD_SENSITIVE, 1).consume);
+    CHECK(!f.key('5', "tiếng", 5, 5, TD_FOCUS, 1).consume);
+    const auto noCursor = f.key('5', "tiếng", 2, 2, flags, 1);
+    CHECK(!noCursor.erase && !noCursor.erase_after);
+    td_context_reset(f.context.get());
+    const auto positioned = f.key('5', "tiếng", 2, 2, flags | TD_COMMIT_CURSOR, 1);
+    CHECK(positioned.consume && positioned.erase == 2 && positioned.erase_after == 3 &&
+          positioned.commit_cursor == 2 && committed(positioned) == "tiệng");
+    const auto stale = f.key('2', "tiếng", 2, 2, flags | TD_COMMIT_CURSOR, 1);
+    CHECK(stale.wait_snapshot && !stale.erase && !stale.erase_after);
+    const auto current = f.key('2', "tiệng", 2, 2, flags | TD_COMMIT_CURSOR, 2);
+    CHECK(current.consume && current.commit_cursor == 2 && committed(current) == "tiềng");
+    td_context_reset(f.context.get());
+    const auto leftOnly = f.key('5', "tiếng", 3, 3, flags, 1);
+    CHECK(leftOnly.consume && leftOnly.erase == 1 && !leftOnly.erase_after &&
+          committed(leftOnly) == "ệ");
+    td_context_reset(f.context.get());
+    const auto moved = f.key('5', "tiếng nói", 5, 5, flags, 1);
+    CHECK(moved.consume && committed(moved) == "ệng");
+    const auto secondWord = f.key('5', "tiệng nói", 9, 9, flags, 2);
+    CHECK(!secondWord.consume && !secondWord.erase); // Pending echo conflicted with the move.
+    const auto afterMove = f.key('5', "tiệng nói", 9, 9, flags, 2);
+    CHECK(afterMove.consume && committed(afterMove) == "ọi");
+    td_context_reset(f.context.get());
+    const auto splitMark = f.key('5', "tie\u0302\u0301ng", 3, 3, flags | TD_COMMIT_CURSOR, 1);
+    CHECK(!splitMark.erase && !splitMark.erase_after);
+    td_context_reset(f.context.get());
+    f.config.codec = 3;
+    f.configure();
+    const auto mixed = f.key('2', "🙂gô\u0303 -right", 4, 4, flags, 1);
+    CHECK(mixed.consume && mixed.erase == 2 && committed(mixed) == "o\u0302\u0300");
+}
+
+void normalizedSurrounding() {
+    constexpr auto flags = TD_FOCUS | TD_SURROUNDING | TD_SERIAL_ECHO;
+    for (const auto segmented : {false, true}) {
+        for (const auto mixed : {false, true}) {
+            Fixture f;
+            f.config.mode = 1;
+            f.config.map = 1;
+            f.config.codec = 3;
+            f.config.grapheme = 1;
+            f.config.auto_segment = segmented;
+            f.configure();
+            CHECK(committed(f.key('g', "🙂-é", 1, 1, flags, 1)) == "g");
+            CHECK(committed(f.key('o', "🙂g-é", 2, 2, flags, 2)) == "o");
+            const auto shape = f.key('6', "🙂go-é", 3, 3, flags, 3);
+            CHECK(shape.erase == 0 && committed(shape) == "\u0302");
+            const auto stale = f.key('4', "🙂go-é", 3, 3, flags, 3);
+            CHECK(stale.wait_snapshot && !stale.erase);
+            const auto tone = f.key('4', "🙂gô-e\u0301", 3, 3, flags, 4);
+            CHECK(tone.erase == 1 && committed(tone) == "o\u0302\u0303");
+            const auto visible = mixed ? "🙂gô\u0303-e\u0301"sv : "🙂gỗ-é"sv;
+            const auto at = mixed ? 4 : 3;
+            const auto backspace = f.key(8, visible, at, at, flags, 5);
+            CHECK(backspace.erase == (mixed ? 2u : 1u) && committed(backspace) == "o\u0302");
+            const auto again = f.key(8, "🙂gô-é", 3, 3, flags, 6);
+            CHECK(again.erase == 1 && committed(again) == "o");
+            const auto last = f.key(8, "🙂go-é", 3, 3, flags, 7);
+            CHECK(last.erase == 1 && committed(last).empty());
+        }
+    }
+    for (const auto mismatched : {"xá-right"sv, "zá-wrong"sv, "zà-right"sv}) {
+        Fixture f;
+        f.config.mode = 1;
+        f.config.codec = 3;
+        f.configure();
+        CHECK(committed(f.key('a', "z-right", 1, 1, flags, 1)) == "a");
+        CHECK(committed(f.key('s', "za-right", 2, 2, flags, 2)) == "\u0301");
+        const auto conflict = f.key('f', mismatched, 2, 2, flags, 3);
+        CHECK(!conflict.consume && !conflict.erase && committed(conflict).empty());
+    }
+    Fixture f;
+    f.config.mode = 1;
+    f.config.codec = 3;
+    f.configure();
+    f.key('a', "", 0, 0, flags, 1);
+    f.key('s', "a", 1, 1, flags, 2);
+    const auto unconfirmed = f.key('f', "á", 1, 1, flags, 2);
+    CHECK(!unconfirmed.erase && committed(unconfirmed).empty());
+}
+
+#if TD_WITH_EBPF
+void perAppEraseUnit() {
+    constexpr auto header = "app_id,mode,encoding,fallback,keymap,erase\n";
+    for (const bool grapheme : {false, true}) {
+        Fixture f;
+        f.config.mode = 2;
+        f.config.codec = 3;
+        f.config.nfd = 1;
+        f.config.grapheme = grapheme;
+        const std::string profile =
+            std::string(header) + "editor,,,,," + (grapheme ? "Grapheme" : "Scalar") + "\n";
+        f.config.app_profiles = bytes(profile);
+        f.configure();
+        CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS)) == "a");
+        const auto acute = f.key('s', {}, 0, 0, TD_FOCUS);
+        if (grapheme) {
+            CHECK(acute.erase == 1 && committed(acute) == "a\u0301");
+        } else {
+            CHECK(acute.erase == 0 && committed(acute) == "\u0301");
+        }
+        const auto changed = f.key('f', {}, 0, 0, TD_FOCUS);
+        CHECK(changed.erase == 1);
+        CHECK(committed(changed) == (grapheme ? "a\u0300" : "\u0300"));
+    }
+}
+#endif
+
+void minimalNfdSuffixEdit() {
+    constexpr auto flags = TD_FOCUS | TD_SURROUNDING;
+    for (bool segmented : {false, true}) {
+        Fixture f;
+        f.config.mode = 1;
+        f.config.map = 1;
+        f.config.codec = 3;
+        f.config.auto_segment = segmented;
+        f.configure();
+
+        // Only the left-of-cursor suffix can be replaced. The final ng must
+        // be inserted again, but neither e nor the already present circumflex.
+        const auto add = f.key('1', "tie\u0302ng-right", 6, 6, flags, 1);
+        CHECK(add.consume && add.erase == 2 && !add.erase_after);
+        CHECK(committed(add) == "\u0301ng");
+        const auto change = f.key('2', "tie\u0302\u0301ng-right", 7, 7, flags, 2);
+        CHECK(change.consume && change.erase == 3 && !change.erase_after);
+        CHECK(committed(change) == "\u0300ng");
+
+        td_context_reset(f.context.get());
+        const auto mixed = f.key('1', "tiêng-right", 5, 5, flags, 3);
+        CHECK(mixed.consume && mixed.erase == 3 && !mixed.erase_after);
+        CHECK(committed(mixed) == "e\u0302\u0301ng");
+    }
+}
+
+void outputBackspace() {
+    for (const bool segmented : {false, true}) {
+        for (const auto codec : {0, 3}) {
+            Fixture f;
+            f.config.auto_segment = segmented;
+            f.config.grapheme = 1;
+            f.config.map = 1;
+            f.config.codec = codec;
+            f.configure();
+            const auto marked = codec == 0 ? "gỗ"sv : "go\u0302\u0303"sv;
+            CHECK(shown(f.key('g')) == "g");
+            CHECK(shown(f.key('o')) == "go");
+            f.key('6');
+            CHECK(shown(f.key('4')) == marked);
+            if (codec) {
+                CHECK(shown(f.key(8)) == "go\u0302");
+                CHECK(shown(f.key(8)) == "go");
+            }
+            CHECK(shown(f.key(8)) == "g");
+            CHECK(shown(f.key('o')) == "go");
+            CHECK(shown(f.key('6')) == (codec == 0 ? "gô"sv : "go\u0302"sv));
+            CHECK(shown(f.key('4')) == marked);
+            CHECK(committed(f.key(' ')) == std::string(marked) + " ");
+            CHECK(!f.key(8).consume);
+        }
+    }
+}
+
+void appProfileCsv() {
+    constexpr auto document = "app_id,mode,encoding\r\n"
+                              "editor,Surrounding,Unicode NFD\r\n"
+                              "\"tool,\"\"special\"\"\",,VIQR\r\n"
+                              "ignored,,\r\n"sv;
+    auto profiles = td::readAppProfiles(document);
+    CHECK(profiles.size() == 2);
+    CHECK(profiles.at("editor").mode == 1 && profiles.at("editor").encoding == 3);
+    CHECK(profiles.at("tool,\"special\"").encoding == 4);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(profiles)) == profiles);
+#if TD_WITH_EBPF
+    const auto withFallback =
+        td::readAppProfiles("app_id,mode,encoding,fallback\na,,,Surrounding\n");
+    CHECK(withFallback.at("a").fallback == 2);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(withFallback)) == withFallback);
+    const auto withKeymap =
+        td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Rebind\n");
+    CHECK(withKeymap.at("a").keymap == 1);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(withKeymap)) == withKeymap);
+    const auto compose = td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Compose\n");
+    CHECK(compose.at("a").keymap == 2);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(compose)) == compose);
+    const auto withErase =
+        td::readAppProfiles("app_id,mode,encoding,fallback,keymap,erase\na,,,,,Scalar\n");
+    CHECK(withErase.at("a").erase == 0);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(withErase)) == withErase);
+#endif
+    const auto reordered = td::readAppProfiles(
+        "\xef\xbb\xbf\"encoding\",note, app_id ,erase,mode,extra,keymap,fallback\r\n"
+        "Unicode NFD,\"future, data\",editor,Scalar,Surrounding,ignored,Rebind,Passthrough\r\n"
+        "VIQR,ignored,short\r\n");
+    CHECK(reordered.size() == 2);
+    const auto& editor = reordered.at("editor");
+#if TD_WITH_EBPF
+    CHECK(editor.mode == 1 && editor.encoding == 3 && editor.erase == 0);
+    CHECK(editor.fallback == 0 && editor.keymap == 1);
+#else
+    CHECK(editor.mode == 1 && editor.encoding == 3);
+    const auto unsupported = td::readAppProfiles(
+        "mode,extra,app_id,encoding\neBPF,some-other-value,editor,VIQR\n");
+    CHECK(!unsupported.at("editor").mode && unsupported.at("editor").encoding == 4);
+    CHECK(td::writeAppProfiles(unsupported) == "app_id,mode,encoding\neditor,,VIQR\n");
+    CHECK(td::readAppProfiles("app_id,mode,encoding\na,Preedit,bad\n").at("a").mode == 0);
+#endif
+    CHECK(reordered.at("short").encoding == 4 && !reordered.at("short").mode);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(reordered)) == reordered);
+    CHECK(td::readAppProfiles("app_id\neditor\n").empty());
+    CHECK(td::readAppProfiles("note,app_id,mode\nhello,editor,Surrounding\n")
+              .at("editor").mode == 1);
+    td::updateAppProfile(profiles, "editor", false, {});
+    CHECK(!profiles.at("editor").mode && profiles.at("editor").encoding == 3);
+    td::updateAppProfile(profiles, "editor", true, {});
+    CHECK(!profiles.contains("editor"));
+    td::updateAppProfile(profiles, "editor", false, 0);
+    CHECK(profiles.at("editor").mode == 0 && profiles.at("tool,\"special\"").encoding == 4);
+    for (auto invalid :
+         {"bad,header\n", "mode,app_id\nSurrounding\n",
+          "app_id,app_id\na,b\n", "app_id,mode,mode\na,Preedit,Surrounding\n",
+          "app_id,note\na,\"bad\"quote\n",
+#if TD_WITH_EBPF
+          "app_id,mode,encoding\na,,Unicode,\n", "app_id,mode,encoding\na,Surrounding,bad\n",
+#else
+          "app_id,mode,encoding\na,,Unicode,\n",
+#endif
+          "app_id,mode,encoding\na,,Unicode\na,Preedit,\n",
+          "app_id,mode,encoding\n\"a,Preedit,\n"}) {
+        bool rejected = false;
+        try {
+            (void)td::readAppProfiles(invalid);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
+}
+
+#if TD_WITH_EBPF
+void daemonStartupPolicy() {
+    Fixture f;
+    f.config.app_profiles = bytes("app_id,mode,encoding,fallback,keymap\n"
+                                  "future-app,eBPF,,,\neditor,Preedit,,,Rebind\n");
+    f.configure();
+    CHECK(td::ebpfConfigured(*f.engine));
+
+    const TdFrame future{bytes("future-app"), {}, 0, 0, TD_FOCUS};
+    CHECK(td_choose_mode(f.engine.get(), f.context.get(), &future, TD_MODE_INHERIT));
+    CHECK(!td::ebpfConfigured(*f.engine));
+
+    f.config.mode = 2;
+    f.config.app_profiles = {};
+    f.configure();
+    CHECK(td::ebpfConfigured(*f.engine));
+}
+#endif
+
+void modesAndNormalization() {
+    Fixture f;
+    f.config.nfd = 1;
+    f.configure();
+    CHECK(f.feed("aas ") == "a\u0302\u0301 "sv);
+    f.config.nfd = 0;
+    f.configure();
+    const auto p = f.key('a');
+    CHECK(shown(p) == "a");
+    const TdFrame frame{bytes("editor"), {}, 0, 0, TD_FOCUS | TD_PREEDIT | TD_SURROUNDING};
+    CHECK(td_choose_mode(f.engine.get(), f.context.get(), &frame, 1));
+    CHECK(td_mode(f.engine.get(), f.context.get(), &frame) == 1);
+    CHECK(td_lane(f.engine.get(), f.context.get(), &frame) == 0);
+    CHECK(f.feed("s ") == "á ");
+    CHECK(td_lane(f.engine.get(), f.context.get(), &frame) == 1);
+}
+} // namespace
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--cold-start") {
+        coldSurroundingStart();
+        return 0;
+    }
+    preeditOrder();
+    ownedSuffixOnly();
+    surroundingMissingEcho();
+    parsingAndMacros();
+    codecs();
+    modesAndNormalization();
+    appProfileCsv();
+#if TD_WITH_EBPF
+    daemonStartupPolicy();
+#endif
+    strictModesAndNfdEdits();
+    inlineCompletion();
+    reopenSurroundingWord();
+    normalizedSurrounding();
+#if TD_WITH_EBPF
+    perAppEraseUnit();
+#endif
+    minimalNfdSuffixEdit();
+    outputBackspace();
+}

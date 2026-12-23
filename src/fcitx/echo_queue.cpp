@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "addon.hpp"
+#include "log.hpp"
+#include <fcitx-utils/key.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/instance.h>
+#include <utility>
+
+namespace td::frontend {
+using namespace fcitx;
+
+void Addon::discardHeld(Context& s) {
+    s.heldKeys.clear();
+    s.heldProgram.clear();
+    if (s.echoTimeout) {
+        s.echoTimeout->setEnabled(false);
+    }
+    if (s.echoDispatch) {
+        s.echoDispatch->setEnabled(false);
+    }
+    s.explicitEcho = false;
+}
+
+void Addon::dispatchAfterFrontendUpdate(InputContext& ic, Context& s, bool reportedText) {
+    s.explicitEcho |= reportedText;
+    if (!s.echoDispatch) {
+        s.echoDispatch = instance_->eventLoop().addDeferEvent([this, &ic, &s](EventSource*) {
+            // A Wayland surrounding event may precede the frontend's
+            // done/serial update. Run outside that protocol callback,
+            // with no fixed delay. For GTK, a just-reported snapshot is
+            // useful even before the capability bit toggles back on.
+            const bool reported = std::exchange(s.explicitEcho, false);
+            drainKeys(ic, s, reported);
+            updateLane(ic, s);
+            return true;
+        });
+    }
+    s.echoDispatch->setOneShot();
+}
+
+bool Addon::mayUseHeld(const InputContext& ic, const Context& s) const {
+    return canEdit(ic, s) && ic.program() == s.heldProgram;
+}
+
+void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
+    if (s.heldKeys.empty()) {
+        return;
+    }
+    const auto current = frame(ic, s);
+#if TD_WITH_EBPF
+    const bool ebpf = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &current)) ==
+                      Lane::Ebpf;
+#endif
+    const bool same = mayUseHeld(ic, s) && td_echo_state(engine_.get(), s.policy.get(), &current) !=
+                                               TdEchoState::Conflict;
+    auto pending = std::move(s.heldKeys);
+    const auto program = s.heldProgram;
+#if TD_WITH_EBPF
+    cancelEbpf(s);
+#endif
+    clear(ic, s);
+#if TD_WITH_EBPF
+    if (ebpf) {
+        return;
+    }
+#endif
+    if (same && s.enabled && ic.hasFocus() && ic.program() == program &&
+        !ic.capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
+        // On timeout, flush buffered input as literal text.
+        std::string literal;
+        for (const auto ch : pending) {
+            if (ch == '\b') {
+                if (!literal.empty()) {
+                    literal.pop_back();
+                }
+            } else if (ch >= 32 && ch <= 126) {
+                literal.push_back(static_cast<char>(ch));
+            }
+        }
+        if (!literal.empty()) {
+            ic.commitString(literal);
+        }
+    }
+}
+
+void Addon::armEchoTimeout(InputContext& ic, Context& s) {
+    constexpr uint64_t noReply = 120000;
+    const auto deadline = fcitx::now(CLOCK_MONOTONIC) + noReply;
+    if (!s.echoTimeout) {
+        s.echoTimeout = instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, deadline, 1000, [this, &ic, &s](EventSourceTime*, uint64_t) {
+#if TD_WITH_EBPF
+                if (s.ebpfRequestId != 0) {
+                    // The daemon owns the request deadline; keep the buffered
+                    // keys alive until its completion callback arrives.
+                    if (!s.heldKeys.empty()) {
+                        armEchoTimeout(ic, s);
+                    }
+                    return true;
+                }
+#endif
+                drainKeys(ic, s);
+                if (!s.heldKeys.empty()) {
+                    TD_WARN("surrounding: snapshot confirmation timed out");
+                    settleHeldLiteral(ic, s);
+                    updateLane(ic, s);
+                }
+                return true;
+            });
+    } else {
+        s.echoTimeout->setTime(deadline);
+    }
+    s.echoTimeout->setOneShot();
+}
+
+void Addon::enqueue(InputContext& ic, Context& s, uint32_t key) {
+    constexpr size_t maxHeld = 128;
+    if (s.heldKeys.size() == maxHeld) {
+        TD_WARN("delivery: pending input queue reached its limit");
+        settleHeldLiteral(ic, s);
+    }
+    if (s.heldKeys.empty()) {
+        s.heldProgram = ic.program();
+        armEchoTimeout(ic, s);
+    }
+    s.heldKeys.push_back(key);
+}
+
+void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
+    if (s.draining || s.applying || s.heldKeys.empty()) {
+        return;
+    }
+    if (!mayUseHeld(ic, s)) {
+        discardHeld(s);
+        return;
+    }
+    struct DrainGuard {
+        Context& s;
+        ~DrainGuard() { s.draining = false; }
+    } guard{s};
+    s.draining = true;
+    bool progress = false;
+    while (!s.heldKeys.empty() && mayUseHeld(ic, s)) {
+#if TD_WITH_EBPF
+        if (s.ebpfRequestId != 0) {
+            return;
+        }
+#endif
+        const auto current = frame(ic, s, explicitEcho);
+        if (td_echo_state(engine_.get(), s.policy.get(), &current) == TdEchoState::Conflict) {
+            TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
+            clear(ic, s);
+            return;
+        }
+        bool wait = false;
+        const auto key = s.heldKeys.front();
+        const auto consumed = deliver(ic, s, key, &wait, explicitEcho);
+        if (wait) {
+            if (progress) {
+                armEchoTimeout(ic, s);
+            }
+            return;
+        }
+        if (s.heldKeys.empty() || !mayUseHeld(ic, s)) {
+            break;
+        }
+        s.heldKeys.erase(s.heldKeys.begin());
+#if TD_WITH_EBPF
+        if (s.ebpfRequestId != 0) {
+            return;
+        }
+#endif
+        if (!consumed) {
+            // Printable keys already consumed by the frontend cannot be
+            // returned to its key handler. Preserve the original byte.
+            if (key == 8 || key == TD_ESCAPE) {
+                ic.forwardKey(Key(key == 8 ? FcitxKey_BackSpace : FcitxKey_Escape));
+            } else {
+                ic.commitString(std::string(1, static_cast<char>(key)));
+            }
+        }
+        progress = true;
+    }
+    discardHeld(s);
+}
+
+} // namespace td::frontend

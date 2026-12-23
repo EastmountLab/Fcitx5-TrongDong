@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "localized_option.hpp"
+#include <cstdint>
+#include <fcitx-config/configuration.h>
+#include <fcitx-config/enum.h>
+#include <fcitx-config/option.h>
+#include <string>
+#include <vector>
+
+namespace td::config {
+#if TD_WITH_EBPF
+enum class ProfileMode : uint8_t { Default, Preedit, Surrounding, Ebpf };
+FCITX_CONFIG_ENUM_NAME(ProfileMode, "Default", "Preedit", "Surrounding", "eBPF")
+#else
+enum class ProfileMode : uint8_t { Default, Preedit, Surrounding };
+FCITX_CONFIG_ENUM_NAME(ProfileMode, "Default", "Preedit", "Surrounding")
+#endif
+
+enum class ProfileEncoding : uint8_t {
+    Default,
+    Unicode,
+    Tcvn3,
+    VniWindows,
+    UnicodeNfd,
+    Viqr,
+    Viscii,
+    Windows1258,
+    Vps,
+    Bkhcm1,
+    Bkhcm2,
+    VietwareFull,
+    VietwareX,
+    NcrDecimal,
+    NcrHex,
+    CUnicode,
+    CUtf8Octal
+};
+FCITX_CONFIG_ENUM_NAME(ProfileEncoding, "Default", "Unicode", "TCVN3", "VNI Windows", "Unicode NFD",
+                       "VIQR", "VISCII", "Windows 1258", "VPS", "BKHCM 1", "BKHCM 2",
+                       "Vietware Full", "Vietware X", "NCR Decimal", "NCR Hex", "C Unicode Escape",
+                       "C UTF-8 Octal")
+
+#if TD_WITH_EBPF
+enum class ProfileFallback : uint8_t { Default, Passthrough, Preedit, Surrounding };
+FCITX_CONFIG_ENUM_NAME(ProfileFallback, "Default", "Passthrough", "Preedit", "Surrounding")
+
+enum class ProfileKeymap : uint8_t { Default, Extended, Rebind, Compose };
+FCITX_CONFIG_ENUM_NAME(ProfileKeymap, "Default", "Extended", "Rebind", "Compose")
+
+enum class ProfileErase : uint8_t { Default, Scalar, Grapheme };
+FCITX_CONFIG_ENUM_NAME(ProfileErase, "Default", "Scalar", "Grapheme")
+#endif
+
+#if TD_WITH_EBPF
+FCITX_CONFIGURATION(
+    EbpfProfile,
+    TooltipEnum<ProfileFallback> fallback{
+        this, "Fallback", "Fallback", ProfileFallback::Default, {}, {},
+        EnumTooltip{"Default uses the global fallback."}};
+    TooltipEnum<ProfileKeymap> keymap{
+        this, "Keymap", "eBPF Wayland keymap", ProfileKeymap::Default, {}, {},
+        EnumTooltip{"Default uses the global keymap."}};
+    TooltipEnum<ProfileErase> erase{
+        this, "Erase", "eBPF NFD erase unit", ProfileErase::Default, {}, {},
+        EnumTooltip{"Default deletes whole characters with their combining marks."}};);
+#define TD_OPTIONAL_PROFILE_FIELDS Option<EbpfProfile> ebpf{this, "Ebpf", "eBPF"};
+#else
+#define TD_OPTIONAL_PROFILE_FIELDS
+#endif
+
+FCITX_CONFIGURATION(
+    AppProfile, Option<std::string> appId{this, "AppId", "App ID", {}};
+    TooltipEnum<ProfileMode> mode{
+        this, "Mode", "Mode", ProfileMode::Default, {}, {},
+        EnumTooltip{"Default uses the global mode."}};
+    TooltipEnum<ProfileEncoding> encoding{
+        this, "Encoding", "Encoding", ProfileEncoding::Default, {}, {},
+        EnumTooltip{"Default uses the global encoding."}};
+    TD_OPTIONAL_PROFILE_FIELDS);
+#undef TD_OPTIONAL_PROFILE_FIELDS
+inline constexpr auto appProfileEditorPath = "app-profiles";
+inline constexpr auto appProfileEditorUri = "fcitx://config/addon/trongdong/app-profiles";
+
+FCITX_CONFIGURATION(
+    AppProfilesSettings,
+    OptionWithAnnotation<std::vector<AppProfile>, fcitx::ListDisplayOptionAnnotation> appProfiles{
+        this, "AppProfiles", "Per-application profiles", {}, {}, {},
+        fcitx::ListDisplayOptionAnnotation{"AppId"}};);
+} // namespace td::config

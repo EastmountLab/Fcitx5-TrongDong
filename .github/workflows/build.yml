@@ -1,0 +1,121 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git meson ninja cmake pkgconf \
+            fcitx5 fcitx5-qt qt6-base libutf8proc libxkbcommon
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build and test desktop addon
+        run: |
+          meson setup build --prefix=/usr --libdir=lib \
+            -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
+          meson compile -C build
+          meson test -C build --print-errorlogs
+      - name: Test Android settings schema
+        run: |
+          meson setup build-android-test -Dfcitx5=enabled \
+            -Ddictionary_gui=disabled -Debpf=disabled -Dcpp_args=-DTD_ANDROID_CONFIG=1
+          meson test -C build-android-test --print-errorlogs fcitx5-addon-smoke
+      - name: Package desktop addon
+        run: |
+          meson install -C build --no-rebuild --destdir "$PWD/stage"
+          FCITX_ADDON_DIRS="$PWD/stage/usr/lib/fcitx5" \
+            FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
+            tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+          tar -C stage -czf build/TrongDong-desktop-arch-x86_64.tar.gz usr
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrongDong-desktop-arch-x86_64
+          path: build/TrongDong-desktop-arch-x86_64.tar.gz
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    env:
+      BUILD_ABI: arm64-v8a
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: fcitx5-android/fcitx5-android
+          ref: c190bae9ffa250d74c7689dd685793f60d1a627d
+          path: build-android/host
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.9.3'
+      - name: Prepare Android SDK and Fcitx5 Prefab
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gettext meson ninja-build
+          sdkmanager "platforms;android-36" "build-tools;36.1.0" \
+            "ndk;28.0.13004108" "cmake;3.31.6"
+          host=build-android/host
+          git -C "$host" submodule update --init --recursive --depth 1 \
+            lib/fcitx5/src/main/cpp/fcitx5 lib/fcitx5/src/main/cpp/prebuilt
+          gradle -p "$host" --console=plain :lib:fcitx5:prefabDebugPackage
+      - name: Build and verify Android addon
+        run: |
+          prefab="$PWD/build-android/host/lib/fcitx5/build/intermediates/prefab_package/debug/prefab"
+          gradle -p android --console=plain :plugin:assembleDebug \
+            -Pabi="$BUILD_ABI" -PfcitxSdk="$prefab"
+          apk=android/plugin/build/outputs/apk/debug/plugin-debug.apk
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify "$apk"
+          test "$(unzip -Z1 "$apk" 'lib/*')" = "lib/$BUILD_ABI/libtrongdong.so"
+          unzip -p "$apk" assets/descriptor.json | grep -Fq 'usr/share/fcitx5/addon/trongdong.conf'
+          cp "$apk" build-android/TrongDong-android-arm64-v8a.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrongDong-android-arm64-v8a
+          path: build-android/TrongDong-android-arm64-v8a.apk
+          if-no-files-found: error
+
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Flatpak SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.fcitx.Fcitx5//stable org.kde.Sdk//6.11
+      - name: Build and test Flatpak extension
+        run: |
+          flatpak-builder --user --force-clean --repo=build-flatpak/repo \
+            build-flatpak/stage org.fcitx.Fcitx5.Addon.TrongDong.yaml
+          flatpak build-bundle --runtime build-flatpak/repo build-flatpak/TrongDong-flatpak-x86_64.flatpak \
+            org.fcitx.Fcitx5.Addon.TrongDong stable
+          flatpak install --user --noninteractive --no-deps --bundle \
+            build-flatpak/TrongDong-flatpak-x86_64.flatpak
+          location="$(flatpak info --user --show-location org.fcitx.Fcitx5.Addon.TrongDong stable)"
+          test -f "$location/files/lib/fcitx5/libtrongdong.so"
+          test -f "$location/files/share/fcitx5/addon/trongdong.conf"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrongDong-flatpak-x86_64
+          path: build-flatpak/TrongDong-flatpak-x86_64.flatpak
+          if-no-files-found: error

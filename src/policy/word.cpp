@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "word.hpp"
+#include "dictionary.hpp"
+#include "plan.hpp"
+#include <cstring>
+
+namespace td {
+string_view raw(const BronzeCore& core, WordBuffer& buffer) {
+    return {buffer.data(), bronzecore_raw(&core, buffer.data())};
+}
+static string_view nfcCandidate(const BronzeCore& core, BronzeCoreConfig cfg, WordBuffer& buffer) {
+    constexpr auto restore = static_cast<unsigned>(3u << BRONZECORE_RESTORE_SHIFT);
+    const auto r = bronzecore_commit(&core, static_cast<BronzeCoreConfig>(cfg & ~restore),
+                                     &BRONZECORE_ENCODER_UTF8, buffer.data(), buffer.size() - 1);
+    const auto count = r.status == BRONZECORE_OUTPUT_OK ? r.bytes : 0;
+    buffer[count] = '\0';
+    return {buffer.data(), count};
+}
+
+const std::string* explicitExpansion(const Lexicon& lexicon, string_view raw,
+                                     string_view composed) {
+    if (const auto* value = lexicon.explicitMacro(raw))
+        return value;
+    if (const auto* value = lexicon.explicitMacro(composed))
+        return value;
+    if (const auto* value = lexicon.automatic(raw))
+        return value;
+    return lexicon.automatic(composed);
+}
+
+bool finish(const TdEngine& e, Codec codec, const BronzeCore& state, string_view rawText,
+            bool automatic, bool explicitMacro, TdPlan& p, std::string* encoded) {
+    if (rawText.empty())
+        return false;
+    if (!explicitMacro && e.lexicon->word(rawText) == Word::KeepRaw)
+        return append(p, rawText);
+
+    WordBuffer scratch{};
+    const auto cfg = static_cast<BronzeCoreConfig>(e.cfg & ~(3U << BRONZECORE_RESTORE_SHIFT));
+    const bool nfd = outputNfd(codec, e.nfd);
+    if (explicitMacro) {
+        for (const auto& entries : e.lexicon->explicitCore()) {
+            if (entries.empty())
+                continue;
+            auto trial = state;
+            BronzeCoreLexicon view{entries.data(), entries.size(), nullptr, 0, nullptr};
+            const auto map = e.keymap();
+            const auto result = bronzecore_edit_lexicon(&trial, &map, cfg, BRONZECORE_MACRO_TRIGGER,
+                                                        &view, scratch.data(), nfd);
+            if (result.expanded)
+                return result.delta.insert_bytes <= maxExpansion &&
+                       append(p, {result.text, result.delta.insert_bytes});
+        }
+        // Raw-view/imported words may not be eligible for the core's macro
+        // hook. Preserve explicit expansion semantics for those cases.
+        WordBuffer nfc{};
+        const auto* fallback =
+            explicitExpansion(*e.lexicon, rawText, nfcCandidate(state, e.cfg, nfc));
+        return fallback && fallback->size() <= maxExpansion && append(p, *fallback);
+    }
+
+    auto lex =
+        e.lexicon->core(e.dictionary ? &e.dictionary->index : nullptr, automatic && e.macrosAuto);
+    auto result = bronzecore_commit_lexicon(&state, e.cfg, &lex, scratch.data(), nfd);
+    if (result.expanded && result.bytes > maxExpansion) {
+        lex.macro_count = 0;
+        result = bronzecore_commit_lexicon(&state, e.cfg, &lex, scratch.data(), nfd);
+    } else if (!result.expanded && automatic && e.macrosAuto && (state.raw_view || state.seed_n)) {
+        const auto* fallback = e.lexicon->automatic(rawText);
+        if (fallback && fallback->size() <= maxExpansion)
+            return append(p, *fallback);
+    }
+    const string_view text(result.text, result.bytes);
+    if (encoded && !result.expanded && !text.empty()) {
+        // If the lexicon chose the composed form, keep that decision even
+        // when default spelling restoration would have returned raw keys.
+        (void)encodeCommit(codec, state, text == rawText ? e.cfg : cfg, *encoded, maxExpansion);
+    }
+    return append(p, text);
+}
+
+std::array<string_view, 3> suggestions(const TdEngine& e, const BronzeCore& state) {
+    if (!e.suggestions)
+        return {};
+    WordBuffer nfc{};
+    return e.lexicon->suggestions(nfcCandidate(state, e.cfg, nfc));
+}
+void fillSuggestions(const TdEngine& e, const BronzeCore& state, TdPlan& p) {
+    for (const auto s : suggestions(e, state)) {
+        if (s.empty() || s.size() + 1 > sizeof p.suggestions - p.suggestions_len)
+            break;
+        std::memcpy(p.suggestions + p.suggestions_len, s.data(), s.size());
+        p.suggestions_len += static_cast<uint32_t>(s.size());
+        p.suggestions[p.suggestions_len++] = '\n';
+    }
+}
+
+namespace {
+bool finishAction(const TdEngine& e, const TdContext& c, uint32_t key, string_view rawText,
+                  TdPlan& final) {
+    if (key == TD_RAW)
+        return append(final, rawText);
+    if (key == TD_MACRO)
+        return finish(e, c.codec, c.core, rawText, false, true, final);
+    if (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
+        const auto value = suggestions(e, c.core)[key - TD_SUGGEST_1];
+        return !value.empty() && append(final, value);
+    }
+    return false;
+}
+} // namespace
+
+void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Snapshot>& snap,
+              uint32_t key, TdPlan& plan) {
+    WordBuffer rawBuffer{};
+    const auto rawText = raw(c.core, rawBuffer);
+    const bool active = !rawText.empty() || c.outputEdited;
+    if (key == TD_ESCAPE) {
+        cancelWord(c, lane, snap, plan);
+        return;
+    }
+    if (!active && (key == 0 || key == 8 || key >= TD_RAW))
+        return;
+    auto fresh = c.core;
+    const bool attempt = key == 8 || printable(key);
+    TdPlan final{};
+    std::string directCommit;
+    auto keepEditedPrefix = c.outputEdited;
+    const auto feed = [&](BronzeCore& value) {
+        const auto keyConfig =
+            c.outputEdited
+                ? static_cast<BronzeCoreConfig>(e.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
+                : e.cfg;
+        return e.feed(value, keyConfig, key);
+    };
+    if (attempt && feed(fresh)) {
+        plan.consume = 1;
+    } else if (key >= TD_RAW && key != TD_SETTLE) {
+        if (c.outputEdited) {
+            if (lane == Lane::Preedit)
+                preedit(plan, c.owned);
+            return;
+        }
+        if (!finishAction(e, c, key, rawText, final)) {
+            if (lane == Lane::Preedit)
+                preedit(plan, c.owned);
+            fillSuggestions(e, c.core, plan);
+            return;
+        }
+        plan.consume = 1;
+        fresh = {};
+    } else {
+        if (active && (key == TD_SETTLE || c.outputEdited))
+            append(final, c.owned);
+        else if (active)
+            finish(e, c.codec, c.core, rawText, printable(key) && nonWord(key), false, final,
+                   &directCommit);
+        fresh = {};
+        keepEditedPrefix = false;
+        if (key != 8 && attempt && e.feed(fresh, e.cfg, key))
+            plan.consume = 1;
+    }
+    WordBuffer shownBuffer{};
+    std::string shownStorage, finalStorage;
+    const auto renderCfg =
+        keepEditedPrefix ? static_cast<BronzeCoreConfig>(e.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
+                         : e.cfg;
+    auto shown = renderCodec(c.codec, e.nfd, fresh, renderCfg, shownBuffer, shownStorage,
+                             sizeof plan.preedit);
+    std::string withPrefix;
+    if (keepEditedPrefix && !c.editedPrefix.empty()) {
+        withPrefix = c.editedPrefix;
+        withPrefix.append(shown);
+        shown = withPrefix;
+    }
+    const auto wordBytes = final.commit_len;
+    if (!literalCommit(lane, key, final, plan))
+        return;
+    const string_view finalWord(final.commit, final.commit_len);
+    const size_t limit = sizeof plan.commit - shown.size();
+    string_view output = finalWord;
+    if (key != TD_SETTLE) {
+        if (!directCommit.empty() && directCommit.size() <= limit) {
+            std::string suffixStorage;
+            const auto suffix = projectCodec(c.codec, finalWord.substr(wordBytes), suffixStorage,
+                                             limit - directCommit.size());
+            if (suffix.size() <= limit - directCommit.size()) {
+                directCommit.append(suffix);
+                output = directCommit;
+            } else {
+                output = projectCodec(c.codec, finalWord, finalStorage, limit);
+            }
+        } else {
+            output = projectCodec(c.codec, finalWord, finalStorage, limit);
+        }
+    }
+    if (!ownedPlan(c, lane, snap, output, shown, e.nfd, plan))
+        return;
+    c.core = fresh;
+    c.outputEdited = keepEditedPrefix;
+    if (!keepEditedPrefix) {
+        c.editedPrefix.clear();
+        c.reopened.clear();
+    }
+    setOwned(c, lane, shown, key, plan);
+    fillSuggestions(e, c.core, plan);
+}
+
+} // namespace td

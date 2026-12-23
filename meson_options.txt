@@ -1,0 +1,7 @@
+option('fcitx5', type: 'feature', value: 'auto', description: 'Build the Fcitx5 bridge and exercise it headlessly')
+option('fcitx_addon_dir', type: 'string', value: '', description: 'Override Fcitx5 module installation directory')
+option('fcitx_data_dir', type: 'string', value: '', description: 'Override Fcitx5 data installation directory')
+option('dictionary_gui', type: 'feature', value: 'auto', description: 'Build the Qt 6 dictionary editor')
+option('ebpf', type: 'feature', value: 'auto', description: 'Build the eBPF delivery mode, daemon and shim')
+option('fcitx5_executable', type: 'string', value: '/usr/bin/fcitx5', description: 'Trusted absolute Fcitx5 binary path (daemon launcher authentication)')
+option('bundled_utf8proc', type: 'boolean', value: false, description: 'Build the pinned utf8proc Meson subproject')
