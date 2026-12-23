@@ -65,12 +65,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '9.9.3'
-      - name: Prepare Android SDK and Fcitx5 Prefab
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platforms;android-36 build-tools;36.1.0 ndk;28.0.13004108 cmake;3.31.6'
+      - name: Prepare Fcitx5 Prefab
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential gettext meson ninja-build
-          sdkmanager "platforms;android-36" "build-tools;36.1.0" \
-            "ndk;28.0.13004108" "cmake;3.31.6"
           host=build-android/host
           git -C "$host" submodule update --init --recursive --depth 1 \
             lib/fcitx5/src/main/cpp/fcitx5 lib/fcitx5/src/main/cpp/prebuilt
