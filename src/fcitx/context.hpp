@@ -28,6 +28,8 @@ struct Context final : InputContextProperty {
     bool applying = false;
     bool observedWhileApplying = false;
     bool hasSuggestions = false;
+    std::string candidateSuggestions;
+    uint64_t suggestionRevision = 0;
     uint64_t surroundingRevision = 0;
 #if TD_WITH_EBPF
     uint64_t ebpfRequestId = 0;

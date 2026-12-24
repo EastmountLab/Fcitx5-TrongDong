@@ -5,6 +5,7 @@
 #include "text.hpp"
 #include <array>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ class Lexicon {
     const std::string* explicitMacro(string_view trigger) const;
     std::array<string_view, 3> suggestions(string_view word) const;
     void prepareCore();
+    std::span<const char* const> acceptedWords() const { return acceptedNative_; }
     BronzeCoreLexicon core(const BronzeCoreDictionary*, bool automatic) const;
     const std::array<std::vector<BronzeCoreMacro>, 4>& explicitCore() const {
         return explicitNative_;

@@ -5,6 +5,7 @@
 #include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputpanel.h>
@@ -31,14 +32,15 @@ using namespace fcitx;
 #define CHECK(x) do { if (!(x)) { std::cerr<<"line "<<__LINE__<<": "<<#x<<"\n"; std::exit(1); } } while (0)
 class Client final : public InputContextV2 {
 public:
-    Client(Instance &i, bool sur=true,std::string app="test"): InputContextV2(i.inputContextManager(),app) {
+    Client(Instance &i, bool sur=true,std::string app="test", const char* frontend="headless-trongdong")
+        : InputContextV2(i.inputContextManager(),app), frontend_(frontend) {
         created();
         setCapabilityFlags(sur ? CapabilityFlags{CapabilityFlag::Preedit}|CapabilityFlag::SurroundingText : CapabilityFlags{CapabilityFlag::Preedit});
         setEnablePreedit(true);
         setText("",0,0);
     }
     ~Client() override { destroy(); }
-    const char *frontend() const override { return "headless-trongdong"; }
+    const char *frontend() const override { return frontend_; }
     void setText(std::string s,unsigned cursor,unsigned anchor) {
         text=std::move(s); cursor_=cursor; anchor_=anchor; publish();
     }
@@ -95,6 +97,7 @@ private:
         return static_cast<size_t>(utf8::ncharByteLength(text.begin(),n));
     }
     unsigned cursor_=0, anchor_=0;
+    const char* frontend_;
 };
 
 template <typename Panel> std::string modePopup(const Panel& panel) {
@@ -979,6 +982,51 @@ int main(int argc,char **argv) {
 
     const char *sandbox=std::getenv("XDG_RUNTIME_DIR");
     CHECK(sandbox);
+    // Android renders CandidateList, not auxDown, in its suggestion bar.
+    const auto candidateDict = std::string(sandbox) + "/candidate-dictionary.txt";
+    { std::ofstream file(candidateDict); file << "bạn\nbàn\ntiếng\nđường\n"; CHECK(file.good()); }
+    r.settings({{"Output/Mode","Preedit"},{"Lexicon/Suggestions","True"},
+                {"Lexicon/CommonDictionary","True"},{"Lexicon/DictionaryPath",candidateDict.c_str()}});
+    Client android(instance,true,"android-suggestions","androidfrontend");
+    r.focus(android);
+    r.textKeys(android,"ban");
+    const auto candidates = android.inputPanel().candidateList();
+    CHECK(candidates && candidates->size()==2 && android.inputPanel().auxDown().empty());
+    CHECK(candidates->candidate(0).text().toString()=="bàn");
+    CHECK(candidates->candidate(1).text().toString()=="bạn");
+    candidates->candidate(1).select(&android);
+    CHECK(android.text=="bạn" && android.preedit().empty() && !android.inputPanel().candidateList());
+    r.textKeys(android,"ti");
+    const auto stale = android.inputPanel().candidateList();
+    CHECK(stale && stale->size()==1); // deduplicate user lexicon and common dictionary
+    CHECK(r.key(android,FcitxKey_Escape));
+    stale->candidate(0).select(&android);
+    CHECK(android.text=="bạn" && !android.inputPanel().candidateList());
+    r.textKeys(android,"banf");
+    CHECK(android.preedit()=="bàn" && !android.inputPanel().candidateList());
+    CHECK(r.key(android,FcitxKey_Escape));
+    r.textKeys(android,"tieeng");
+    auto shaped = android.inputPanel().candidateList();
+    CHECK(shaped && shaped->size()==1 && shaped->candidate(0).text().toString()=="tiếng");
+    CHECK(r.key(android,FcitxKey_Escape));
+    r.textKeys(android,"duong");
+    auto barred = android.inputPanel().candidateList();
+    CHECK(barred && barred->size()==1 && barred->candidate(0).text().toString()=="đường");
+    CHECK(r.key(android,FcitxKey_Escape));
+    r.unfocus(android);
+    r.settings({{"Output/Mode","Surrounding"}});
+    android.setText("",0,0);
+    r.focus(android);
+    r.textKeys(android,"ban");
+    CHECK(android.text=="ban" && android.preedit().empty());
+    const auto surroundingCandidates = android.inputPanel().candidateList();
+    CHECK(surroundingCandidates && surroundingCandidates->size()==2);
+    surroundingCandidates->candidate(1).select(&android);
+    CHECK(android.text=="bạn" && !android.inputPanel().candidateList());
+    r.unfocus(android);
+    r.settings({{"Output/Mode","Preedit"},{"Lexicon/CommonDictionary","False"},{"Lexicon/DictionaryPath",""}});
+    CHECK(std::remove(candidateDict.c_str())==0);
+
     const auto imported=std::string(sandbox)+"/aux-import.tsv";
     const auto exported=std::string(sandbox)+"/aux-export.tsv";
     { std::ofstream file(imported); file << "macro\tbrb\tquay lại ngay\n"; CHECK(file.good()); }

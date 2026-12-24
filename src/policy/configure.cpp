@@ -125,6 +125,13 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     next.mode = c.mode;
     next.macrosAuto = c.macros_auto;
     next.suggestions = c.suggestions;
+    if (!next.suggestions)
+        next.suggestionIndex.reset();
+    else if (!previous.suggestionIndex || next.dictionary != previous.dictionary ||
+             next.lexicon != previous.lexicon)
+        next.suggestionIndex = std::make_shared<const SuggestionIndex>(next);
+    else
+        next.suggestionIndex = previous.suggestionIndex;
     next.autoSegment = c.auto_segment;
     next.epoch =
         previous.epoch +

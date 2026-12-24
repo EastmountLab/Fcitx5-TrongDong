@@ -95,6 +95,8 @@ bool appendWhileAwaitingEcho(const TdEngine& e, TdContext& c, uint32_t key, TdPl
     } else {
         c.owned.push_back(ch);
         c.lane = Lane::Surrounding;
+        if (!e.autoSegment && !c.outputEdited)
+            fillSuggestions(e, c.core, plan);
     }
     ++c.cursor;
     ++c.echo->end;

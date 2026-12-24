@@ -80,10 +80,10 @@ bool finish(const TdEngine& e, Codec codec, const BronzeCore& state, string_view
 }
 
 std::array<string_view, 3> suggestions(const TdEngine& e, const BronzeCore& state) {
-    if (!e.suggestions)
+    if (!e.suggestionIndex)
         return {};
     WordBuffer nfc{};
-    return e.lexicon->suggestions(nfcCandidate(state, e.cfg, nfc));
+    return e.suggestionIndex->match(nfcCandidate(state, e.cfg, nfc));
 }
 void fillSuggestions(const TdEngine& e, const BronzeCore& state, TdPlan& p) {
     for (const auto s : suggestions(e, state)) {

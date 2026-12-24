@@ -12,6 +12,7 @@
 
 namespace td {
 struct Dictionary;
+class SuggestionIndex;
 }
 
 struct TdContext {
@@ -69,6 +70,7 @@ struct TdEngine {
     bool macrosAuto{true};
     bool nfd{}, suggestions{}, autoSegment{};
     std::shared_ptr<const td::Dictionary> dictionary;
+    std::shared_ptr<const td::SuggestionIndex> suggestionIndex;
     uint64_t epoch{1};
     td::AppProfiles profiles;
     std::shared_ptr<const td::Lexicon> lexicon{std::make_shared<td::Lexicon>()};

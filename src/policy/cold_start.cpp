@@ -96,6 +96,8 @@ bool forwardDuringColdStart(const TdEngine& e, TdContext& c, const TdFrame& f, u
         c.core = next.core;
         c.segment = next.segment;
         c.cold->keys.push_back(static_cast<char>(key));
+        if (!e.autoSegment)
+            fillSuggestions(e, c.core, plan);
     } else if (alreadyStarted && preview.consume && preview.commit_len == 0 && shown != before &&
                !shown.empty() && before.size() < maxKeys) {
         // Keep a transforming key only until the app echoes the physical
@@ -136,6 +138,10 @@ bool continueColdStart(const TdEngine& e, TdContext& c, const TdFrame& f,
         discardColdStart(c); // A reported selection is not a late snapshot.
         if (!nonWord(key) || key == 8)
             c.literal = true;
+        return true;
+    }
+    if (c.cold && key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
+        plan.wait_snapshot = 1;
         return true;
     }
     return forwardDuringColdStart(e, c, f, key, plan);
