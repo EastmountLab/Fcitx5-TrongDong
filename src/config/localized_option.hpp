@@ -5,12 +5,13 @@
 #include <utility>
 
 namespace td::config {
-template <typename Base> class LocalizedOption : public Base {
-    using Parameters = typename Base::OptionParametersType;
-    using Value = typename Base::value_type;
-    using Constraint = typename Base::constrain_type;
-    using Marshaller = decltype(Parameters::marshaller);
-    using Annotation = decltype(Parameters::annotation);
+template <typename Base> class LocalizedOption;
+
+// Fcitx 5.1.11 and 5.1.12 do not expose OptionParametersType.
+template <typename Value, typename Constraint, typename Marshaller, typename Annotation>
+class LocalizedOption<fcitx::Option<Value, Constraint, Marshaller, Annotation>>
+    : public fcitx::Option<Value, Constraint, Marshaller, Annotation> {
+    using Base = fcitx::Option<Value, Constraint, Marshaller, Annotation>;
 
   public:
     LocalizedOption(fcitx::Configuration* parent, std::string path, std::string description,

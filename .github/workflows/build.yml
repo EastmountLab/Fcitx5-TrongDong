@@ -104,9 +104,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test in FreeBSD
-        uses: vmactions/freebsd-vm@c9f815bc7aa0d34c9fdd0619b034a32d6ca7b57e # v1.4.2
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
-          release: '15.0'
+          release: '15.1'
           usesh: true
           prepare: |
             pkg install -y ca_root_nss git meson ninja cmake pkgconf \
