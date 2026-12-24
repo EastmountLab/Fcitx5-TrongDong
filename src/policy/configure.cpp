@@ -126,7 +126,10 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     next.mode = c.mode;
     next.macrosAuto = c.macros_auto;
     next.suggestions = c.suggestions;
-    if (!next.suggestions)
+    const bool anySuggestions = next.suggestions || std::ranges::any_of(next.profiles, [](const auto& row) {
+        return row.second.suggestions.value_or(0) != 0;
+    });
+    if (!anySuggestions)
         next.suggestionIndex.reset();
     else if (!previous.suggestionIndex || next.dictionary != previous.dictionary ||
              next.lexicon != previous.lexicon)

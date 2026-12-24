@@ -131,6 +131,20 @@ int TdEngine::feed(BronzeCore& state, BronzeCoreConfig config, uint32_t key) con
     return consumed;
 }
 
+TdTyping TdEngine::typingFor(std::string_view app) const {
+    TdTyping current{cfg, macrosAuto, suggestions};
+    if (const auto it = profiles.find(app); it != profiles.end()) {
+        const auto& profile = it->second;
+        if (profile.restore) {
+            current.cfg &= static_cast<BronzeCoreConfig>(~(3u << BRONZECORE_RESTORE_SHIFT));
+            current.cfg |= BRONZECORE_CFG(*profile.restore, BRONZECORE_RESTORE_SHIFT);
+        }
+        current.macrosAuto = profile.macrosAuto.value_or(macrosAuto) != 0;
+        current.suggestions = profile.suggestions.value_or(suggestions) != 0;
+    }
+    return current;
+}
+
 uint8_t TdEngine::requested(const TdFrame& f) const {
     if (const auto it = profiles.find(td::application(f));
         it != profiles.end() && it->second.mode) {

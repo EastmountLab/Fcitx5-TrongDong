@@ -80,6 +80,7 @@ bool forwardDuringColdStart(const TdEngine& e, TdContext& c, const TdFrame& f, u
     next.core = c.core;
     next.segment = c.segment;
     next.codec = c.codec;
+    next.typing = c.typing;
     TdPlan preview{};
     if (e.autoSegment)
         segmentStep(e, next, Lane::Preedit, {}, key, preview);
@@ -97,7 +98,7 @@ bool forwardDuringColdStart(const TdEngine& e, TdContext& c, const TdFrame& f, u
         c.segment = next.segment;
         c.cold->keys.push_back(static_cast<char>(key));
         if (!e.autoSegment)
-            fillSuggestions(e, c.core, plan);
+            fillSuggestions(e, c, plan);
     } else if (alreadyStarted && preview.consume && preview.commit_len == 0 && shown != before &&
                !shown.empty() && before.size() < maxKeys) {
         // Keep a transforming key only until the app echoes the physical

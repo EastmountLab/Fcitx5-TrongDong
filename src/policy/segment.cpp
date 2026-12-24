@@ -29,7 +29,7 @@ void segmentStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional
     std::array<char, BRONZECORE_SEGMENT_OUTPUT_CAPACITY> delta{};
     const auto feed = [&] {
         const auto edit =
-            bronzecore_segment_edit(&next, &map, e.cfg, key, &options, delta.data(), delta.size());
+            bronzecore_segment_edit(&next, &map, c.typing.cfg, key, &options, delta.data(), delta.size());
         return edit.key == BRONZECORE_SEGMENT_BUFFERED &&
                (edit.status == BRONZECORE_SEGMENT_OK || edit.status == BRONZECORE_SEGMENT_LITERAL);
     };
@@ -58,7 +58,7 @@ void segmentStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional
             } else if (key != TD_SETTLE && e.lexicon->word(rawText) == Word::KeepRaw) {
                 append(final, rawText);
             } else {
-                const auto* match = e.macrosAuto && printable(key) && nonWord(key)
+                const auto* match = c.typing.macrosAuto && printable(key) && nonWord(key)
                                         ? e.lexicon->automatic(rawText)
                                         : nullptr;
                 append(final, match && match->size() <= maxExpansion

@@ -91,7 +91,8 @@ int td_choose_codec(TdEngine* e, const TdFrame* f, uint8_t codec) {
     return 1;
 }
 TdEchoState td_echo_state(const TdEngine* e, const TdContext* c, const TdFrame* f) {
-    if (!e || !c || !f || !td::focused(*f) || c->epoch != e->epoch || c->app != td::application(*f))
+    if (!e || !c || !f || !td::focused(*f) || c->epoch != e->epoch || c->app != td::application(*f) ||
+        c->typing != e->typingFor(c->app))
         return TdEchoState::Conflict;
     if (!c->echo)
         return TdEchoState::Ready;

@@ -15,7 +15,14 @@ struct Dictionary;
 class SuggestionIndex;
 }
 
+struct TdTyping {
+    BronzeCoreConfig cfg{};
+    bool macrosAuto{true}, suggestions{};
+    bool operator==(const TdTyping&) const = default;
+};
+
 struct TdContext {
+    TdTyping typing;
     BronzeCore core{};
     BronzeCoreSegmentState segment{};
     enum class RawPreedit { Off, Armed, Editing };
@@ -82,6 +89,7 @@ struct TdEngine {
 
     BronzeCoreKeymap keymap() const;
     int feed(BronzeCore&, BronzeCoreConfig, uint32_t) const;
+    TdTyping typingFor(std::string_view app) const;
     uint8_t requested(const TdFrame& f) const;
 #if TD_WITH_EBPF
     uint8_t requestedFallback(const TdFrame&) const;

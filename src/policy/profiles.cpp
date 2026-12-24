@@ -13,13 +13,13 @@ namespace {
 constexpr std::string_view header = "app_id,mode,encoding,fallback,keymap,erase";
 constexpr std::string_view previousHeader = "app_id,mode,encoding,fallback,keymap";
 constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
-enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, ColumnCount };
+enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, Suggestions, MacrosAuto, Restore, ColumnCount };
 constexpr std::array<string_view, ColumnCount> columnNames{
-    "app_id", "mode", "encoding", "fallback", "keymap", "erase"};
+    "app_id", "mode", "encoding", "fallback", "keymap", "erase", "suggestions", "macros_auto", "restore"};
 #else
 constexpr std::string_view header = "app_id,mode,encoding";
-enum ProfileColumn { AppId, Mode, Encoding, ColumnCount };
-constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding"};
+enum ProfileColumn { AppId, Mode, Encoding, Suggestions, MacrosAuto, Restore, ColumnCount };
+constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding", "suggestions", "macros_auto", "restore"};
 #endif
 
 bool validAppId(string_view name) {
@@ -139,22 +139,20 @@ AppProfiles readAppProfiles(string_view input) {
             row.remove_suffix(1);
         if (row.empty())
             continue;
+        auto fields = columns.read(row);
+        auto& name = fields[AppId];
+        AppPreference profile;
+        profile.mode = choice(fields[Mode], modes);
+        profile.encoding = choice(fields[Encoding], codecNames);
 #if TD_WITH_EBPF
-        auto [name, mode, encoding, fallback, keymap, erase] = columns.read(row);
-#else
-        auto [name, mode, encoding] = columns.read(row);
+        profile.fallback = choice(fields[Fallback], fallbacks);
+        profile.keymap = choice(fields[Keymap], keymaps);
+        profile.erase = choice(fields[Erase], eraseUnits);
 #endif
-        if (!validAppId(name) ||
-            !profiles
-                 .try_emplace(std::move(name),
-#if TD_WITH_EBPF
-                              AppPreference{choice(mode, modes), choice(encoding, codecNames),
-                                            choice(fallback, fallbacks), choice(keymap, keymaps),
-                                            choice(erase, eraseUnits)})
-#else
-                              AppPreference{choice(mode, modes), choice(encoding, codecNames)})
-#endif
-                 .second)
+        profile.suggestions = choice(fields[Suggestions], profileToggles);
+        profile.macrosAuto = choice(fields[MacrosAuto], profileToggles);
+        profile.restore = choice(fields[Restore], restoreModes);
+        if (!validAppId(name) || !profiles.try_emplace(std::move(name), profile).second)
             throw std::invalid_argument("Invalid or duplicate app ID in profiles");
     }
     std::erase_if(profiles, [](const auto& row) { return row.second.empty(); });
@@ -173,9 +171,17 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
 #else
     std::string result(header);
 #endif
+    const bool hasTyping = std::ranges::any_of(profiles, [](const auto& row) {
+        return row.second.suggestions || row.second.macrosAuto || row.second.restore;
+    });
+    if (hasTyping)
+        result += ",suggestions,macros_auto,restore";
     result += '\n';
     for (const auto& [name, selection] : profiles) {
         if (!validAppId(name) || (selection.mode && *selection.mode >= modes.size()) ||
+            (selection.suggestions && *selection.suggestions >= profileToggles.size()) ||
+            (selection.macrosAuto && *selection.macrosAuto >= profileToggles.size()) ||
+            (selection.restore && *selection.restore >= restoreModes.size()) ||
 #if TD_WITH_EBPF
             (selection.encoding && *selection.encoding >= codecNames.size()) ||
             (selection.fallback && *selection.fallback >= fallbacks.size()) ||
@@ -209,6 +215,16 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
                 writeField(result, eraseUnits[*selection.erase]);
         }
 #endif
+        if (hasTyping) {
+            const auto appendChoice = [&](std::optional<uint8_t> value, const auto& names) {
+                result += ',';
+                if (value)
+                    writeField(result, names[*value]);
+            };
+            appendChoice(selection.suggestions, profileToggles);
+            appendChoice(selection.macrosAuto, profileToggles);
+            appendChoice(selection.restore, restoreModes);
+        }
         result += '\n';
     }
     return result;

@@ -60,11 +60,9 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void setupMenuSections();
 #endif
     void setupPreferenceActions();
-#if TD_WITH_EBPF
     using AppField = std::optional<uint8_t> AppPreference::*;
     std::optional<uint8_t> appMenuValue(InputContext*, AppField) const;
     void setAppMenuValue(InputContext*, AppField, std::optional<uint8_t>);
-#endif
     void updatePreferenceActions(InputContext&);
     void syncMenuActions(InputContext&, bool active);
     void unregisterPreferenceActions();
@@ -120,12 +118,10 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     mutable DictionaryEditorSession dictionaryEditor_;
     struct PreferenceActions {
         bool ebpfOnly = false;
-#if TD_WITH_EBPF
         bool appScoped = false;
         bool hasGlobal = true;
         std::unique_ptr<Menu> globalMenu;
         std::unique_ptr<ModeAction> globalParent, inherit;
-#endif
         Menu menu;
         ModeAction parent;
         std::vector<std::unique_ptr<ModeAction>> choices;

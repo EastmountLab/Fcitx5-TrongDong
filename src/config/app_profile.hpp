@@ -52,6 +52,24 @@ enum class ProfileErase : uint8_t { Default, Scalar, Grapheme };
 FCITX_CONFIG_ENUM_NAME(ProfileErase, "Default", "Scalar", "Grapheme")
 #endif
 
+enum class ProfileToggle : uint8_t { Default, Off, On };
+FCITX_CONFIG_ENUM_NAME(ProfileToggle, "Default", "Off", "On")
+
+enum class ProfileRestore : uint8_t { Default, Off, OnCommit, Immediate };
+FCITX_CONFIG_ENUM_NAME(ProfileRestore, "Default", "Off", "OnCommit", "Immediate")
+
+FCITX_CONFIGURATION(
+    AppTypingProfile,
+    TooltipEnum<ProfileToggle> suggestions{
+        this, "Suggestions", "Word suggestions", ProfileToggle::Default, {}, {},
+        EnumTooltip{"Default uses the global setting."}};
+    TooltipEnum<ProfileToggle> macrosAuto{
+        this, "MacrosAuto", "Auto-expand macros", ProfileToggle::Default, {}, {},
+        EnumTooltip{"Default uses the global setting."}};
+    TooltipEnum<ProfileRestore> restore{
+        this, "Restore", "Restore invalid input", ProfileRestore::Default, {}, {},
+        EnumTooltip{"Default uses the global setting."}};);
+
 #if TD_WITH_EBPF
 FCITX_CONFIGURATION(
     EbpfProfile,
@@ -77,6 +95,7 @@ FCITX_CONFIGURATION(
     TooltipEnum<ProfileEncoding> encoding{
         this, "Encoding", "Encoding", ProfileEncoding::Default, {}, {},
         EnumTooltip{"Default uses the global encoding."}};
+    Option<AppTypingProfile> typing{this, "Typing", "Typing"};
     TD_OPTIONAL_PROFILE_FIELDS);
 #undef TD_OPTIONAL_PROFILE_FIELDS
 inline constexpr auto appProfileEditorPath = "app-profiles";

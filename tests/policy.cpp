@@ -36,8 +36,9 @@ struct Fixture {
     }
     void configure() { CHECK(td_engine_configure(engine.get(), &config)); }
     TdPlan key(uint32_t k, std::string_view text = {}, uint32_t cursor = 0, uint32_t anchor = 0,
-               uint32_t flags = TD_FOCUS | TD_PREEDIT, uint64_t revision = 0) {
-        const TdFrame frame{bytes("editor"), bytes(text), cursor, anchor, flags, revision};
+               uint32_t flags = TD_FOCUS | TD_PREEDIT, uint64_t revision = 0,
+               std::string_view app = "editor") {
+        const TdFrame frame{bytes(app), bytes(text), cursor, anchor, flags, revision};
         TdPlan plan{};
         CHECK(td_step_bridge(engine.get(), context.get(), &frame, k, &plan));
         CHECK(plan.commit_len <= sizeof plan.commit);
@@ -791,6 +792,51 @@ void outputBackspace() {
     }
 }
 
+void appTypingOptions() {
+    Fixture f;
+    f.config.spell = BRONZECORE_RELAXED;
+    f.config.restore = BRONZECORE_RESTORE_OFF;
+    f.config.macros_auto = 1;
+    f.config.lexicon = bytes("accept|tiếng\nmacro|dc|địa chỉ\n");
+    f.config.app_profiles = bytes("app_id,suggestions,restore,macros_auto\n"
+                                  "editor,On,OnCommit,Off\n"
+                                  "terminal,Off,Immediate,Off\n");
+    f.configure();
+    const auto key = [&](uint32_t k, std::string_view app) {
+        return f.key(k, {}, 0, 0, TD_FOCUS | TD_PREEDIT, 0, app);
+    };
+    const auto word = [&](std::string_view keys, std::string_view app) {
+        TdPlan result{};
+        for (const auto ch : keys)
+            result = key(static_cast<uint32_t>(ch), app);
+        return result;
+    };
+    const auto hint = key('t', "editor");
+    CHECK(std::string_view(hint.suggestions, hint.suggestions_len).find("tiếng") != std::string_view::npos);
+    CHECK(key('t', "terminal").suggestions_len == 0);
+    CHECK(key('t', "chat").suggestions_len == 0);
+    CHECK(shown(word("asq", "editor")) == "áq");
+    CHECK(committed(key(' ', "editor")) == "asq ");
+    CHECK(shown(word("asq", "terminal")) == "asq");
+    CHECK(committed(key(' ', "terminal")) == "asq ");
+    CHECK(shown(word("asq", "chat")) == "áq");
+    CHECK(committed(key(' ', "chat")) == "áq ");
+    for (const bool segmented : {false, true}) {
+        f.config.auto_segment = segmented;
+        f.configure();
+        CHECK(committed(word("dc ", "editor")) == "dc ");
+        CHECK(committed(word("dc ", "chat")) == "địa chỉ ");
+        word("dc", "editor");
+        CHECK(committed(key(TD_MACRO, "editor")) == "địa chỉ");
+    }
+    const auto profiles = td::readAppProfiles("restore,app_id,macros_auto,suggestions\n"
+                                              "Immediate,tool,Off,On\n");
+    CHECK(profiles.at("tool").restore == 2);
+    CHECK(profiles.at("tool").macrosAuto == 0);
+    CHECK(profiles.at("tool").suggestions == 1);
+    CHECK(td::readAppProfiles(td::writeAppProfiles(profiles)) == profiles);
+}
+
 void appProfileCsv() {
     constexpr auto document = "app_id,mode,encoding\r\n"
                               "editor,Surrounding,Unicode NFD\r\n"
@@ -911,12 +957,14 @@ int main(int argc, char** argv) {
     preeditOrder();
     mixedTelex();
     mixedKeymaps();
+    restoreEscape();
     ownedSuffixOnly();
     surroundingMissingEcho();
     parsingAndMacros();
     codecs();
     modesAndNormalization();
     appProfileCsv();
+    appTypingOptions();
 #if TD_WITH_EBPF
     daemonStartupPolicy();
 #endif

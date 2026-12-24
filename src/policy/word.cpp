@@ -29,13 +29,14 @@ const std::string* explicitExpansion(const Lexicon& lexicon, string_view raw,
 }
 
 namespace {
-bool restoreUntonedStop(const TdEngine& e, const BronzeCore& state, string_view keys,
+bool restoreUntonedStop(const TdEngine& e, BronzeCoreConfig active, const BronzeCore& state,
+                        string_view keys,
                         const BronzeCoreLexicon& lexicon) {
     if (state.tone || state.seed_n || state.literal_undo ||
         state.pending_key || state.raw_n != state.n + 1 ||
-        BRONZECORE_GET(e.cfg, BRONZECORE_MARK_SHIFT, 1) ||
-        BRONZECORE_GET(e.cfg, BRONZECORE_SPELL_SHIFT, 3) != BRONZECORE_RELAXED ||
-        !BRONZECORE_GET(e.cfg, BRONZECORE_RESTORE_SHIFT, 3))
+        BRONZECORE_GET(active, BRONZECORE_MARK_SHIFT, 1) ||
+        BRONZECORE_GET(active, BRONZECORE_SPELL_SHIFT, 3) != BRONZECORE_RELAXED ||
+        !BRONZECORE_GET(active, BRONZECORE_RESTORE_SHIFT, 3))
         return false;
     const auto lower = [](char c) { return lowerAscii(static_cast<unsigned char>(c)); };
     if (keys.size() < 3)
@@ -52,21 +53,23 @@ bool restoreUntonedStop(const TdEngine& e, const BronzeCore& state, string_view 
     // E.g. boot can still become bốt on the next key. Only at commit,
     // restore raw if the sole circumflex leaves an untoned checked coda.
     const auto strict = static_cast<BronzeCoreConfig>(
-        (e.cfg & ~(3u << BRONZECORE_SPELL_SHIFT)) |
+        (active & ~(3u << BRONZECORE_SPELL_SHIFT)) |
         BRONZECORE_CFG(BRONZECORE_STRICT, BRONZECORE_SPELL_SHIFT));
     return !bronzecore_valid_lexicon(&state, strict, &lexicon);
 }
 } // namespace
 
-bool finish(const TdEngine& e, Codec codec, const BronzeCore& state, string_view rawText,
+bool finish(const TdEngine& e, const TdContext& c, string_view rawText,
             bool automatic, bool explicitMacro, TdPlan& p, std::string* encoded) {
     if (rawText.empty())
         return false;
     if (!explicitMacro && e.lexicon->word(rawText) == Word::KeepRaw)
         return append(p, rawText);
 
+    const auto codec = c.codec;
+    const auto& state = c.core;
     WordBuffer scratch{};
-    const auto cfg = static_cast<BronzeCoreConfig>(e.cfg & ~(3U << BRONZECORE_RESTORE_SHIFT));
+    const auto cfg = static_cast<BronzeCoreConfig>(c.typing.cfg & ~(3U << BRONZECORE_RESTORE_SHIFT));
     const bool nfd = outputNfd(codec, e.nfd);
     if (explicitMacro) {
         for (const auto& entries : e.lexicon->explicitCore()) {
@@ -85,40 +88,40 @@ bool finish(const TdEngine& e, Codec codec, const BronzeCore& state, string_view
         // hook. Preserve explicit expansion semantics for those cases.
         WordBuffer nfc{};
         const auto* fallback =
-            explicitExpansion(*e.lexicon, rawText, nfcCandidate(state, e.cfg, nfc));
+            explicitExpansion(*e.lexicon, rawText, nfcCandidate(state, c.typing.cfg, nfc));
         return fallback && fallback->size() <= maxExpansion && append(p, *fallback);
     }
 
     auto lex =
-        e.lexicon->core(e.dictionary ? &e.dictionary->index : nullptr, automatic && e.macrosAuto);
-    auto result = bronzecore_commit_lexicon(&state, e.cfg, &lex, scratch.data(), nfd);
+        e.lexicon->core(e.dictionary ? &e.dictionary->index : nullptr, automatic && c.typing.macrosAuto);
+    auto result = bronzecore_commit_lexicon(&state, c.typing.cfg, &lex, scratch.data(), nfd);
     if (result.expanded && result.bytes > maxExpansion) {
         lex.macro_count = 0;
-        result = bronzecore_commit_lexicon(&state, e.cfg, &lex, scratch.data(), nfd);
-    } else if (!result.expanded && automatic && e.macrosAuto && (state.raw_view || state.seed_n)) {
+        result = bronzecore_commit_lexicon(&state, c.typing.cfg, &lex, scratch.data(), nfd);
+    } else if (!result.expanded && automatic && c.typing.macrosAuto && (state.raw_view || state.seed_n)) {
         const auto* fallback = e.lexicon->automatic(rawText);
         if (fallback && fallback->size() <= maxExpansion)
             return append(p, *fallback);
     }
     const string_view text(result.text, result.bytes);
-    if (!result.expanded && text != rawText && restoreUntonedStop(e, state, rawText, lex))
+    if (!result.expanded && text != rawText && restoreUntonedStop(e, c.typing.cfg, state, rawText, lex))
         return append(p, rawText);
     if (encoded && !result.expanded && !text.empty()) {
         // If the lexicon chose the composed form, keep that decision even
         // when default spelling restoration would have returned raw keys.
-        (void)encodeCommit(codec, state, text == rawText ? e.cfg : cfg, *encoded, maxExpansion);
+        (void)encodeCommit(codec, state, text == rawText ? c.typing.cfg : cfg, *encoded, maxExpansion);
     }
     return append(p, text);
 }
 
-std::array<string_view, 3> suggestions(const TdEngine& e, const BronzeCore& state) {
-    if (!e.suggestionIndex)
+static std::array<string_view, 3> suggestions(const TdEngine& e, const TdContext& c) {
+    if (!c.typing.suggestions || !e.suggestionIndex)
         return {};
     WordBuffer nfc{};
-    return e.suggestionIndex->match(nfcCandidate(state, e.cfg, nfc));
+    return e.suggestionIndex->match(nfcCandidate(c.core, c.typing.cfg, nfc));
 }
-void fillSuggestions(const TdEngine& e, const BronzeCore& state, TdPlan& p) {
-    for (const auto s : suggestions(e, state)) {
+void fillSuggestions(const TdEngine& e, const TdContext& c, TdPlan& p) {
+    for (const auto s : suggestions(e, c)) {
         if (s.empty() || s.size() + 1 > sizeof p.suggestions - p.suggestions_len)
             break;
         std::memcpy(p.suggestions + p.suggestions_len, s.data(), s.size());
@@ -133,9 +136,9 @@ bool finishAction(const TdEngine& e, const TdContext& c, uint32_t key, string_vi
     if (key == TD_RAW)
         return append(final, rawText);
     if (key == TD_MACRO)
-        return finish(e, c.codec, c.core, rawText, false, true, final);
+        return finish(e, c, rawText, false, true, final);
     if (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
-        const auto value = suggestions(e, c.core)[key - TD_SUGGEST_1];
+        const auto value = suggestions(e, c)[key - TD_SUGGEST_1];
         return !value.empty() && append(final, value);
     }
     return false;
@@ -237,8 +240,8 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
     const auto feed = [&](BronzeCore& value) {
         const auto keyConfig =
             c.outputEdited
-                ? static_cast<BronzeCoreConfig>(e.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
-                : e.cfg;
+                ? static_cast<BronzeCoreConfig>(c.typing.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
+                : c.typing.cfg;
         return e.feed(value, keyConfig, key);
     };
     if (attempt && feed(fresh)) {
@@ -252,7 +255,7 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
         if (!finishAction(e, c, key, rawText, final)) {
             if (lane == Lane::Preedit)
                 preedit(plan, c.owned);
-            fillSuggestions(e, c.core, plan);
+            fillSuggestions(e, c, plan);
             return;
         }
         plan.consume = 1;
@@ -261,18 +264,18 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
         if (active && (key == TD_SETTLE || c.outputEdited))
             append(final, c.owned);
         else if (active)
-            finish(e, c.codec, c.core, rawText, printable(key) && nonWord(key), false, final,
+            finish(e, c, rawText, printable(key) && nonWord(key), false, final,
                    &directCommit);
         fresh = {};
         keepEditedPrefix = false;
-        if (key != 8 && attempt && e.feed(fresh, e.cfg, key))
+        if (key != 8 && attempt && e.feed(fresh, c.typing.cfg, key))
             plan.consume = 1;
     }
     WordBuffer shownBuffer{};
     std::string shownStorage, finalStorage;
     const auto renderCfg =
-        keepEditedPrefix ? static_cast<BronzeCoreConfig>(e.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
-                         : e.cfg;
+        keepEditedPrefix ? static_cast<BronzeCoreConfig>(c.typing.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
+                         : c.typing.cfg;
     auto shown = renderCodec(c.codec, e.nfd, fresh, renderCfg, shownBuffer, shownStorage,
                              sizeof plan.preedit);
     std::string withPrefix;
@@ -311,7 +314,7 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
         c.reopened.clear();
     }
     setOwned(c, lane, shown, key, plan);
-    fillSuggestions(e, c.core, plan);
+    fillSuggestions(e, c, plan);
 }
 
 } // namespace td

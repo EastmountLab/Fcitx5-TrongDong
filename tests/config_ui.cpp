@@ -41,6 +41,8 @@ int main() {
     RawConfig profilesSchema;
     td::config::AppProfilesSettings().dumpDescription(profilesSchema);
     CHECK(valueIs(profilesSchema, "AppProfiles$AppProfile/Ebpf/Type", "AppProfiles$Ebpf$EbpfProfile"));
+    CHECK(valueIs(profilesSchema, "AppProfiles$AppProfile/Typing/Type", "AppProfiles$Typing$AppTypingProfile"));
+    CHECK(valueIs(profilesSchema, "AppProfiles$Typing$AppTypingProfile/Restore/Enum/0", "Default"));
     CHECK(valueIs(description, "Ebpf$EbpfSettings/KeymapLayout/Enum/0", "Separate"));
     CHECK(valueIs(description, "Ebpf$EbpfSettings/KeymapLayout/Enum/1", "Hybrid"));
     const auto* tooltip = description.valueByPath("Ebpf$EbpfSettings/KeymapLayout/Tooltip");
@@ -77,6 +79,9 @@ int main() {
     change.setValueByPath("Typing/InputMethod", "VNI");
     change.setValueByPath("AppProfiles/0/AppId", "fixture");
     change.setValueByPath("AppProfiles/0/Ebpf/Fallback", "Surrounding");
+    change.setValueByPath("AppProfiles/0/Typing/MacrosAuto", "Off");
+    change.setValueByPath("AppProfiles/0/Typing/Suggestions", "On");
+    change.setValueByPath("AppProfiles/0/Typing/Restore", "OnCommit");
     CHECK(td::config::applySettings(settings, engine.get(), change, true));
     CHECK(*settings.ebpf->keymapLayout == KeymapLayout::Hybrid);
     CHECK(td::config::saveSettings(settings, td::appProfiles(*engine)));
@@ -95,6 +100,9 @@ int main() {
     CHECK(valueIs(current, "Ebpf/KeymapLayout", "Hybrid"));
     CHECK(valueIs(current, "Typing/InputMethod", "VNI"));
     CHECK(valueIs(current, "AppProfiles/0/Ebpf/Fallback", "Surrounding"));
+    CHECK(valueIs(current, "AppProfiles/0/Typing/MacrosAuto", "Off"));
+    CHECK(valueIs(current, "AppProfiles/0/Typing/Suggestions", "On"));
+    CHECK(valueIs(current, "AppProfiles/0/Typing/Restore", "OnCommit"));
 
     RawConfig partial;
     partial.setValueByPath("Ebpf/KeymapLayout", "Separate");

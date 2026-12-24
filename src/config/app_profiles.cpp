@@ -31,6 +31,8 @@ constexpr bool matchChoices(const char* const (&ui)[N],
 }
 static_assert(matchChoices(_ProfileMode_Names, modes));
 static_assert(matchChoices(_ProfileEncoding_Names, codecNames));
+static_assert(matchChoices(_ProfileToggle_Names, profileToggles));
+static_assert(matchChoices(_ProfileRestore_Names, restoreModes));
 #if TD_WITH_EBPF
 static_assert(matchChoices(_ProfileFallback_Names, fallbacks));
 static_assert(matchChoices(_ProfileKeymap_Names, keymaps));
@@ -97,6 +99,12 @@ std::vector<AppProfile> profileRows(const AppProfiles& profiles) {
         row.appId.setValue(id);
         if (prefs.mode)
             row.mode.setValue(static_cast<ProfileMode>(*prefs.mode + 1));
+        if (prefs.suggestions)
+            row.typing.mutableValue()->suggestions.setValue(static_cast<ProfileToggle>(*prefs.suggestions + 1));
+        if (prefs.macrosAuto)
+            row.typing.mutableValue()->macrosAuto.setValue(static_cast<ProfileToggle>(*prefs.macrosAuto + 1));
+        if (prefs.restore)
+            row.typing.mutableValue()->restore.setValue(static_cast<ProfileRestore>(*prefs.restore + 1));
         if (prefs.encoding)
             row.encoding.setValue(static_cast<ProfileEncoding>(*prefs.encoding + 1));
 #if TD_WITH_EBPF
@@ -116,17 +124,18 @@ AppProfiles profilesFromConfig(const fcitx::RawConfig& config, const AppProfiles
         AppProfiles profiles;
         rows->visitSubItems([&](const fcitx::RawConfig& row, const std::string&) {
             const auto* id = row.valueByPath("AppId");
-            if (!id || !profiles
-                            .try_emplace(*id, AppPreference{readChoice(row, "Mode", modes),
+            AppPreference profile;
+            profile.mode = readChoice(row, "Mode", modes);
+            profile.encoding = readChoice(row, "Encoding", codecNames);
 #if TD_WITH_EBPF
-                                                            readChoice(row, "Encoding", codecNames),
-                                                            readChoice(row, "Ebpf/Fallback", fallbacks),
-                                                            readChoice(row, "Ebpf/Keymap", keymaps),
-                                                            readChoice(row, "Ebpf/Erase", eraseUnits)})
-#else
-                                                            readChoice(row, "Encoding", codecNames)})
+            profile.fallback = readChoice(row, "Ebpf/Fallback", fallbacks);
+            profile.keymap = readChoice(row, "Ebpf/Keymap", keymaps);
+            profile.erase = readChoice(row, "Ebpf/Erase", eraseUnits);
 #endif
-                            .second)
+            profile.suggestions = readChoice(row, "Typing/Suggestions", profileToggles);
+            profile.macrosAuto = readChoice(row, "Typing/MacrosAuto", profileToggles);
+            profile.restore = readChoice(row, "Typing/Restore", restoreModes);
+            if (!id || !profiles.try_emplace(*id, profile).second)
                 throw std::invalid_argument("Missing or duplicate app ID");
             return true;
         });

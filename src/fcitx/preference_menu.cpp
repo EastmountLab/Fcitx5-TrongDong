@@ -81,10 +81,6 @@ void Addon::setupPreferenceActions() {
         "tools-check-spelling",
         [this] { return static_cast<size_t>(*settings_.typing->spell); }, _Spell_Names);
     add(
-        "trongdong-restore", "Typing/Restore", "Restore invalid input",
-        defaultMenuIcon,
-        [this] { return static_cast<size_t>(*settings_.typing->restore); }, _Restore_Names);
-    add(
         "trongdong-pending", "Typing/PendingTone", "Tone before vowel",
         menuIcon("format-text-superscript", "character-set"),
         [this] { return static_cast<size_t>(*settings_.typing->pending); }, _Pending_Names);
@@ -107,16 +103,6 @@ void Addon::setupPreferenceActions() {
         menuIcon("help-contents", "edit-find"),
         [this] { return static_cast<size_t>(*settings_.lexicon->commonDictionary); }, toggle, false,
         true);
-    add(
-        "trongdong-macros", "Lexicon/MacrosAuto", "Auto-expand macros",
-        menuIcon("go-jump", "document-edit"),
-        [this] { return static_cast<size_t>(*settings_.lexicon->macrosAuto); }, toggle, false,
-        true);
-    add(
-        "trongdong-suggestions", "Lexicon/Suggestions", "Word suggestions",
-        "edit-find",
-        [this] { return static_cast<size_t>(*settings_.lexicon->suggestions); }, toggle, false,
-        true);
 #if !TD_ANDROID_CONFIG
     add(
         "trongdong-language", "Appearance/Language", "Interface language",
@@ -124,13 +110,12 @@ void Addon::setupPreferenceActions() {
         [this] { return static_cast<size_t>(*settings_.appearance->language); },
         td::ui::_Language_Names);
 #endif
-#if TD_WITH_EBPF
     const auto addScoped = [this, &ui](const char* name, const char* title, const char* iconName,
                                        std::span<const std::string_view> values, AppField field,
                                        const char* globalPath, std::function<size_t()> global,
-                                       std::span<const char* const> globalNames) {
+                                       std::span<const char* const> globalNames, bool ebpfOnly = false) {
         auto group = std::make_unique<PreferenceActions>();
-        group->ebpfOnly = true;
+        group->ebpfOnly = ebpfOnly;
         group->appScoped = true;
         group->hasGlobal = globalPath != nullptr;
         const auto effective = [this, field, global](InputContext* ic) -> size_t {
@@ -155,7 +140,17 @@ void Addon::setupPreferenceActions() {
             const auto value = static_cast<uint8_t>(i);
             choice->setCheckable(true);
             choice->iconName = iconName;
-            choice->text = [this, caption = values[i]](InputContext*) { return label(caption); };
+            choice->text = [this, caption = values[i], effective, value](InputContext* ic) {
+#if TD_ANDROID_CONFIG
+                if (effective(ic) == value)
+                    return "✓ " + label(caption);
+#else
+                (void)effective;
+                (void)value;
+                (void)ic;
+#endif
+                return label(caption);
+            };
             choice->checked = [effective, value](InputContext* ic) {
                 return effective(ic) == value;
             };
@@ -182,16 +177,27 @@ void Addon::setupPreferenceActions() {
         group->inherit = std::move(inherit);
         preferenceActions_.push_back(std::move(group));
     };
+    static constexpr const char* boolNames[]{"False", "True"};
+    addScoped("trongdong-restore", "Restore invalid input", defaultMenuIcon,
+              td::restoreModes, &AppPreference::restore, "Typing/Restore",
+              [this] { return static_cast<size_t>(*settings_.typing->restore); }, _Restore_Names);
+    addScoped("trongdong-macros", "Auto-expand macros", menuIcon("go-jump", "document-edit"),
+              td::profileToggles, &AppPreference::macrosAuto, "Lexicon/MacrosAuto",
+              [this] { return static_cast<size_t>(*settings_.lexicon->macrosAuto); }, boolNames);
+    addScoped("trongdong-suggestions", "Word suggestions", "edit-find",
+              td::profileToggles, &AppPreference::suggestions, "Lexicon/Suggestions",
+              [this] { return static_cast<size_t>(*settings_.lexicon->suggestions); }, boolNames);
+#if TD_WITH_EBPF
     addScoped(
         "trongdong-fallback", "Fallback", "go-previous", td::fallbacks, &AppPreference::fallback,
         "Ebpf/DefaultFallback", [this] { return static_cast<size_t>(*settings_.ebpf->fallback); },
-        _Fallback_Names);
+        _Fallback_Names, true);
     addScoped(
         "trongdong-keymap", "eBPF Wayland keymap", "input-keyboard", td::keymaps, &AppPreference::keymap,
         "Ebpf/EbpfKeymap", [this] { return static_cast<size_t>(*settings_.ebpf->ebpfKeymap); },
-        _EbpfKeymap_Names);
+        _EbpfKeymap_Names, true);
     addScoped("trongdong-nfd-erase", "eBPF NFD erase unit", "edit-clear", td::eraseUnits, &AppPreference::erase,
-              nullptr, [] { return size_t{1}; }, {});
+              nullptr, [] { return size_t{1}; }, {}, true);
     add(
         "trongdong-keymap-layout", "Ebpf/KeymapLayout", "Keymap layout",
         "view-list-details",
@@ -228,7 +234,6 @@ void Addon::setMenuOption(InputContext* ic, std::string_view path, std::string_v
     }
 }
 
-#if TD_WITH_EBPF
 std::optional<uint8_t> Addon::appMenuValue(InputContext* ic, AppField field) const {
     const auto& profiles = td::appProfiles(*engine_);
     if (ic) {
@@ -240,12 +245,22 @@ std::optional<uint8_t> Addon::appMenuValue(InputContext* ic, AppField field) con
 }
 
 void Addon::setAppMenuValue(InputContext* ic, AppField field, std::optional<uint8_t> value) {
-    if (!ic || !ic->hasFocus() || requestedMode(ic) != Mode::Ebpf)
+    const bool typing = field == &AppPreference::restore || field == &AppPreference::macrosAuto ||
+                        field == &AppPreference::suggestions;
+    if (!ic || !ic->hasFocus())
         return;
-    const auto& context = *ic->propertyFor(&factory_);
+#if TD_WITH_EBPF
+    if (!typing && requestedMode(ic) != Mode::Ebpf)
+        return;
+#endif
+    auto& context = *ic->propertyFor(&factory_);
     const auto app = td::application(frame(*ic));
     if (!context.enabled || context.applying || app.empty() || appMenuValue(ic, field) == value)
         return;
+    if (typing) {
+        settleHeldLiteral(*ic, context);
+        deliver(*ic, context, TD_SETTLE);
+    }
     auto profiles = td::appProfiles(*engine_);
     auto& pref = profiles[std::string(app)];
     pref.*field = value;
@@ -256,16 +271,13 @@ void Addon::setAppMenuValue(InputContext* ic, AppField field, std::optional<uint
     if (loadSettings(change))
         persistSettings();
 }
-#endif
 
 void Addon::updatePreferenceActions(InputContext& ic) {
     syncMenuActions(ic, true);
     for (auto& group : preferenceActions_) {
         group->parent.update(&ic);
-#if TD_WITH_EBPF
         if (group->globalParent)
             group->globalParent->update(&ic);
-#endif
         for (auto& choice : group->choices)
             choice->update(&ic);
     }
@@ -284,6 +296,7 @@ void Addon::syncMenuActions(InputContext& ic, bool active) {
 #if TD_WITH_EBPF
         if (group->ebpfOnly && !showEbpf)
             continue;
+#endif
         if (group->appScoped && hasApp) {
             local.push_back(&group->parent);
             continue;
@@ -294,7 +307,6 @@ void Addon::syncMenuActions(InputContext& ic, bool active) {
             global.push_back(group->globalParent.get());
             continue;
         }
-#endif
         global.push_back(&group->parent);
     }
     std::vector<fcitx::Action*> expected;
@@ -319,10 +331,8 @@ void Addon::syncMenuActions(InputContext& ic, bool active) {
             return true;
 #endif
         return std::ranges::any_of(preferenceActions_, [action](const auto& group) {
-#if TD_WITH_EBPF
             if (action == group->globalParent.get())
                 return true;
-#endif
             return action == &group->parent;
         });
     };
@@ -340,12 +350,10 @@ void Addon::syncMenuActions(InputContext& ic, bool active) {
 void Addon::unregisterPreferenceActions() {
     auto& ui = instance_->userInterfaceManager();
     for (auto& group : preferenceActions_) {
-#if TD_WITH_EBPF
         if (group->globalParent)
             ui.unregisterAction(group->globalParent.get());
         if (group->inherit)
             ui.unregisterAction(group->inherit.get());
-#endif
         for (auto& choice : group->choices)
             ui.unregisterAction(choice.get());
         ui.unregisterAction(&group->parent);

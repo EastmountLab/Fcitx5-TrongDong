@@ -60,12 +60,14 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
 #endif
     const auto snap = snapshot(f);
     bool invalidated = false;
-    if (c.epoch != e.epoch) {
+    const auto typing = e.typingFor(c.app);
+    if (c.epoch != e.epoch || c.typing != typing) {
         if (c.lane == Lane::Preedit && hasPreedit(f))
             append(plan, c.owned);
         invalidated = c.lane == Lane::Surrounding;
         c.clear();
         c.epoch = e.epoch;
+        c.typing = typing;
     }
     if (c.cold && !e.wantsSurrounding(f)) {
         c.clear();

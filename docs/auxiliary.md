@@ -32,18 +32,22 @@ Menu đổi ngôn ngữ sau khi áp dụng. Mở lại cửa sổ cấu hình đ
 
 ## Cấu hình theo ứng dụng
 
-Trong **Đầu ra → Sửa hồ sơ ứng dụng…**, mỗi **Mã ứng dụng** có các lựa chọn:
-**Mode**, **Encoding**, **Fallback**, **Keymap** và **Erase**. Giá trị riêng được áp dụng
-tự động; chọn **Default** ở cột nào thì cột đó kế thừa cấu hình chung.
-Ứng dụng không có mục riêng dùng toàn bộ cấu hình chung.
+Trong **Đầu ra → Sửa hồ sơ ứng dụng…**, mỗi **Mã ứng dụng** có **Chế độ gõ**,
+**Bảng mã** và nhóm **Kiểu gõ**:
+
+- **Gợi ý từ** bật hoặc tắt gợi ý riêng cho ứng dụng.
+- **Tự bung gõ tắt** chỉ đổi cách bung tự động; phím bung thủ công vẫn dùng được.
+- **Khôi phục phím gốc** đặt thời điểm tự khôi phục chữ gõ sai chính tả, không đổi
+  phím tắt khôi phục.
+
+Chọn **Mặc định** để kế thừa cấu hình chung. Khi có mã ứng dụng, menu đặt ba
+mục này vào nhóm **Ứng dụng**; chọn **Dùng mặc định cho ứng dụng này** để bỏ ghi đè.
 
 Danh sách được lưu trong `${XDG_CONFIG_HOME:-~/.config}/fcitx5/conf/trongdong-apps.csv`.
-Chỉ bắt buộc cột `app_id`. Các cột `mode,encoding,fallback,keymap,erase`
-được đọc theo tên, thứ tự tùy ý; cột thiếu hoặc trống kế thừa mặc định.
-Cột lạ bị bỏ qua khi đọc và không được giữ khi Trống Đồng lưu lại CSV.
-
-Bản build `-Debpf=disabled` chỉ có **Mode** và **Encoding** trong hồ sơ ứng dụng.
-Giá trị lỗi ở cột tùy chọn được xử lý như ô trống.
+Chỉ bắt buộc `app_id`. Các cột `mode`, `encoding`, `suggestions`, `macros_auto`
+và `restore` được đọc theo tên, thứ tự tùy ý; cột thiếu hoặc trống kế thừa
+mặc định. Bản có eBPF thêm `fallback`, `keymap` và `erase`. Cột lạ bị bỏ qua
+khi đọc và không được giữ khi lưu lại.
 
 - **Keymap**: mặc định toàn cục ở `Ebpf/EbpfKeymap` (**Extended**). Có thể chọn
   **Rebind** hoặc **Compose** (dùng keymap `vn(us)` và chuỗi XKB Compose).

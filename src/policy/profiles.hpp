@@ -20,14 +20,22 @@ inline constexpr std::array<std::string_view, 2> eraseUnits = {"Scalar", "Graphe
 #else
 inline constexpr std::array<std::string_view, 2> modes = {"Preedit", "Surrounding"};
 #endif
+inline constexpr std::array<std::string_view, 2> profileToggles = {"Off", "On"};
+inline constexpr std::array<std::string_view, 3> restoreModes = {"Off", "OnCommit", "Immediate"};
 struct AppPreference {
 #if TD_WITH_EBPF
     std::optional<uint8_t> mode{}, encoding{}, fallback{}, keymap{}, erase{};
-    bool empty() const { return !mode && !encoding && !fallback && !keymap && !erase; }
 #else
     std::optional<uint8_t> mode{}, encoding{};
-    bool empty() const { return !mode && !encoding; }
 #endif
+    std::optional<uint8_t> suggestions{}, macrosAuto{}, restore{};
+    bool empty() const {
+        return !mode && !encoding && !suggestions && !macrosAuto && !restore
+    #if TD_WITH_EBPF
+               && !fallback && !keymap && !erase
+    #endif
+            ;
+    }
     bool operator==(const AppPreference&) const = default;
 };
 using AppProfiles = std::map<std::string, AppPreference, std::less<>>;

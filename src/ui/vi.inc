@@ -120,6 +120,7 @@
 {"Encoding", "Bảng mã"},
 {"Fallback", "Dự phòng"},
 {"eBPF NFD erase unit", "Đơn vị xóa Unicode tổ hợp"},
+{"Default uses the global setting.", "Mặc định dùng cấu hình chung."},
 {"Default uses the global mode.", "Mặc định dùng chế độ gõ chung."},
 {"Default uses the global encoding.", "Mặc định dùng bảng mã chung."},
 {"Default uses the global fallback.", "Mặc định dùng chế độ dự phòng chung."},

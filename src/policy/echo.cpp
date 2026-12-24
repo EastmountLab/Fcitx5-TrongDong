@@ -30,7 +30,7 @@ bool appendWhileAwaitingEcho(const TdEngine& e, TdContext& c, uint32_t key, TdPl
         auto next = c.segment;
         const auto options = segmentOptions(e, c.codec);
         std::array<char, BRONZECORE_SEGMENT_OUTPUT_CAPACITY> scratch{};
-        const auto edit = bronzecore_segment_edit(&next, &map, e.cfg, key, &options, scratch.data(),
+        const auto edit = bronzecore_segment_edit(&next, &map, c.typing.cfg, key, &options, scratch.data(),
                                                   scratch.size());
         if (edit.key == BRONZECORE_SEGMENT_BUFFERED &&
             (edit.status == BRONZECORE_SEGMENT_OK || edit.status == BRONZECORE_SEGMENT_LITERAL)) {
@@ -42,7 +42,7 @@ bool appendWhileAwaitingEcho(const TdEngine& e, TdContext& c, uint32_t key, TdPl
             const string_view rawText(c.segment.keys, c.segment.count);
             if (!nonWord(key) || edit.key != BRONZECORE_SEGMENT_BOUNDARY ||
                 e.lexicon->word(rawText) == Word::KeepRaw ||
-                (e.macrosAuto && e.lexicon->automatic(rawText)))
+                (c.typing.macrosAuto && e.lexicon->automatic(rawText)))
                 return false;
             c.segment = {};
             boundary = true;
@@ -52,8 +52,8 @@ bool appendWhileAwaitingEcho(const TdEngine& e, TdContext& c, uint32_t key, TdPl
         WordBuffer rendered{};
         const auto renderCfg =
             c.outputEdited
-                ? static_cast<BronzeCoreConfig>(e.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
-                : e.cfg;
+                ? static_cast<BronzeCoreConfig>(c.typing.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
+                : c.typing.cfg;
         if (e.feed(next, renderCfg, key)) {
             const auto shown = renderCodec(c.codec, e.nfd, next, renderCfg, rendered, projected,
                                            sizeof plan.preedit);
@@ -67,13 +67,13 @@ bool appendWhileAwaitingEcho(const TdEngine& e, TdContext& c, uint32_t key, TdPl
             c.core = next;
         } else {
             BronzeCore fresh{};
-            if (!nonWord(key) || e.feed(fresh, e.cfg, key))
+            if (!nonWord(key) || e.feed(fresh, c.typing.cfg, key))
                 return false;
             if (!c.owned.empty() && !c.outputEdited) {
                 WordBuffer rawBuffer{};
                 TdPlan final{};
                 std::string projected;
-                if (!finish(e, c.codec, c.core, raw(c.core, rawBuffer), true, false, final) ||
+                if (!finish(e, c, raw(c.core, rawBuffer), true, false, final) ||
                     projectCodec(c.codec, {final.commit, final.commit_len}, projected,
                                  sizeof final.commit) != c.owned)
                     return false;
@@ -96,7 +96,7 @@ bool appendWhileAwaitingEcho(const TdEngine& e, TdContext& c, uint32_t key, TdPl
         c.owned.push_back(ch);
         c.lane = Lane::Surrounding;
         if (!e.autoSegment && !c.outputEdited)
-            fillSuggestions(e, c.core, plan);
+            fillSuggestions(e, c, plan);
     }
     ++c.cursor;
     ++c.echo->end;
