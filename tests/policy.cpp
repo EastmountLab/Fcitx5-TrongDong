@@ -273,6 +273,21 @@ void strictModesAndNfdEdits() {
     CHECK(ebpf.consume && ebpf.erase == 0 && committed(ebpf) == "a");
     const auto ebpfAcute = f.key('s', {}, 0, 0, TD_FOCUS);
     CHECK(ebpfAcute.consume && ebpfAcute.erase == 1 && committed(ebpfAcute) == "á");
+    constexpr auto nativeDelete = TD_FOCUS | TD_NATIVE_BACKSPACE;
+    td_context_reset(f.context.get());
+    CHECK(committed(f.key('a', {}, 0, 0, nativeDelete)) == "a");
+    const auto plainBackspace = f.key(8, {}, 0, 0, nativeDelete);
+    CHECK(!plainBackspace.consume && !plainBackspace.from_ebpf && !plainBackspace.erase &&
+          committed(plainBackspace).empty());
+    CHECK(committed(f.key('b', {}, 0, 0, nativeDelete)) == "b");
+    CHECK(committed(f.key('a', {}, 0, 0, nativeDelete)) == "a");
+    CHECK(committed(f.key('s', {}, 0, 0, nativeDelete)) == "á");
+    const auto undoTone = f.key(8, {}, 0, 0, nativeDelete);
+    CHECK(undoTone.consume && undoTone.from_ebpf && undoTone.erase == 1 && committed(undoTone) == "a");
+    td_context_reset(f.context.get());
+    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS)) == "a");
+    const auto existingErase = f.key(8, {}, 0, 0, TD_FOCUS);
+    CHECK(existingErase.consume && existingErase.from_ebpf && existingErase.erase == 1);
     constexpr auto offline = TD_FOCUS | TD_PREEDIT | TD_DAEMON_UNAVAILABLE;
     const auto firstFallback = f.key('b', {}, 0, 0, offline);
     CHECK(shown(firstFallback) == "b" && committed(firstFallback).empty() && !firstFallback.erase);

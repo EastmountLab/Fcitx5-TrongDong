@@ -2,6 +2,7 @@
 #include "addon.hpp"
 #if TD_WITH_EBPF
 #include "ebpf/client.hpp"
+#include "policy/snapshot.hpp"
 #endif
 #include "log.hpp"
 #include <cerrno>
@@ -21,6 +22,8 @@ bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool e
     auto f = frame(ic, s, explicitEcho);
 #if TD_WITH_EBPF
     markDaemonAvailability(f, s);
+    if (k == 8 && requestedKeymap(td::application(f)) == config::EbpfKeymap::Compose)
+        f.flags |= TD_NATIVE_BACKSPACE;
     const auto origin = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
 #endif
     TdPlan p;

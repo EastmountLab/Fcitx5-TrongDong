@@ -126,5 +126,14 @@ int td_step_bridge(TdEngine* e, TdContext* c, const TdFrame* f, uint32_t key, Td
         return 0;
     *result = {};
     td::step(*e, *c, *f, key, *result);
+#if TD_WITH_EBPF
+    if (key == 8 && (f->flags & TD_NATIVE_BACKSPACE) && result->from_ebpf && result->erase &&
+        !result->commit_len && !result->erase_after && !result->wait_snapshot) {
+        // Let the app handle its own Backspace and discard our prediction of
+        // what it deletes, which may differ for combining marks.
+        c->clear();
+        *result = {};
+    }
+#endif
     return 1;
 }
