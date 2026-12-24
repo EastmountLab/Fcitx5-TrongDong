@@ -308,6 +308,21 @@ int main(int argc,char **argv) {
         const auto actions = typing.statusArea().actions(StatusGroup::InputMethod);
         CHECK(syllables && freeMarking && syllablesOff);
         CHECK(std::find(actions.begin(), actions.end(), syllables) != actions.end());
+        const auto supportedIcon = [](const std::string& icon) {
+            return icon == "document-edit" || icon == "character-set" ||
+                   icon == "edit-find" || icon == "tools-check-spelling";
+        };
+        for (auto* action : actions) {
+            CHECK(supportedIcon(action->icon(&typing)));
+            if (auto* menu = action->menu()) {
+                for (const auto* entry : menu->actions())
+                    CHECK(supportedIcon(entry->icon(&typing)));
+            }
+        }
+        CHECK(manager.lookupAction("trongdong-mode")->icon(&typing) == "document-edit");
+        CHECK(manager.lookupAction("trongdong-codec")->icon(&typing) == "character-set");
+        CHECK(manager.lookupAction("trongdong-spelling")->icon(&typing) == "tools-check-spelling");
+        CHECK(manager.lookupAction("trongdong-dictionary")->icon(&typing) == "edit-find");
         freeMarking->activate(&typing);
         CHECK(freeMarking->isChecked(&typing));
         engine->reloadConfig();
@@ -684,6 +699,22 @@ int main(int argc,char **argv) {
     CHECK(status.size() > 4 && status[0] == globalHeading && status[1] == mode &&
           status[2] == codecs && status[3] == maps);
     CHECK(globalHeading->shortText(&a) == "Global settings");
+    CHECK(globalHeading->icon(&a).empty() && separator->icon(&a).empty());
+    for (auto* action : status) {
+        if (action == globalHeading || action->isSeparator())
+            continue;
+        CHECK(!action->icon(&a).empty());
+        if (auto* menu = action->menu()) {
+            for (const auto* entry : menu->actions())
+                CHECK(!entry->icon(&a).empty());
+        }
+    }
+    CHECK(mode->icon(&a) == "document-edit");
+    CHECK(codecs->icon(&a) == "character-set");
+    CHECK(maps->icon(&a) == "input-keyboard");
+    CHECK(preedit->icon(&a) == "format-text-underline");
+    CHECK(surround->icon(&a) == "edit-find-replace");
+    CHECK(globalMode->icon(&a) == "edit-undo");
 #else
     CHECK(status.size() >= 13 && status[0] == mode && status[1] == codecs && status[2] == maps);
 #endif

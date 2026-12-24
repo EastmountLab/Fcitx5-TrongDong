@@ -155,6 +155,7 @@ void Addon::setCodec(InputContext* ic, uint8_t value) {
 void Addon::setupCodecActions() {
     auto& ui = instance_->userInterfaceManager();
     codecAction_.setMenu(&codecMenu_);
+    codecAction_.iconName = "character-set";
     codecAction_.text = [this](InputContext* ic) {
         return label("Encoding: ") + label(td::codecNames[requestedCodec(ic)]);
     };
@@ -172,6 +173,7 @@ void Addon::setupCodecActions() {
     };
     for (size_t i = 0; i < codecChoices_.size(); ++i) {
         auto& choice = codecChoices_[i];
+        choice.iconName = i < td::codecNames.size() ? codecAction_.iconName : defaultMenuIcon;
         if (i < td::codecNames.size()) {
             choice.setCheckable(true);
             choice.text = [this, i](InputContext*) { return label(td::codecNames[i]); };
@@ -188,6 +190,7 @@ void Addon::setupCodecActions() {
 void Addon::setupModeActions() {
     auto& ui = instance_->userInterfaceManager();
     modeAction_.setMenu(&modeMenu_);
+    modeAction_.iconName = "document-edit";
     modeAction_.text = [this](InputContext* ic) {
         const auto requested = label(modeName(requestedMode(ic)));
         const auto lane = effectiveLane(ic);
@@ -211,8 +214,17 @@ void Addon::setupModeActions() {
 #endif
         "trongdong-mode-global",
     };
+    constexpr std::array<const char*, td::modes.size() + 1> icons{
+        menuIcon("format-text-underline", "character-set"),
+        menuIcon("edit-find-replace", "edit-find"),
+#if TD_WITH_EBPF
+        "system-run",
+#endif
+        defaultMenuIcon,
+    };
     for (size_t i = 0; i < choices_.size(); ++i) {
         auto& choice = choices_[i];
+        choice.iconName = icons[i];
         if (i == names.size() - 1) {
             choice.text = [this](InputContext*) { return label("Use global mode for this app"); };
             choice.click = [this](InputContext* ic) { setMode(ic, TD_MODE_INHERIT); };

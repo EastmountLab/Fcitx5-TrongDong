@@ -12,13 +12,11 @@ namespace td::frontend {
 #if !TD_ANDROID_CONFIG
 void Addon::setupMenuSections() {
     auto& ui = instance_->userInterfaceManager();
-    appHeading_.showIcon = false;
     appHeading_.text = [this](InputContext* ic) {
         if (!ic)
             return std::string{};
         return label("App: ") + std::string(td::application(frame(*ic)));
     };
-    globalHeading_.showIcon = false;
     globalHeading_.text = [this](InputContext*) { return label("Global settings"); };
     scopeSeparator_.setSeparator(true);
     ui.registerAction("trongdong-app-heading", &appHeading_);
@@ -31,11 +29,13 @@ void Addon::setupPreferenceActions() {
     using namespace config;
     auto& ui = instance_->userInterfaceManager();
     const auto add = [this, &ui](std::string name, std::string path, const char* title,
-                                 std::function<size_t()> read, std::span<const char* const> values,
+                                 const char* iconName, std::function<size_t()> read,
+                                 std::span<const char* const> values,
                                  bool ebpfOnly = false, bool toggle = false) {
         auto group = std::make_unique<PreferenceActions>();
         group->ebpfOnly = ebpfOnly;
         group->parent.setMenu(&group->menu);
+        group->parent.iconName = iconName;
         group->parent.text = [this, title, read, values](InputContext*) {
             return label(title) + ": " + label(values[read()]);
         };
@@ -45,6 +45,7 @@ void Addon::setupPreferenceActions() {
             const auto value = i;
             const auto caption = values[i];
             action->setCheckable(true);
+            action->iconName = iconName;
             action->text = [this, caption, read, value](InputContext*) {
 #if TD_ANDROID_CONFIG
                 if (read() == value)
@@ -72,48 +73,59 @@ void Addon::setupPreferenceActions() {
     static constexpr const char* backspaceStyles[]{"Undo keystroke", "Delete visible character"};
     add(
         "trongdong-syllables", "Typing/SyllableHandling", "Syllable handling",
+        menuIcon("view-list-text", "character-set"),
         [this] { return static_cast<size_t>(*settings_.typing->syllableHandling); },
         _SyllableHandling_Names);
     add(
         "trongdong-spelling", "Typing/Spelling", "Spelling check",
+        "tools-check-spelling",
         [this] { return static_cast<size_t>(*settings_.typing->spell); }, _Spell_Names);
     add(
         "trongdong-restore", "Typing/Restore", "Restore invalid input",
+        defaultMenuIcon,
         [this] { return static_cast<size_t>(*settings_.typing->restore); }, _Restore_Names);
     add(
         "trongdong-pending", "Typing/PendingTone", "Tone before vowel",
+        menuIcon("format-text-superscript", "character-set"),
         [this] { return static_cast<size_t>(*settings_.typing->pending); }, _Pending_Names);
     add(
         "trongdong-tone-style", "Typing/ModernTone", "Tone style",
+        menuIcon("format-text-italic", "character-set"),
         [this] { return static_cast<size_t>(*settings_.typing->modern); }, toneStyles, false, true);
     add(
         "trongdong-backspace", "Typing/GraphemeBackspace", "Backspace",
+        menuIcon("edit-clear", "document-edit"),
         [this] { return static_cast<size_t>(*settings_.typing->graphemeBackspace); },
         backspaceStyles, false, true);
     add(
         "trongdong-foreign-onset", "Typing/ForeignOnset", "Foreign onsets",
+        menuIcon("format-text-direction-ltr", "character-set"),
         [this] { return static_cast<size_t>(*settings_.typing->foreignOnset); }, toggle, false,
         true);
     add(
         "trongdong-dictionary", "Lexicon/CommonDictionary", "Dictionary",
+        menuIcon("help-contents", "edit-find"),
         [this] { return static_cast<size_t>(*settings_.lexicon->commonDictionary); }, toggle, false,
         true);
     add(
         "trongdong-macros", "Lexicon/MacrosAuto", "Auto-expand macros",
+        menuIcon("go-jump", "document-edit"),
         [this] { return static_cast<size_t>(*settings_.lexicon->macrosAuto); }, toggle, false,
         true);
     add(
         "trongdong-suggestions", "Lexicon/Suggestions", "Word suggestions",
+        "edit-find",
         [this] { return static_cast<size_t>(*settings_.lexicon->suggestions); }, toggle, false,
         true);
 #if !TD_ANDROID_CONFIG
     add(
         "trongdong-language", "Appearance/Language", "Interface language",
+        "preferences-desktop-locale",
         [this] { return static_cast<size_t>(*settings_.appearance->language); },
         td::ui::_Language_Names);
 #endif
 #if TD_WITH_EBPF
-    const auto addScoped = [this, &ui](const char* name, const char* title,
+    const auto addScoped = [this, &ui](const char* name, const char* title, const char* iconName,
                                        std::span<const std::string_view> values, AppField field,
                                        const char* globalPath, std::function<size_t()> global,
                                        std::span<const char* const> globalNames) {
@@ -125,6 +137,7 @@ void Addon::setupPreferenceActions() {
             return appMenuValue(ic, field).value_or(static_cast<uint8_t>(global()));
         };
         group->parent.setMenu(&group->menu);
+        group->parent.iconName = iconName;
         group->parent.text = [this, title, values, effective](InputContext* ic) {
             return label(title) + ": " + label(values[effective(ic)]);
         };
@@ -134,12 +147,14 @@ void Addon::setupPreferenceActions() {
             group->globalParent = std::make_unique<ModeAction>();
             group->globalParent->setMenu(group->globalMenu.get());
             group->globalParent->text = group->parent.text;
+            group->globalParent->iconName = iconName;
             ui.registerAction(std::string(name) + "-default", group->globalParent.get());
         }
         for (size_t i = 0; i < values.size(); ++i) {
             auto choice = std::make_unique<ModeAction>();
             const auto value = static_cast<uint8_t>(i);
             choice->setCheckable(true);
+            choice->iconName = iconName;
             choice->text = [this, caption = values[i]](InputContext*) { return label(caption); };
             choice->checked = [effective, value](InputContext* ic) {
                 return effective(ic) == value;
@@ -158,7 +173,7 @@ void Addon::setupPreferenceActions() {
         }
         auto inherit = std::make_unique<ModeAction>();
         inherit->text = [this](InputContext*) { return label("Use default for this app"); };
-        inherit->showIcon = false;
+        inherit->iconName = defaultMenuIcon;
         inherit->click = [this, field](InputContext* ic) {
             setAppMenuValue(ic, field, std::nullopt);
         };
@@ -168,21 +183,23 @@ void Addon::setupPreferenceActions() {
         preferenceActions_.push_back(std::move(group));
     };
     addScoped(
-        "trongdong-fallback", "Fallback", td::fallbacks, &AppPreference::fallback,
+        "trongdong-fallback", "Fallback", "go-previous", td::fallbacks, &AppPreference::fallback,
         "Ebpf/DefaultFallback", [this] { return static_cast<size_t>(*settings_.ebpf->fallback); },
         _Fallback_Names);
     addScoped(
-        "trongdong-keymap", "eBPF Wayland keymap", td::keymaps, &AppPreference::keymap,
+        "trongdong-keymap", "eBPF Wayland keymap", "input-keyboard", td::keymaps, &AppPreference::keymap,
         "Ebpf/EbpfKeymap", [this] { return static_cast<size_t>(*settings_.ebpf->ebpfKeymap); },
         _EbpfKeymap_Names);
-    addScoped("trongdong-nfd-erase", "eBPF NFD erase unit", td::eraseUnits, &AppPreference::erase,
+    addScoped("trongdong-nfd-erase", "eBPF NFD erase unit", "edit-clear", td::eraseUnits, &AppPreference::erase,
               nullptr, [] { return size_t{1}; }, {});
     add(
         "trongdong-keymap-layout", "Ebpf/KeymapLayout", "Keymap layout",
+        "view-list-details",
         [this] { return static_cast<size_t>(*settings_.ebpf->keymapLayout); }, _KeymapLayout_Names,
         true);
     add(
         "trongdong-rebind-preset", "Ebpf/EbpfRebindPreset", "eBPF sacrificed keys",
+        "edit-clear",
         [this] { return static_cast<size_t>(*settings_.ebpf->ebpfRebindPreset); },
         _EbpfRebindPreset_Names, true);
 #endif
