@@ -95,6 +95,7 @@
 {"Trống Đồng: daemon timed out", "Trống Đồng: tiến trình nền phản hồi quá hạn"},
 {"Trống Đồng: edit was not completed", "Trống Đồng: chưa sửa xong chữ"},
 {"Trống Đồng: daemon disconnected", "Trống Đồng: mất kết nối với tiến trình nền"},
+{"Custom input map", "Bảng gõ tự đặt"},
 {"Key bindings", "Danh sách phím"},
 {"Key", "Phím"},
 {"Action", "Tác dụng"},

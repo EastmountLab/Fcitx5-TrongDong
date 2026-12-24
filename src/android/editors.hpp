@@ -13,20 +13,20 @@
 #endif
 
 #if TD_ANDROID_CONFIG
+#include "config/app_profile.hpp"
+#include "config/lexicon_editor.hpp"
+
 namespace td::config {
 FCITX_CONFIGURATION(
     AndroidEditors,
-    TooltipOption<std::vector<std::string>> profiles{
+    OptionWithAnnotation<std::vector<AppProfile>, fcitx::ListDisplayOptionAnnotation> profiles{
         this, "Profiles", "Per-application profiles", {}, {}, {},
-        fcitx::ToolTipAnnotation{
-            "One CSV row per app: package,mode,encoding. Leave either override empty to use the default."}};
-    TooltipOption<std::vector<std::string>> rules{
+        fcitx::ListDisplayOptionAnnotation{"AppId"}};
+    OptionWithAnnotation<std::vector<LexiconEntry>, fcitx::ListDisplayOptionAnnotation> rules{
         this, "Rules", "Macros and word rules", {}, {}, {},
-        fcitx::ToolTipAnnotation{
-            "Examples: macro | dc | được, accept | hừm, keep_raw | fcitx5."}};
+        fcitx::ListDisplayOptionAnnotation{"Word"}};
     Option<std::vector<std::string>> words{this, "Words", "Dictionary words", {}};);
 
-std::vector<std::string> androidLexiconRows(const std::vector<std::string>&);
-std::vector<std::string> lexiconFromAndroidRows(const std::vector<std::string>&);
+std::vector<std::string> androidLexiconOptionRows(const fcitx::RawConfig&);
 } // namespace td::config
 #endif

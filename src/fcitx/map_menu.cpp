@@ -8,9 +8,7 @@ namespace {
 using config::Map;
 constexpr std::array mapIds{"trongdong-map-telex", "trongdong-map-vni", "trongdong-map-viqr",
                             "trongdong-map-telex-vni", "trongdong-map-telex-vni-viqr",
-#if !TD_ANDROID_CONFIG
                             "trongdong-map-custom",
-#endif
 };
 } // namespace
 
@@ -26,7 +24,7 @@ void Addon::setupMapActions() {
     for (size_t i = 0; i < mapChoices_.size(); ++i) {
         auto& choice = mapChoices_[i];
         const auto map = static_cast<Map>(i);
-        choice.iconName = map == Map::Custom ? "configure" : mapAction_.iconName;
+        choice.iconName = map == Map::Custom ? menuIcon("configure", "document-edit") : mapAction_.iconName;
         choice.setCheckable(true);
         choice.text = [this, map](InputContext*) { return label(config::MapToString(map)); };
         choice.checked = [this, map](InputContext*) { return *settings_.typing->map == map; };

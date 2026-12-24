@@ -86,19 +86,17 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
 #if TD_ANDROID_CONFIG
     next.appearance.mutableValue()->language.setValue(ui::Language::System);
     next.lexicon.mutableValue()->dictionaryPath.setValue(std::string{});
-    if (*next.typing->map == Map::Custom)
+    if (*next.typing->map == Map::Custom && next.customKeymap->bindings->empty())
         next.typing.mutableValue()->map.setValue(Map::Telex);
 #endif
     const auto lex = lexiconConfigText(*next.lexicon->lexicon);
     std::string profiles, custom;
-#if !TD_ANDROID_CONFIG
     try {
         custom = packCustomBindings(*next.customKeymap->bindings);
     } catch (const std::exception& e) {
         TD_WARN("config: settings rejected: " << e.what());
         return false;
     }
-#endif
     try {
         profiles = writeAppProfiles(profilesFromConfig(config, appProfiles(*engine)));
     } catch (const std::exception& e) {

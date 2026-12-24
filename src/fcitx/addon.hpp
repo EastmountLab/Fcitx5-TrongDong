@@ -139,7 +139,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     std::array<ModeAction, td::modes.size() + 1> choices_;
     Menu mapMenu_;
     ModeAction mapAction_;
-    std::array<ModeAction, TD_ANDROID_CONFIG ? 5 : 6> mapChoices_;
+    std::array<ModeAction, 6> mapChoices_;
     Menu codecMenu_;
     ModeAction codecAction_;
     std::array<ModeAction, td::codecNames.size() + 1> codecChoices_;

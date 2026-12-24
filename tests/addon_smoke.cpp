@@ -199,7 +199,8 @@ int main(int argc,char **argv) {
     if (checkLogging) {
 #if TD_ANDROID_CONFIG
         RawConfig invalid;
-        invalid.setValueByPath("AndroidEditors/Rules/0", "bad-rule | BAD_RULE_PAYLOAD");
+        invalid.setValueByPath("AndroidEditors/Rules/0/Kind", "bad-rule");
+        invalid.setValueByPath("AndroidEditors/Rules/0/Word", "BAD_RULE_PAYLOAD");
         engine->setConfig(invalid);
 #else
         r.customMap({{"BAD_RULE_PAYLOAD", "Acute"}});
@@ -221,7 +222,6 @@ int main(int argc,char **argv) {
         for (const auto* path : {"Settings/Shortcuts", "Settings/Appearance",
                                  "Output$OutputSettings/EditAppProfiles",
                                  "Output$OutputSettings/NFD",
-                                 "Typing$TypingSettings/InputMethod/Enum/5",
                                  "AndroidEditors$AndroidEditors/Bindings",
                                  "Typing$TypingSettings/InputMethod/SubConfigPath",
                                  "Lexicon$LexiconSettings/EditDictionary",
@@ -244,21 +244,48 @@ int main(int argc,char **argv) {
         CHECK(*schema.valueByPath("Typing$TypingSettings/InputMethod/Enum/4") == "Telex + VNI + VIQR");
         CHECK(instance.userInterfaceManager().lookupAction("trongdong-map-telex-vni"));
         CHECK(instance.userInterfaceManager().lookupAction("trongdong-map-telex-vni-viqr"));
-        CHECK(!instance.userInterfaceManager().lookupAction("trongdong-map-custom"));
+        CHECK(*schema.valueByPath("Typing$TypingSettings/InputMethod/Enum/5") == "Custom");
+        CHECK(*schema.valueByPath("CustomKeymap$CustomKeymapSettings/Bindings/Type") ==
+              "List|CustomKeymap$Bindings$CustomBinding");
+        CHECK(*schema.valueByPath("CustomKeymap$CustomKeymapSettings/Bindings/ListDisplayOption") == "Key");
+        CHECK(*schema.valueByPath("CustomKeymap$Bindings$CustomBinding/Key/Type") == "Key");
+        CHECK(*schema.valueByPath("CustomKeymap$Bindings$CustomBinding/Action/Enum/1") == "Acute");
+        CHECK(schema.get("CustomKeymap$Bindings$CustomBinding/From/Enum/0"));
+        CHECK(schema.get("CustomKeymap$Bindings$CustomBinding/To/Enum/0"));
+        CHECK(instance.userInterfaceManager().lookupAction("trongdong-map-custom"));
         CHECK(schema.valueByPath("Output$OutputSettings/OutputCodec/Enum/3") &&
               *schema.valueByPath("Output$OutputSettings/OutputCodec/Enum/3") == "Unicode NFD");
-        for (const auto* path : {"Profiles", "Rules", "Words"}) {
+        for (const auto& [name, expected] : {
+                 std::pair{"Profiles", "List|AndroidEditors$Profiles$AppProfile"},
+                 std::pair{"Rules", "List|AndroidEditors$Rules$LexiconEntry"},
+                 std::pair{"Words", "List|String"}}) {
             const auto* type = schema.valueByPath(std::string("AndroidEditors$AndroidEditors/") +
-                                                  path + "/Type");
-            CHECK(type && *type == "List|String");
+                                                  name + "/Type");
+            CHECK(type && *type == expected);
+            const auto* summary = schema.valueByPath(std::string("AndroidEditors$AndroidEditors/") +
+                                                     name + "/ListDisplayOption");
+            if (std::string_view(name) == "Profiles") {
+                CHECK(summary && *summary == "AppId");
+                CHECK(schema.valueByPath("AndroidEditors$Profiles$AppProfile/AppId/Type"));
+                CHECK(schema.valueByPath("AndroidEditors$Profiles$AppProfile/Mode/Enum/0"));
+                CHECK(schema.valueByPath("AndroidEditors$Profiles$AppProfile/Encoding/Enum/0"));
+            } else if (std::string_view(name) == "Rules") {
+                CHECK(summary && *summary == "Word");
+                CHECK(schema.valueByPath("AndroidEditors$Rules$LexiconEntry/Kind/Enum/0"));
+                CHECK(schema.valueByPath("AndroidEditors$Rules$LexiconEntry/Expansion/Type"));
+            }
         }
         CHECK(initial.valueByPath("AndroidEditors/Words/0") &&
               *initial.valueByPath("AndroidEditors/Words/0") == "đắk");
         RawConfig edits;
-        edits.setValueByPath("Typing/InputMethod", "Custom"); // old Android setting
+        edits.setValueByPath("Typing/InputMethod", "Custom"); // no rules yet: keep Telex
         edits.setValueByPath("Output/OutputCodec", "Unicode NFD");
-        edits.setValueByPath("AndroidEditors/Profiles/0", "org.test.editor,,Unicode NFD");
-        edits.setValueByPath("AndroidEditors/Rules/0", "macro | dc | được | rồi");
+        edits.setValueByPath("AndroidEditors/Profiles/0/AppId", "org.test.editor");
+        edits.setValueByPath("AndroidEditors/Profiles/0/Mode", "Default");
+        edits.setValueByPath("AndroidEditors/Profiles/0/Encoding", "Unicode NFD");
+        edits.setValueByPath("AndroidEditors/Rules/0/Kind", "Automatic expansion");
+        edits.setValueByPath("AndroidEditors/Rules/0/Word", "dc");
+        edits.setValueByPath("AndroidEditors/Rules/0/Expansion", "được | rồi");
         edits.setValueByPath("AndroidEditors/Words/0", "mới");
         edits.setValueByPath("Appearance/Language", "Vi"); // ignored on Android
         edits.setValueByPath("Lexicon/DictionaryPath", "/not/accessible");
@@ -266,7 +293,8 @@ int main(int argc,char **argv) {
         engine->reloadConfig();
         RawConfig readback, persisted;
         engine->getConfig()->save(readback);
-        for (const auto* path : {"Profiles/0", "Rules/0", "Words/0"}) {
+        for (const auto* path : {"Profiles/0/AppId", "Profiles/0/Mode", "Profiles/0/Encoding",
+                                 "Rules/0/Kind", "Rules/0/Word", "Rules/0/Expansion", "Words/0"}) {
             const auto key = std::string("AndroidEditors/") + path;
             CHECK(readback.valueByPath(key) && *readback.valueByPath(key) == *edits.valueByPath(key));
         }
@@ -277,7 +305,8 @@ int main(int argc,char **argv) {
         readAsIni(persisted, "conf/trongdong.conf");
         CHECK(!persisted.valueByPath("AndroidEditors/Words/0"));
         RawConfig bad;
-        bad.setValueByPath("AndroidEditors/Rules/0", "no such rule | x");
+        bad.setValueByPath("AndroidEditors/Rules/0/Kind", "no such rule");
+        bad.setValueByPath("AndroidEditors/Rules/0/Word", "x");
         bad.setValueByPath("AndroidEditors/Words/0", "khác");
         engine->setConfig(bad);
         RawConfig unchanged;
@@ -288,7 +317,7 @@ int main(int argc,char **argv) {
         engine->setConfig(cleared);
         RawConfig empty;
         engine->getConfig()->save(empty);
-        CHECK(!empty.valueByPath("AndroidEditors/Rules/0"));
+        CHECK(!empty.get("AndroidEditors/Rules/0"));
         Client combined(instance, false, "android-typing-fixture");
         r.settings({{"Output/OutputCodec","Unicode"},{"Typing/InputMethod","Telex + VNI"}});
         r.focus(combined);
@@ -300,6 +329,40 @@ int main(int argc,char **argv) {
         r.textKeys(combined, "tieeng'");
         CHECK(combined.preedit() == "tiếng");
         r.unfocus(combined);
+        RawConfig custom;
+        custom.setValueByPath("Typing/InputMethod", "Custom");
+        custom.setValueByPath("CustomKeymap/Bindings/0/Key", "x");
+        custom.setValueByPath("CustomKeymap/Bindings/0/Action", "Acute");
+        engine->setConfig(custom);
+        engine->reloadConfig();
+        RawConfig loadedCustom;
+        engine->getConfig()->save(loadedCustom);
+        CHECK(*loadedCustom.valueByPath("Typing/InputMethod") == "Custom");
+        CHECK(*loadedCustom.valueByPath("CustomKeymap/Bindings/0/Key") == "x");
+        auto* customAction = instance.userInterfaceManager().lookupAction("trongdong-map-custom");
+        Client customClient(instance, false, "android-custom-map");
+        r.settings({{"Typing/InputMethod","Telex"}});
+        r.focus(customClient);
+        customAction->activate(&customClient);
+        CHECK(customAction->isChecked(&customClient));
+        r.textKeys(customClient, "ax");
+        CHECK(customClient.preedit() == "á");
+        r.unfocus(customClient);
+        RawConfig invalidCustom;
+        invalidCustom.setValueByPath("CustomKeymap/Bindings/0/Key", "Control+x");
+        invalidCustom.setValueByPath("CustomKeymap/Bindings/0/Action", "Acute");
+        engine->setConfig(invalidCustom);
+        RawConfig stillCustom;
+        engine->getConfig()->save(stillCustom);
+        CHECK(*stillCustom.valueByPath("CustomKeymap/Bindings/0/Key") == "x");
+        RawConfig removedCustom;
+        removedCustom.get("CustomKeymap/Bindings", true);
+        engine->setConfig(removedCustom);
+        engine->reloadConfig();
+        RawConfig fallback;
+        engine->getConfig()->save(fallback);
+        CHECK(*fallback.valueByPath("Typing/InputMethod") == "Telex");
+        CHECK(!fallback.get("CustomKeymap/Bindings/0"));
 
         Client typing(instance, false, "android-typing-regression");
         r.settings({{"Typing/InputMethod","Telex + VNI"}});

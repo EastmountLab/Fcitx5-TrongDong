@@ -2,6 +2,7 @@
 #include "addon.hpp"
 #include "config/app_profiles.hpp"
 #include "log.hpp"
+#include "policy/text.hpp"
 #include "policy/word_file.hpp"
 #include <algorithm>
 #include <charconv>
@@ -52,10 +53,8 @@ std::optional<std::size_t> dictionaryPageOffset(std::string_view path, std::stri
 #if TD_ANDROID_CONFIG
 void Addon::populateAndroidEditors(Settings& display) const {
     auto* editors = display.androidEditors.mutableValue();
-    auto profiles = optionRows(writeAppProfiles(appProfiles(*engine_)));
-    profiles.erase(profiles.begin()); // The header is implicit in the Android list.
-    editors->profiles.setValue(profiles);
-    editors->rules.setValue(androidLexiconRows(optionRows(lexiconConfigText(*settings_.lexicon->lexicon))));
+    editors->profiles.setValue(profileRows(appProfiles(*engine_)));
+    editors->rules.setValue(lexiconEditorRows(lexiconConfigText(*settings_.lexicon->lexicon)));
     try {
         editors->words.setValue(wordsForEditor(*settings_.lexicon, *engine_));
     } catch (const std::exception& error) {
@@ -67,26 +66,33 @@ bool Addon::loadAndroidEditors(RawConfig& raw) const {
     const auto section = raw.get("AndroidEditors");
     if (!section)
         return true;
-    AndroidEditors editors;
-    editors.load(*section);
     try {
-        if (section->get("Profiles")) {
-            auto csv = writeAppProfiles({});
-            for (const auto& row : *editors.profiles)
-                csv += row + '\n';
-            auto profiles = readAppProfiles(csv);
+        if (const auto submitted = section->get("Profiles")) {
+            RawConfig rows;
+            auto profilesNode = rows.get("AppProfiles", true);
+            submitted->visitSubItems([&](const RawConfig& row, const std::string& index) {
+                const auto* id = row.valueByPath("AppId");
+                if (!id || td::trim(*id).empty())
+                    throw std::invalid_argument("Missing Android app ID");
+                *profilesNode->get(index, true) = row;
+                return true;
+            });
+            const auto profiles = profilesFromConfig(rows, {});
             if (profiles != appProfiles(*engine_))
                 fcitx::marshallOption(*raw.get("AppProfiles", true), profileRows(profiles));
         }
-        if (section->get("Rules") &&
-            *editors.rules != androidLexiconRows(optionRows(lexiconConfigText(*settings_.lexicon->lexicon)))) {
-            fcitx::marshallOption(*raw.get("Lexicon/Lexicon", true),
-                                  lexiconFromAndroidRows(*editors.rules));
+        if (const auto submitted = section->get("Rules")) {
+            const auto rules = androidLexiconOptionRows(*submitted);
+            if (rules != lexiconOptionRows(lexiconEditorRows(lexiconConfigText(*settings_.lexicon->lexicon))))
+                fcitx::marshallOption(*raw.get("Lexicon/Lexicon", true), rules);
         }
-        if (section->get("Words")) {
+        if (const auto submitted = section->get("Words")) {
+            std::vector<std::string> words;
+            if (!fcitx::unmarshallOption(words, *submitted, false))
+                throw std::invalid_argument("Invalid Android dictionary");
             const auto original = wordsForEditor(*settings_.lexicon, *engine_);
-            if (*editors.words != original)
-                dictionaryChange(raw, *settings_.lexicon, original, *editors.words);
+            if (words != original)
+                dictionaryChange(raw, *settings_.lexicon, original, words);
         }
     } catch (const std::exception& error) {
         TD_WARN("config: Android editor settings rejected: " << error.what());

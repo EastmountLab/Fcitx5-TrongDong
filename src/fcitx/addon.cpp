@@ -83,7 +83,9 @@ const Configuration* Addon::getConfig() const {
 
 void Addon::setConfig(const RawConfig& conf) {
     auto main = conf;
+#if !TD_ANDROID_CONFIG
     main.remove("CustomKeymap");
+#endif
     main.remove("AppProfiles");
     if (const auto lexicon = main.get("Lexicon")) {
         lexicon->remove("Lexicon");

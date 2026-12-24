@@ -13,14 +13,13 @@ Trong menu của bàn phím, chọn **Xử lý âm tiết** để đổi giữa 
 **Đặt dấu tự do** và **Tự phân đoạn âm tiết**. Các lựa chọn cũng nằm
 trong mục **Kiểu gõ** của trang cài đặt.
 
-**Kiểu gõ** có sẵn Telex, VNI, VIQR, Telex + VNI và Telex + VNI + VIQR.
+**Kiểu gõ** có Telex, VNI, VIQR, Telex + VNI, Telex + VNI + VIQR và Tự đặt.
+Mục **Bảng gõ tự đặt** cho phép cấu hình phím, thao tác và chữ thay thế.
 
 Trang cài đặt chính có các danh sách **Cấu hình theo ứng dụng**,
 **Gõ tắt và quy tắc từ** và **Danh sách từ**. Danh sách dùng
-trình sửa có sẵn của Fcitx5 Android. Ví dụ:
-
-- Hồ sơ: `org.example.app,,Unicode NFD` (bỏ trống chế độ để dùng mặc định).
-- Gõ tắt: `macro | dc | được`; quy tắc từ: `keep_raw | fcitx5`.
+trình sửa của Fcitx5 Android. Hồ sơ có các trường Mã ứng dụng, Chế độ
+và Bảng mã. Quy tắc có các trường Loại, Từ và Văn bản thay thế.
 
 Giao diện theo ngôn ngữ của Fcitx5 Android. Để xuất chữ ở dạng tổ hợp,
 chọn **Bảng mã → Unicode NFD**.

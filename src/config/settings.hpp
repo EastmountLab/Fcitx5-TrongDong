@@ -88,13 +88,8 @@ public:
     using Base::Base;
     void dumpDescription(fcitx::RawConfig& config) const override {
         Base::dumpDescription(config);
+#if !TD_ANDROID_CONFIG
         const auto index = std::to_string(static_cast<unsigned>(Map::Custom));
-#if TD_ANDROID_CONFIG
-        for (const auto* key : {"Enum", "EnumI18n"}) {
-            if (const auto entries = config.get(key))
-                entries->remove(index);
-        }
-#else
         config.setValueByPath("SubConfigPath/" + index, customKeymapUri);
 #endif
     }
@@ -245,8 +240,12 @@ FCITX_CONFIGURATION(
     Option<LexiconSettings> lexicon{this, "Lexicon", "Dictionary and macros"};
     TD_OPTIONAL_GROUP
     TD_PLATFORM_OPTIONS
+#if TD_ANDROID_CONFIG
+    Option<CustomKeymapSettings> customKeymap{this, "CustomKeymap", "Custom input map"};
+#else
     fcitx::HiddenOption<CustomKeymapSettings> customKeymap{
         this, "CustomKeymap", "", {}};
+#endif
     fcitx::HiddenOption<std::vector<AppProfile>> appProfiles{this, "AppProfiles", "", {}};);
 #undef TD_OPTIONAL_GROUP
 #undef TD_PLATFORM_OPTIONS
