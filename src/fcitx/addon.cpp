@@ -21,6 +21,10 @@ Addon::Addon(Instance* instance) : instance_(instance) {
     watchFrontendUpdates();
     setupCodecActions();
     setupMapActions();
+#if !TD_ANDROID_CONFIG
+    setupMenuSections();
+#endif
+    setupPreferenceActions();
     reloadConfig();
 }
 
@@ -29,6 +33,12 @@ Addon::~Addon() {
     shuttingDown_.store(true, std::memory_order_release);
     td::EbpfClient::instance().shutdown();
     ebpfDispatcher_.detach();
+#endif
+    unregisterPreferenceActions();
+#if !TD_ANDROID_CONFIG
+    auto& ui = instance_->userInterfaceManager();
+    for (auto* action : {&appHeading_, &scopeSeparator_, &globalHeading_})
+        ui.unregisterAction(action);
 #endif
     for (auto& choice : choices_) {
         instance_->userInterfaceManager().unregisterAction(&choice);
@@ -42,6 +52,14 @@ Addon::~Addon() {
         instance_->userInterfaceManager().unregisterAction(&choice);
     }
     instance_->userInterfaceManager().unregisterAction(&mapAction_);
+}
+
+std::string Addon::subMode(const InputMethodEntry&, InputContext&) {
+    return label(config::MapToString(*settings_.typing->map));
+}
+
+std::string Addon::subModeIconImpl(const InputMethodEntry& entry, InputContext&) {
+    return entry.icon();
 }
 
 std::string Addon::label(std::string_view message) const {

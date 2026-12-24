@@ -9,6 +9,10 @@ frontend Android hiện chưa cung cấp dữ liệu này.
 
 ## Cấu hình
 
+Trong menu của bàn phím, chọn **Xử lý âm tiết** để đổi giữa **Tắt**,
+**Đặt dấu tự do** và **Tự phân đoạn âm tiết**. Các lựa chọn cũng nằm
+trong mục **Kiểu gõ** của trang cài đặt.
+
 **Kiểu gõ** có sẵn Telex, VNI, VIQR, Telex + VNI và Telex + VNI + VIQR.
 
 Trang cài đặt chính có các danh sách **Cấu hình theo ứng dụng**,

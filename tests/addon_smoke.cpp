@@ -9,6 +9,7 @@
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/inputmethodmanager.h>
 #include <fcitx/menu.h>
 #include <fcitx/statusarea.h>
 #include <fcitx/userinterfacemanager.h>
@@ -146,7 +147,7 @@ int main(int argc,char **argv) {
     CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging"));
     const bool checkLogging = argc == 3;
     const bool discover=std::string_view(argv[1])=="--discover";
-    char arg0[]="td-headless", arg1[]="--disable=all", arg2[]="--enable=trongdong";
+    char arg0[]="td-headless", arg1[]="--disable=all", arg2[]="--enable=trongdong,keyboard";
     char verbose[] = "--verbose=trongdong=5";
     char *args[]={arg0,arg1,discover ? arg2 : checkLogging ? verbose : nullptr,nullptr};
     Instance instance(discover || checkLogging ? 3 : 2,args);
@@ -155,6 +156,9 @@ int main(int argc,char **argv) {
     std::unique_ptr<AddonInstance> direct;
     AddonInstance *addon=nullptr;
     if (discover) {
+        const auto* entry = instance.inputMethodManager().entry("trongdong");
+        CHECK(entry && entry->name() == "Trống Đồng");
+        CHECK(entry->icon() == "fcitx-trongdong" && entry->label().empty());
         addon=instance.addonManager().addon("trongdong",true);
     } else {
         auto *lib=dlopen(argv[1],RTLD_LOCAL|RTLD_NOW);
@@ -167,6 +171,45 @@ int main(int argc,char **argv) {
     auto *engine=dynamic_cast<InputMethodEngine*>(addon);
     CHECK(engine);
     Run r{*engine};
+    if (discover) {
+        const auto* entry = instance.inputMethodManager().entry("trongdong");
+        CHECK(entry);
+        Client iconClient(instance);
+        CHECK(engine->subModeIcon(*entry, iconClient) == "fcitx-trongdong");
+        CHECK(engine->subModeLabel(*entry, iconClient).empty());
+        auto& manager = instance.inputMethodManager();
+        auto originalGroup = manager.currentGroup();
+        auto popupGroup = originalGroup;
+        popupGroup.inputMethodList().emplace_back("trongdong");
+        manager.setGroup(std::move(popupGroup));
+        iconClient.focusIn();
+        instance.setCurrentInputMethod(&iconClient, "trongdong", true);
+        instance.showInputMethodInformation(&iconClient);
+        CHECK(modePopup(iconClient.inputPanel()) == "Trống Đồng (Telex)");
+        r.settings({{"Typing/InputMethod", "VNI"}});
+        instance.showInputMethodInformation(&iconClient);
+        CHECK(modePopup(iconClient.inputPanel()) == "Trống Đồng (VNI)");
+        r.settings({{"Typing/InputMethod", "Telex"}});
+        iconClient.focusOut();
+        manager.setGroup(std::move(originalGroup));
+    }
+    if (checkLogging) {
+#if TD_ANDROID_CONFIG
+        RawConfig invalid;
+        invalid.setValueByPath("AndroidEditors/Rules/0", "bad-rule | BAD_RULE_PAYLOAD");
+        engine->setConfig(invalid);
+#else
+        r.customMap({{"BAD_RULE_PAYLOAD", "Acute"}});
+#endif
+        Client redacted(instance, false, "logging-test");
+        redacted.setText("PRIVATE_SURROUNDING_PAYLOAD", 0, 0);
+        r.settings({{"Output/Mode", "Preedit"}, {"Typing/InputMethod", "Telex"}});
+        r.focus(redacted);
+        CHECK(r.key(redacted, FcitxKey_q));
+        CHECK(redacted.preedit() == "q");
+        r.unfocus(redacted);
+        return 0;
+    }
 #if TD_ANDROID_CONFIG
     if (!checkLogging) {
         RawConfig schema, initial;
@@ -187,6 +230,12 @@ int main(int argc,char **argv) {
                 std::cerr << "Unexpected Android setting: " << path << '\n';
                 return 1;
             }
+        for (const auto* name : {"SyllableHandling", "PendingTone", "Spelling", "Restore"}) {
+            const auto path = std::string("Typing$TypingSettings/") + name;
+            CHECK(schema.valueByPath(path + "/IsEnum") &&
+                  *schema.valueByPath(path + "/IsEnum") == "True");
+            CHECK(schema.valueByPath(path + "/Enum/2"));
+        }
         CHECK(!engine->getSubConfig("custom-keymap"));
         CHECK(*schema.valueByPath("Typing$TypingSettings/InputMethod/Enum/3") == "Telex + VNI");
         CHECK(*schema.valueByPath("Typing$TypingSettings/InputMethod/Enum/4") == "Telex + VNI + VIQR");
@@ -248,6 +297,24 @@ int main(int argc,char **argv) {
         r.textKeys(combined, "tieeng'");
         CHECK(combined.preedit() == "tiếng");
         r.unfocus(combined);
+
+        Client typing(instance, false, "android-typing-regression");
+        r.settings({{"Typing/InputMethod","Telex + VNI"}});
+        r.focus(typing);
+        auto& manager = instance.userInterfaceManager();
+        auto* syllables = manager.lookupAction("trongdong-syllables");
+        auto* freeMarking = manager.lookupAction("trongdong-syllables-1");
+        auto* syllablesOff = manager.lookupAction("trongdong-syllables-0");
+        const auto actions = typing.statusArea().actions(StatusGroup::InputMethod);
+        CHECK(syllables && freeMarking && syllablesOff);
+        CHECK(std::find(actions.begin(), actions.end(), syllables) != actions.end());
+        freeMarking->activate(&typing);
+        CHECK(freeMarking->isChecked(&typing));
+        engine->reloadConfig();
+        CHECK(freeMarking->isChecked(&typing));
+        syllablesOff->activate(&typing);
+        CHECK(syllablesOff->isChecked(&typing));
+        r.unfocus(typing);
         return 0;
     }
 #endif
@@ -329,17 +396,6 @@ int main(int argc,char **argv) {
         CHECK(unsetenv("LANGUAGE") == 0);
     }
     r.settings({{"Appearance/Language","En"}});
-    if (checkLogging) {
-        r.customMap({{"BAD_RULE_PAYLOAD", "Acute"}});
-        Client redacted(instance, false, "logging-test");
-        redacted.setText("PRIVATE_SURROUNDING_PAYLOAD", 0, 0);
-        r.settings({{"Output/Mode", "Preedit"}, {"Typing/InputMethod", "Telex"}});
-        r.focus(redacted);
-        CHECK(r.key(redacted, FcitxKey_q));
-        CHECK(redacted.preedit() == "q");
-        r.unfocus(redacted);
-        return 0;
-    }
     {
         RawConfig defaults;
         engine->getConfig()->save(defaults);
@@ -616,7 +672,34 @@ int main(int argc,char **argv) {
     a.setText("",0,0); r.focus(a);
     auto *codecs=ui.lookupAction("trongdong-codec");
     CHECK(codecs && codecs->menu() && codecs->menu()->actions().size()==17);
-    CHECK(a.statusArea().actions(StatusGroup::InputMethod)==std::vector<Action*>({mode,maps,codecs}));
+    const auto status = a.statusArea().actions(StatusGroup::InputMethod);
+#if !TD_ANDROID_CONFIG
+    auto* appHeading = ui.lookupAction("trongdong-app-heading");
+    auto* globalHeading = ui.lookupAction("trongdong-global-heading");
+    auto* separator = ui.lookupAction("trongdong-scope-separator");
+    CHECK(appHeading && globalHeading && separator && separator->isSeparator());
+    CHECK(status.size() > 4 && status[0] == globalHeading && status[1] == mode &&
+          status[2] == codecs && status[3] == maps);
+    CHECK(globalHeading->shortText(&a) == "Global settings");
+#else
+    CHECK(status.size() >= 13 && status[0] == mode && status[1] == codecs && status[2] == maps);
+#endif
+    auto* syllables = ui.lookupAction("trongdong-syllables");
+    auto* freeMarking = ui.lookupAction("trongdong-syllables-1");
+    auto* syllablesOff = ui.lookupAction("trongdong-syllables-0");
+    CHECK(syllables && freeMarking && syllablesOff);
+    CHECK(std::find(status.begin(), status.end(), syllables) != status.end());
+#if TD_WITH_EBPF
+    auto* fallback = ui.lookupAction("trongdong-fallback");
+    CHECK(fallback && std::find(status.begin(), status.end(), fallback) == status.end());
+#endif
+    freeMarking->activate(&a);
+    CHECK(freeMarking->isChecked(&a));
+    RawConfig menuSettings;
+    engine->getConfig()->save(menuSettings);
+    CHECK(*menuSettings.valueByPath("Typing/SyllableHandling") == "Free Marking");
+    syllablesOff->activate(&a);
+    CHECK(syllablesOff->isChecked(&a));
     CHECK(mode->shortText(&a)=="Mode: Preedit" && preedit->isChecked(&a));
     r.textKeys(a,"as");
     const auto before=a.commits;
@@ -645,12 +728,37 @@ int main(int argc,char **argv) {
     r.unfocus(a);
     CHECK(a.statusArea().actions(StatusGroup::InputMethod).empty());
 
+#if !TD_ANDROID_CONFIG
+    Client sections(instance, true, "org.test.Editor");
+    r.focus(sections);
+    const auto grouped = sections.statusArea().actions(StatusGroup::InputMethod);
+    const std::vector<Action*> expected{appHeading, mode, codecs, separator, globalHeading, maps};
+    CHECK(grouped.size() > expected.size() && std::equal(expected.begin(), expected.end(), grouped.begin()));
+    CHECK(appHeading->shortText(&sections) == "App: org.test.Editor");
+    CHECK(!appHeading->isCheckable() && appHeading->icon(&sections).empty());
+    const auto modeBeforeHeading = mode->shortText(&sections);
+    appHeading->activate(&sections);
+    CHECK(mode->shortText(&sections) == modeBeforeHeading);
+    r.unfocus(sections);
+    CHECK(sections.statusArea().actions(StatusGroup::InputMethod).empty());
+#endif
+
     r.focus(noSur);
     CHECK(mode->shortText(&noSur)=="Mode: Surrounding (unavailable)");
     CHECK(!r.key(noSur,FcitxKey_a) && noSur.preedit().empty());
     CHECK(r.key(noSur,FcitxKey_F6,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
 #if TD_WITH_EBPF
-    CHECK(ebpf->isChecked(&noSur));
+    auto* globalFallback = ui.lookupAction("trongdong-fallback-default");
+    CHECK(globalFallback);
+    const auto showsFallback = [fallback, globalFallback](Client& client) {
+        const auto entries = client.statusArea().actions(StatusGroup::InputMethod);
+        return std::find(entries.begin(), entries.end(),
+                         client.program().empty() ? globalFallback : fallback) != entries.end();
+    };
+    CHECK(ebpf->isChecked(&noSur) && showsFallback(noSur));
+    const auto unidentified = noSur.statusArea().actions(StatusGroup::InputMethod);
+    CHECK(std::find(unidentified.begin(), unidentified.end(), fallback) == unidentified.end());
+    CHECK(globalFallback->menu()->actions().size() == 3 && fallback->menu()->actions().size() == 4);
     CHECK(mode->shortText(&noSur)=="Mode: eBPF → Preedit");
     CHECK(modePopup(noSur.inputPanel())=="Mode: eBPF → Preedit");
     CHECK(mode->longText(&noSur).find("eBPF")!=std::string::npos);
@@ -713,6 +821,37 @@ int main(int argc,char **argv) {
     r.settings({{"Output/Mode","Preedit"}});
     r.focus(appA); ebpf->activate(&appA);
     CHECK(mode->shortText(&appA)=="Mode: eBPF → Preedit");
+    const auto scoped = appA.statusArea().actions(StatusGroup::InputMethod);
+    auto* keymapAction = ui.lookupAction("trongdong-keymap");
+    auto* eraseAction = ui.lookupAction("trongdong-nfd-erase");
+    auto* layoutAction = ui.lookupAction("trongdong-keymap-layout");
+    const auto position = [&](auto* action) { return std::find(scoped.begin(), scoped.end(), action); };
+    CHECK(position(fallback) < position(separator) && position(keymapAction) < position(separator) &&
+          position(eraseAction) < position(separator));
+    CHECK(position(layoutAction) > position(globalHeading) && position(layoutAction) != scoped.end());
+    CHECK(position(globalFallback) == scoped.end());
+    auto* appFallback = ui.lookupAction("trongdong-fallback-0");
+    auto* appErase = ui.lookupAction("trongdong-nfd-erase-0");
+    auto* appCompose = ui.lookupAction("trongdong-keymap-2");
+    auto* inheritKeymap = ui.lookupAction("trongdong-keymap-inherit");
+    auto* inheritFallback = ui.lookupAction("trongdong-fallback-inherit");
+    auto* inheritErase = ui.lookupAction("trongdong-nfd-erase-inherit");
+    CHECK(appFallback && appErase && inheritFallback && inheritErase);
+    CHECK(appCompose && inheritKeymap && appCompose->shortText(&appA) == "Compose");
+    appCompose->activate(&appA);
+    CHECK(appCompose->isChecked(&appA) && !appCompose->isChecked(&appB));
+    appFallback->activate(&appA);
+    appErase->activate(&appA);
+    CHECK(appFallback->isChecked(&appA) && appErase->isChecked(&appA));
+    CHECK(!appFallback->isChecked(&a) && !appErase->isChecked(&a));
+    engine->reloadConfig();
+    CHECK(appFallback->isChecked(&appA) && appErase->isChecked(&appA));
+    CHECK(appCompose->isChecked(&appA) && !appCompose->isChecked(&appB));
+    inheritKeymap->activate(&appA);
+    CHECK(!appCompose->isChecked(&appA));
+    inheritFallback->activate(&appA);
+    inheritErase->activate(&appA);
+    CHECK(!appFallback->isChecked(&appA) && !appErase->isChecked(&appA));
     r.unfocus(appA);
     r.focus(appB); CHECK(mode->shortText(&appB)=="Mode: Preedit"); r.unfocus(appB);
     r.focus(appA); CHECK(ebpf->isChecked(&appA)); r.unfocus(appA);
@@ -721,7 +860,9 @@ int main(int argc,char **argv) {
     Client verified(instance,true,"verified-editor");
     r.focus(verified); ebpf->activate(&verified);
     CHECK(mode->shortText(&verified)=="Mode: eBPF → Preedit");
+    CHECK(showsFallback(verified));
     surround->activate(&verified);
+    CHECK(!showsFallback(verified));
     r.textKeys(verified,"as");
     CHECK(verified.text=="á" && verified.deletes==1);
     CHECK(r.key(verified,FcitxKey_space) && verified.text=="á ");

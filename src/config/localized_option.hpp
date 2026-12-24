@@ -31,8 +31,7 @@ template <typename Base> class LocalizedOption : public Base {
             if (!value)
                 break;
             const auto label = ui::translate(language_, *value);
-            if (label != *value)
-                config.setValueByPath("EnumI18n/" + suffix, label);
+            config.setValueByPath("EnumI18n/" + suffix, label);
         }
     }
 

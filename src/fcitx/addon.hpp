@@ -23,10 +23,12 @@ using fcitx::InputContext;
 using fcitx::Instance;
 using fcitx::Menu;
 
-class Addon final : public fcitx::InputMethodEngine {
+class Addon final : public fcitx::InputMethodEngineV2 {
   public:
     explicit Addon(fcitx::Instance*);
     ~Addon() override;
+    std::string subMode(const fcitx::InputMethodEntry&, InputContext&) override;
+    std::string subModeIconImpl(const fcitx::InputMethodEntry&, InputContext&) override;
     const fcitx::Configuration* getConfig() const override;
     void setConfig(const fcitx::RawConfig&) override;
     const fcitx::Configuration* getSubConfig(const std::string&) const override;
@@ -53,6 +55,19 @@ class Addon final : public fcitx::InputMethodEngine {
     void setupMapActions();
     void updateMapActions(InputContext&);
     void setInputMap(InputContext*, config::Map);
+    void setMenuOption(InputContext*, std::string_view path, std::string_view value);
+#if !TD_ANDROID_CONFIG
+    void setupMenuSections();
+#endif
+    void setupPreferenceActions();
+#if TD_WITH_EBPF
+    using AppField = std::optional<uint8_t> AppPreference::*;
+    std::optional<uint8_t> appMenuValue(InputContext*, AppField) const;
+    void setAppMenuValue(InputContext*, AppField, std::optional<uint8_t>);
+#endif
+    void updatePreferenceActions(InputContext&);
+    void syncMenuActions(InputContext&, bool active);
+    void unregisterPreferenceActions();
     void setPreedit(InputContext& ic, std::string_view shown);
     void setSuggestions(InputContext& ic, Context& s, std::string_view shown);
     void clear(InputContext& ic, Context& s);
@@ -103,6 +118,22 @@ class Addon final : public fcitx::InputMethodEngine {
         std::vector<std::string> words;
     };
     mutable DictionaryEditorSession dictionaryEditor_;
+    struct PreferenceActions {
+        bool ebpfOnly = false;
+#if TD_WITH_EBPF
+        bool appScoped = false;
+        bool hasGlobal = true;
+        std::unique_ptr<Menu> globalMenu;
+        std::unique_ptr<ModeAction> globalParent, inherit;
+#endif
+        Menu menu;
+        ModeAction parent;
+        std::vector<std::unique_ptr<ModeAction>> choices;
+    };
+    std::vector<std::unique_ptr<PreferenceActions>> preferenceActions_;
+#if !TD_ANDROID_CONFIG
+    ModeAction appHeading_, scopeSeparator_, globalHeading_;
+#endif
     Menu modeMenu_;
     ModeAction modeAction_;
     std::array<ModeAction, td::modes.size() + 1> choices_;

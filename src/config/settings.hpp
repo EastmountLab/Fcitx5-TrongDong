@@ -103,9 +103,9 @@ public:
 FCITX_CONFIGURATION(
     TypingSettings,
     InputMapOption map{this, "InputMethod", "Input map", Map::Telex};
-    Option<Pending> pending{this, "PendingTone", "Tone before vowel", Pending::Off};
-    Option<Spell> spell{this, "Spelling", "Spelling check", Spell::Relaxed};
-    Option<Restore> restore{this, "Restore", "Restore invalid input", Restore::Immediate};
+    OptionWithAnnotation<Pending, EnumAnnotation> pending{this, "PendingTone", "Tone before vowel", Pending::Off};
+    OptionWithAnnotation<Spell, EnumAnnotation> spell{this, "Spelling", "Spelling check", Spell::Relaxed};
+    OptionWithAnnotation<Restore, EnumAnnotation> restore{this, "Restore", "Restore invalid input", Restore::Immediate};
     Option<bool> modern{this, "ModernTone", "Place tone as in hoà, thuỷ", true};
     Option<bool> graphemeBackspace{this, "GraphemeBackspace",
                                    "Backspace deletes visible output instead of undoing a key",

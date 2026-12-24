@@ -37,6 +37,10 @@ jobs:
           FCITX_ADDON_DIRS="$PWD/stage/usr/lib/fcitx5" \
             FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
             tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+          for theme in breeze breeze-dark; do
+            test -f "stage/usr/share/icons/$theme/status/24/fcitx-trongdong.svg"
+          done
+          test -f stage/usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
           tar -C stage -czf build/TrongDong-desktop-arch-x86_64.tar.gz usr
       - uses: actions/upload-artifact@v4
         with:
@@ -117,6 +121,7 @@ jobs:
           location="$(flatpak info --user --show-location org.fcitx.Fcitx5.Addon.TrongDong stable)"
           test -f "$location/files/lib/fcitx5/libtrongdong.so"
           test -f "$location/files/share/fcitx5/addon/trongdong.conf"
+          test -f "$location/files/share/icons/hicolor/scalable/status/org.fcitx.Fcitx5.fcitx-trongdong.svg"
       - uses: actions/upload-artifact@v4
         with:
           name: TrongDong-flatpak-x86_64

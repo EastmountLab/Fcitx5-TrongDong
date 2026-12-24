@@ -87,6 +87,7 @@ if fcitx.found()
     'src/fcitx/factory.cpp',
     'src/fcitx/keys.cpp',
     'src/fcitx/map_menu.cpp',
+    'src/fcitx/preference_menu.cpp',
     'src/fcitx/menus.cpp',
     'src/fcitx/log.cpp',
   )
@@ -122,8 +123,23 @@ if fcitx.found()
 
   install_data('data/trongdong-addon.conf', rename : 'trongdong.conf', install_dir : ddir / 'addon')
   install_data('data/trongdong.conf', install_dir : ddir / 'inputmethod')
-  install_data('data/fcitx-trongdong.svg',
-    install_dir : get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps')
+  td_icon = 'data/fcitx-trongdong.svg'
+  td_icon_dir = get_option('datadir') / 'icons' / 'hicolor' / 'scalable'
+  install_data(td_icon, install_dir: td_icon_dir / 'apps')
+  if not is_android
+    install_data(td_icon, install_dir: td_icon_dir / 'status')
+  # Breeze resolves the generic fcitx icon before checking hicolor.
+  foreach theme : ['breeze', 'breeze-dark']
+    foreach size : ['22', '24']
+      install_data(td_icon, install_dir: get_option('datadir') / 'icons' / theme / 'status' / size)
+    endforeach
+  endforeach
+    # Fcitx qualifies SNI and panel icon names when running inside Flatpak.
+    foreach context : ['apps', 'status']
+      install_data(td_icon, install_dir: td_icon_dir / context,
+        rename: 'org.fcitx.Fcitx5.fcitx-trongdong.svg')
+    endforeach
+  endif
   install_data(bc_dictionary, bc_dictionary_license,
     install_dir: get_option('datadir') / 'trongdong')
   if not is_android

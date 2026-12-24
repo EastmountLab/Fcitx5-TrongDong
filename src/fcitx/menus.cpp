@@ -87,6 +87,7 @@ void Addon::updateAllModeActions() {
             }
             updateLane(*ic, s, true);
             updateMapActions(*ic);
+            updatePreferenceActions(*ic);
             codecAction_.update(ic);
             for (auto& choice : codecChoices_)
                 choice.update(ic);

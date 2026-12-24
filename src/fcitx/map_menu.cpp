@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "addon.hpp"
 #include <fcitx/inputcontext.h>
-#include <fcitx/inputcontextmanager.h>
 #include <fcitx/userinterfacemanager.h>
 
 namespace td::frontend {
@@ -48,27 +47,10 @@ void Addon::updateMapActions(InputContext& ic) {
 }
 
 void Addon::setInputMap(InputContext* ic, Map map) {
-    if (!ic || !ic->hasFocus() || map == *settings_.typing->map ||
+    if (map == *settings_.typing->map ||
         (map == Map::Custom && settings_.customKeymap->bindings->empty())) {
         return;
     }
-    const auto& context = *ic->propertyFor(&factory_);
-    if (!context.enabled || context.applying) {
-        return;
-    }
-    // Finish composition with the old keymap before replacing the global map.
-    instance_->inputContextManager().foreachFocused([this](InputContext* focused) {
-        auto& s = *focused->propertyFor(&factory_);
-        if (s.enabled && !s.applying) {
-            settleHeldLiteral(*focused, s);
-            deliver(*focused, s, TD_SETTLE);
-        }
-        return true;
-    });
-    fcitx::RawConfig change;
-    change.setValueByPath("Typing/InputMethod", config::MapToString(map));
-    if (loadSettings(change)) {
-        persistSettings();
-    }
+    setMenuOption(ic, "Typing/InputMethod", config::MapToString(map));
 }
 } // namespace td::frontend

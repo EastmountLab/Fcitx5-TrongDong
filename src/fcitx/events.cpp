@@ -70,9 +70,7 @@ void Addon::activate(const InputMethodEntry&, InputContextEvent& e) {
     td_context_reset(s.policy.get());
     s.enabled = true;
     TD_DEBUG("addon activate program=" + std::string(ic.program()) + " frontend=" + std::string(ic.frontendName()));
-    ic.statusArea().addAction(StatusGroup::InputMethod, &modeAction_);
-    ic.statusArea().addAction(StatusGroup::InputMethod, &mapAction_);
-    ic.statusArea().addAction(StatusGroup::InputMethod, &codecAction_);
+    syncMenuActions(ic, true);
     updateLane(ic, s, true);
 }
 void Addon::deactivate(const InputMethodEntry&, InputContextEvent& e) {
@@ -90,9 +88,7 @@ void Addon::deactivate(const InputMethodEntry&, InputContextEvent& e) {
     s.enabled = false;
     TD_DEBUG("addon deactivate program=" + std::string(ic.program()));
     s.shownLane.reset();
-    ic.statusArea().removeAction(&modeAction_);
-    ic.statusArea().removeAction(&mapAction_);
-    ic.statusArea().removeAction(&codecAction_);
+    syncMenuActions(ic, false);
 }
 void Addon::reset(const InputMethodEntry&, InputContextEvent& e) {
     auto& ic = *e.inputContext();
