@@ -10,48 +10,136 @@ permissions:
 
 jobs:
   desktop:
-    runs-on: ubuntu-24.04
-    container: archlinux:base-devel
+    name: Desktop (Linux, ${{ matrix.libc }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - libc: glibc
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: debian:trixie
+            artifact_baseline: debian13
+          - libc: glibc
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: debian:trixie
+            artifact_baseline: debian13
+          - libc: musl
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: alpine:3.23
+            artifact_baseline: alpine3.23
+          - libc: musl
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: alpine:3.23
+            artifact_baseline: alpine3.23
+    env:
+      TARGET_LIBC: ${{ matrix.libc }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      BUILD_IMAGE: ${{ matrix.image }}
+      DESKTOP_ARTIFACT: TrongDong-desktop-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.artifact_baseline }}
     steps:
-      - name: Install build dependencies
-        run: |
-          pacman -Syu --noconfirm --needed git meson ninja cmake pkgconf \
-            fcitx5 fcitx5-qt qt6-base libutf8proc libxkbcommon
+      # Run Node-based actions on the glibc host, not inside Alpine.
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Build and test desktop addon
+      - name: Build, test and package desktop addon
         run: |
-          meson setup build --prefix=/usr --libdir=lib \
-            -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
-          meson compile -C build
-          meson test -C build --print-errorlogs
-      - name: Test Android settings schema
-        run: |
-          meson setup build-android-test -Dfcitx5=enabled \
-            -Ddictionary_gui=disabled -Debpf=disabled -Dcpp_args=-DTD_ANDROID_CONFIG=1
-          meson test -C build-android-test --print-errorlogs fcitx5-addon-smoke
-      - name: Package desktop addon
-        run: |
-          meson install -C build --no-rebuild --destdir "$PWD/stage"
-          FCITX_ADDON_DIRS="$PWD/stage/usr/lib/fcitx5" \
-            FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
-            tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
-          for theme in breeze breeze-dark; do
-            test -f "stage/usr/share/icons/$theme/status/24/fcitx-trongdong.svg"
-          done
-          test -f stage/usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
-          tar -C stage -czf build/TrongDong-desktop-arch-x86_64.tar.gz usr
+          docker run --rm --volume "$PWD:/src" --workdir /src \
+            --env TARGET_LIBC --env TARGET_ARCH --env DESKTOP_ARTIFACT \
+            "$BUILD_IMAGE" sh -eu -c '
+              test "$(uname -m)" = "$TARGET_ARCH"
+              case "$TARGET_LIBC" in
+                glibc)
+                  apt-get update
+                  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                    ca-certificates build-essential git meson ninja-build cmake pkgconf \
+                    fcitx5 libfcitx5core-dev libfcitx5-qt6-dev qt6-base-dev \
+                    libutf8proc-dev libxkbcommon-dev
+                  ;;
+                musl)
+                  apk add --no-cache build-base git meson ninja cmake pkgconf \
+                    fcitx5 fcitx5-dev fcitx5-qt-dev qt6-qtbase-dev utf8proc-dev libxkbcommon-dev
+                  ;;
+              esac
+              meson setup build --prefix=/usr --libdir=lib \
+                -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
+              meson compile -C build
+              meson test -C build --print-errorlogs
+              if [ "$TARGET_LIBC" = glibc ] && [ "$TARGET_ARCH" = x86_64 ]; then
+                meson setup build-android-test -Dfcitx5=enabled \
+                  -Ddictionary_gui=disabled -Debpf=disabled -Dcpp_args=-DTD_ANDROID_CONFIG=1
+                meson test -C build-android-test --print-errorlogs fcitx5-addon-smoke
+              fi
+              meson install -C build --no-rebuild --destdir "$PWD/stage"
+              addon="$PWD/stage/usr/lib/fcitx5/libtrongdong.so"
+              case "$TARGET_LIBC" in
+                glibc) readelf -d "$addon" | grep -F "libc.so.6" ;;
+                musl) readelf -d "$addon" | grep -F "libc.musl-$TARGET_ARCH.so.1" ;;
+              esac
+              FCITX_ADDON_DIRS="$PWD/stage/usr/lib/fcitx5" \
+                FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
+                tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+              for theme in breeze breeze-dark; do
+                test -f "stage/usr/share/icons/$theme/status/24/fcitx-trongdong.svg"
+              done
+              test -f stage/usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
+              tar -C stage -czf "build/$DESKTOP_ARTIFACT.tar.gz" usr
+            '
       - uses: actions/upload-artifact@v4
         with:
-          name: TrongDong-desktop-arch-x86_64
-          path: build/TrongDong-desktop-arch-x86_64.tar.gz
+          name: ${{ env.DESKTOP_ARTIFACT }}
+          path: build/${{ env.DESKTOP_ARTIFACT }}.tar.gz
+          if-no-files-found: error
+
+  freebsd:
+    name: Desktop (FreeBSD, x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build and test in FreeBSD
+        uses: vmactions/freebsd-vm@c9f815bc7aa0d34c9fdd0619b034a32d6ca7b57e # v1.4.2
+        with:
+          release: '15.0'
+          usesh: true
+          prepare: |
+            pkg install -y ca_root_nss git meson ninja cmake pkgconf \
+              fcitx5 fcitx5-qt6 qt6-base utf8proc libxkbcommon
+          run: |
+            set -eu
+            test "$(uname -s)" = FreeBSD
+            test "$(uname -m)" = amd64
+            meson setup build --prefix=/usr/local --libdir=lib \
+              -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
+            meson compile -C build
+            meson test -C build --print-errorlogs
+            meson install -C build --no-rebuild --destdir "$PWD/stage"
+            FCITX_ADDON_DIRS="$PWD/stage/usr/local/lib/fcitx5" \
+              FCITX_DATA_DIRS="$PWD/stage/usr/local/share/fcitx5" \
+              tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+            tar -C stage -czf build/TrongDong-desktop-freebsd-x86_64.tar.gz usr
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrongDong-desktop-freebsd-x86_64
+          path: build/TrongDong-desktop-freebsd-x86_64.tar.gz
           if-no-files-found: error
 
   android:
+    name: Android (${{ matrix.abi }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, x86]
     env:
-      BUILD_ABI: arm64-v8a
+      BUILD_ABI: ${{ matrix.abi }}
+      ANDROID_ARTIFACT: TrongDong-android-${{ matrix.abi }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -90,16 +178,28 @@ jobs:
           apk=android/plugin/build/outputs/apk/debug/plugin-debug.apk
           "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify "$apk"
           test "$(unzip -Z1 "$apk" 'lib/*')" = "lib/$BUILD_ABI/libtrongdong.so"
-          unzip -p "$apk" assets/descriptor.json | grep -Fq 'usr/share/fcitx5/addon/trongdong.conf'
-          cp "$apk" build-android/TrongDong-android-arm64-v8a.apk
+          unzip -p "$apk" assets/descriptor.json | grep -F 'usr/share/fcitx5/addon/trongdong.conf' >/dev/null
+          cp "$apk" "build-android/$ANDROID_ARTIFACT.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: TrongDong-android-arm64-v8a
-          path: build-android/TrongDong-android-arm64-v8a.apk
+          name: ${{ env.ANDROID_ARTIFACT }}
+          path: build-android/${{ env.ANDROID_ARTIFACT }}.apk
           if-no-files-found: error
 
   flatpak:
-    runs-on: ubuntu-24.04
+    name: Flatpak (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
+      FLATPAK_ARTIFACT: TrongDong-flatpak-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -109,21 +209,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive flathub org.fcitx.Fcitx5//stable org.kde.Sdk//6.11
+          test "$(flatpak --default-arch)" = "$TARGET_ARCH"
+          flatpak install --user --arch="$TARGET_ARCH" --noninteractive flathub org.fcitx.Fcitx5//stable org.kde.Sdk//6.11
       - name: Build and test Flatpak extension
         run: |
-          flatpak-builder --user --force-clean --repo=build-flatpak/repo \
+          flatpak-builder --user --arch="$TARGET_ARCH" --force-clean --repo=build-flatpak/repo \
             build-flatpak/stage org.fcitx.Fcitx5.Addon.TrongDong.yaml
-          flatpak build-bundle --runtime build-flatpak/repo build-flatpak/TrongDong-flatpak-x86_64.flatpak \
+          flatpak build-bundle --runtime --arch="$TARGET_ARCH" build-flatpak/repo "build-flatpak/$FLATPAK_ARTIFACT.flatpak" \
             org.fcitx.Fcitx5.Addon.TrongDong stable
           flatpak install --user --noninteractive --no-deps --bundle \
-            build-flatpak/TrongDong-flatpak-x86_64.flatpak
+            "build-flatpak/$FLATPAK_ARTIFACT.flatpak"
           location="$(flatpak info --user --show-location org.fcitx.Fcitx5.Addon.TrongDong stable)"
           test -f "$location/files/lib/fcitx5/libtrongdong.so"
           test -f "$location/files/share/fcitx5/addon/trongdong.conf"
           test -f "$location/files/share/icons/hicolor/scalable/status/org.fcitx.Fcitx5.fcitx-trongdong.svg"
       - uses: actions/upload-artifact@v4
         with:
-          name: TrongDong-flatpak-x86_64
-          path: build-flatpak/TrongDong-flatpak-x86_64.flatpak
+          name: ${{ env.FLATPAK_ARTIFACT }}
+          path: build-flatpak/${{ env.FLATPAK_ARTIFACT }}.flatpak
           if-no-files-found: error
