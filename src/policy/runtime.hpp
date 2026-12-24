@@ -45,7 +45,8 @@ enum {
     TD_DISCARD = 260,
     TD_SUGGEST_1 = 261,
     TD_SUGGEST_2 = 262,
-    TD_SUGGEST_3 = 263
+    TD_SUGGEST_3 = 263,
+    TD_RAW_ESCAPE = 264
 };
 typedef struct {
     uint32_t erase, commit_len, preedit_len, suggestions_len;

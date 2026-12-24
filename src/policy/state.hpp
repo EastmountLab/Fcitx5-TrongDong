@@ -18,6 +18,8 @@ class SuggestionIndex;
 struct TdContext {
     BronzeCore core{};
     BronzeCoreSegmentState segment{};
+    enum class RawPreedit { Off, Armed, Editing };
+    RawPreedit rawPreedit{RawPreedit::Off};
     std::optional<td::Lane> lane;
     td::Codec codec{};
 #if TD_WITH_EBPF

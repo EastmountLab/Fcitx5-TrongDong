@@ -7,6 +7,7 @@
 void TdContext::clear() {
     core = {};
     segment = {};
+    rawPreedit = RawPreedit::Off;
     lane.reset();
     literal = outputEdited = false;
     editedPrefix.clear();

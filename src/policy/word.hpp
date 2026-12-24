@@ -11,6 +11,7 @@ bool finish(const TdEngine&, Codec, const BronzeCore&, std::string_view raw, boo
             bool explicitMacro, TdPlan&, std::string* encoded = nullptr);
 std::array<std::string_view, 3> suggestions(const TdEngine&, const BronzeCore&);
 void fillSuggestions(const TdEngine&, const BronzeCore&, TdPlan&);
+bool restorePreeditStep(const TdEngine&, TdContext&, uint32_t key, TdPlan&);
 void wordStep(const TdEngine&, TdContext&, Lane, const std::optional<Snapshot>&, uint32_t key,
               TdPlan&);
 

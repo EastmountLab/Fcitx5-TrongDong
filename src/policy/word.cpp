@@ -142,6 +142,82 @@ bool finishAction(const TdEngine& e, const TdContext& c, uint32_t key, string_vi
 }
 } // namespace
 
+bool restorePreeditStep(const TdEngine& e, TdContext& c, uint32_t key, TdPlan& plan) {
+    using State = TdContext::RawPreedit;
+    if (key == TD_RAW_ESCAPE) {
+        if (c.rawPreedit == State::Armed) {
+            cancelWord(c, Lane::Preedit, std::nullopt, plan);
+            return true;
+        }
+        if (c.owned.empty())
+            return true;
+        if (c.rawPreedit == State::Off) {
+            WordBuffer buffer{};
+            const auto rawText = e.autoSegment && !c.outputEdited
+                                     ? string_view(c.segment.keys, c.segment.count)
+                                     : raw(c.core, buffer);
+            if (!c.outputEdited && !rawText.empty()) {
+                std::string projected;
+                const std::string shown(projectCodec(c.codec, rawText, projected, sizeof plan.preedit));
+                if (!shown.empty())
+                    setOwned(c, Lane::Preedit, shown, key, plan);
+            }
+        }
+        c.rawPreedit = State::Armed;
+        plan.consume = 1;
+        preedit(plan, c.owned);
+        return true;
+    }
+    if (c.rawPreedit == State::Off)
+        return false;
+    if (key == TD_ESCAPE) {
+        cancelWord(c, Lane::Preedit, std::nullopt, plan);
+        return true;
+    }
+    if (key == TD_MACRO || (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3)) {
+        preedit(plan, c.owned);
+        return true;
+    }
+    if (key == 8 || (!nonWord(key) && c.owned.size() < sizeof plan.preedit)) {
+        auto shown = c.owned;
+        if (key == 8) {
+            auto position = shown.size();
+            if (position) {
+                do {
+                    --position;
+                } while (position && continuation(shown[position]));
+                shown.resize(position);
+            }
+        } else {
+            shown.push_back(static_cast<char>(key));
+        }
+        c.rawPreedit = shown.empty() ? State::Off : State::Editing;
+        plan.consume = 1;
+        setOwned(c, Lane::Preedit, shown, key, plan);
+        preedit(plan, shown);
+        if (shown.empty()) {
+            c.core = {};
+            c.segment = {};
+            c.outputEdited = false;
+            c.editedPrefix.clear();
+        }
+        return true;
+    }
+    append(plan, c.owned);
+    if (key == TD_RAW)
+        plan.consume = 1;
+    literalCommit(Lane::Preedit, key, plan, plan);
+    c.core = {};
+    c.segment = {};
+    c.rawPreedit = State::Off;
+    c.outputEdited = false;
+    c.editedPrefix.clear();
+    setOwned(c, Lane::Preedit, {}, key, plan);
+    if (!nonWord(key))
+        c.literal = true;
+    return true;
+}
+
 void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Snapshot>& snap,
               uint32_t key, TdPlan& plan) {
     WordBuffer rawBuffer{};

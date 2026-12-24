@@ -120,6 +120,42 @@ void mixedKeymaps() {
     }
 }
 
+void restoreEscape() {
+    for (const bool segmented : {false, true}) {
+        Fixture f;
+        f.config.auto_segment = segmented;
+        f.configure();
+        CHECK(!f.key(TD_RAW_ESCAPE).consume);
+        CHECK(f.feed("car").empty());
+        const auto first = f.key(TD_RAW_ESCAPE);
+        CHECK(first.consume && shown(first) == "car" && committed(first).empty());
+        const auto second = f.key(TD_RAW_ESCAPE);
+        CHECK(second.consume && shown(second).empty() && committed(second).empty());
+        CHECK(!f.key(TD_RAW_ESCAPE).consume);
+        CHECK(f.feed("car").empty());
+        CHECK(shown(f.key(TD_RAW_ESCAPE)) == "car");
+        CHECK(shown(f.key('s')) == "cars");
+        CHECK(shown(f.key(8)) == "car");
+        CHECK(shown(f.key(TD_RAW_ESCAPE)) == "car");
+        CHECK(committed(f.key(' ')) == "car ");
+        CHECK(f.feed("car").empty());
+        CHECK(committed(f.key(TD_RAW)) == "car");
+        (void)f.key(' ');
+        CHECK(f.feed("car").empty());
+        CHECK(f.key(TD_ESCAPE).consume);
+        CHECK(shown(f.key(TD_FLUSH)).empty());
+    }
+    Fixture f;
+    f.config.mode = 1;
+    f.configure();
+    constexpr auto flags = TD_PREEDIT | TD_SURROUNDING | TD_FOCUS;
+    CHECK(committed(f.key('a', "", 0, 0, flags)) == "a");
+    CHECK(committed(f.key('s', "a", 1, 1, flags)) == "á");
+    const auto restore = f.key(TD_RAW_ESCAPE, "á", 1, 1, flags);
+    CHECK(restore.consume && restore.erase == 1 && committed(restore) == "as");
+    CHECK(!f.key(TD_RAW_ESCAPE, "as", 2, 2, flags).consume);
+}
+
 void ownedSuffixOnly() {
     Fixture f;
     f.config.mode = 1;

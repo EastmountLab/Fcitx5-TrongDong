@@ -28,6 +28,7 @@ struct Context final : InputContextProperty {
     bool applying = false;
     bool observedWhileApplying = false;
     bool hasSuggestions = false;
+    bool consumedRestoreEscape = false;
     std::string candidateSuggestions;
     uint64_t suggestionRevision = 0;
     uint64_t surroundingRevision = 0;

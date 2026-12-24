@@ -173,7 +173,7 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
         if (!consumed) {
             // Printable keys already consumed by the frontend cannot be
             // returned to its key handler. Preserve the original byte.
-            if (key == 8 || key == TD_ESCAPE) {
+            if (key == 8 || key == TD_ESCAPE || key == TD_RAW_ESCAPE) {
                 ic.forwardKey(Key(key == 8 ? FcitxKey_BackSpace : FcitxKey_Escape));
             } else {
                 ic.commitString(std::string(1, static_cast<char>(key)));

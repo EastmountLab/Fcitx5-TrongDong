@@ -72,7 +72,13 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
         return;
     }
 #endif
+    if (k == TD_RAW_ESCAPE && e.rawKey().states().test(KeyState::Repeat)) {
+        if (s.consumedRestoreEscape)
+            e.filterAndAccept();
+        return;
+    }
     routeKey(e, s, k);
+    s.consumedRestoreEscape = k == TD_RAW_ESCAPE && e.accepted();
 }
 
 static bool matches(const Key& key, const KeyList& keys) {
@@ -107,7 +113,7 @@ bool Addon::handleShortcut(KeyEvent& e, Context& s) {
 
 uint32_t Addon::translateKey(const Key& key, bool hasSuggestions) const {
     if (matches(key, *settings_.shortcuts->restoreKey))
-        return TD_RAW;
+        return key.check(FcitxKey_Escape) ? TD_RAW_ESCAPE : TD_RAW;
     if (matches(key, *settings_.shortcuts->macroKey))
         return TD_MACRO;
     if (hasSuggestions) {
@@ -130,7 +136,7 @@ uint32_t Addon::translateKey(const Key& key, bool hasSuggestions) const {
 
 void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
     auto& ic = *e.inputContext();
-    const bool ordered = k == 8 || k == TD_ESCAPE || (k >= 32 && k <= 126);
+    const bool ordered = k == 8 || k == TD_ESCAPE || k == TD_RAW_ESCAPE || (k >= 32 && k <= 126);
     if (!ordered) {
         // Navigation and shortcuts are never queued or replayed.
         drainKeys(ic, s);

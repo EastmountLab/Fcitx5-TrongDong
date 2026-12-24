@@ -129,7 +129,8 @@ FCITX_CONFIGURATION(
     ShortcutsSettings,
     KeyListOption cycleModeKey{this, "CycleModeKey", "Cycle output mode", {}, KeyListConstrain()};
     KeyListOption restoreKey{
-        this, "RestoreKey", "Restore original keystrokes", {}, KeyListConstrain()};
+        this, "RestoreKey", "Restore original keystrokes", {Key("Escape")},
+        KeyListConstrain(fcitx::KeyConstrainFlag::AllowModifierLess)};
     KeyListOption preeditKey{this, "PreeditKey", "Select Preedit mode", {}, KeyListConstrain()};
     KeyListOption surroundingKey{
         this, "SurroundingKey", "Select Surrounding mode", {}, KeyListConstrain()};

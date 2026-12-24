@@ -223,6 +223,7 @@ void cancelWord(TdContext& c, Lane lane, const std::optional<Snapshot>& snap, Td
         return;
     c.core = {};
     c.segment = {};
+    c.rawPreedit = TdContext::RawPreedit::Off;
     c.outputEdited = false;
     c.editedPrefix.clear();
     setOwned(c, lane, {}, TD_ESCAPE, plan);

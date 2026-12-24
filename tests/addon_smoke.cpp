@@ -606,8 +606,28 @@ int main(int argc,char **argv) {
     r.textKeys(a,std::string(33,'b'));
     CHECK(a.text=="tiếng chào.a"+std::string(32,'b') && a.preedit()=="b");
     r.unfocus(a); r.focus(b); CHECK(a.preedit().empty() && b.preedit().empty());
-    r.textKeys(b,"as"); CHECK(b.preedit()=="á"); CHECK(r.key(b,FcitxKey_Escape)); CHECK(b.text.empty());
+    r.textKeys(b,"as"); CHECK(b.preedit()=="á");
+    CHECK(r.key(b,FcitxKey_Escape) && b.preedit()=="as" && b.text.empty());
+    CHECK(r.key(b,FcitxKey_Escape,false,KeyState::Repeat) && b.preedit()=="as");
+    CHECK(r.key(b,FcitxKey_Escape) && b.preedit().empty() && b.text.empty());
+    CHECK(!r.key(b,FcitxKey_Escape));
     r.unfocus(b);
+
+    r.settings({{"Shortcuts/RestoreKey/0","Control+Escape"},{"Shortcuts/RestoreKey/1","Alt+Escape"}});
+    Client restoreShortcut(instance,true,"restore-shortcut");
+    r.focus(restoreShortcut);
+    r.textKeys(restoreShortcut,"as");
+    CHECK(!r.key(restoreShortcut,FcitxKey_Escape,false,KeyStates{KeyState::Ctrl} | KeyState::Alt));
+    CHECK(restoreShortcut.text=="á");
+    r.textKeys(restoreShortcut,"as");
+    CHECK(r.key(restoreShortcut,FcitxKey_Escape));
+    CHECK(restoreShortcut.preedit().empty() && restoreShortcut.text=="á");
+    r.textKeys(restoreShortcut,"as");
+    CHECK(r.key(restoreShortcut,FcitxKey_Escape,false,KeyState::Ctrl));
+    CHECK(restoreShortcut.preedit().empty() && restoreShortcut.text=="áas");
+    CHECK(!r.key(restoreShortcut,FcitxKey_Escape));
+    r.unfocus(restoreShortcut);
+    r.settings({{"Shortcuts/RestoreKey/0","Escape"}});
 
     r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex + VNI"}});
     r.focus(a); r.textKeys(a,"tieeng1"); CHECK(a.preedit()=="tiếng"); r.unfocus(a);

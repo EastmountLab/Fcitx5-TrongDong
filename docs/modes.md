@@ -5,6 +5,10 @@
 Chế độ mặc định. Trống Đồng gửi chữ đang soạn qua preedit và chốt chữ qua
 Fcitx5. Ứng dụng quyết định cách hiển thị preedit.
 
+Mặc định, Esc đưa từ đang soạn về chuỗi phím gốc và giữ nó trong preedit.
+Bấm Esc lần nữa để hủy từ. Nếu dùng một tổ hợp khác, chẳng hạn Ctrl+Esc,
+tổ hợp đó khôi phục phím gốc còn Esc hủy từ như thường.
+
 ## Surrounding
 
 Trống Đồng sửa văn bản qua API Surrounding Text của Fcitx5 khi ứng dụng báo

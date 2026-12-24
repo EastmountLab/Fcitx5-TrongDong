@@ -22,7 +22,7 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
                              (snap ? c.matchesEarlierEcho(*snap) : !(f.flags & TD_SURROUNDING));
         // A queued boundary must not slip past a word whose replacement is
         // still in flight. Modifier/navigation commands remain immediate.
-        if (waiting && (printable(key) || key == 8 || key == TD_ESCAPE ||
+        if (waiting && (printable(key) || key == 8 || key == TD_ESCAPE || key == TD_RAW_ESCAPE ||
                         (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3))) {
             if (!c.lane)
                 c.codec = e.outputCodec(f);
@@ -112,6 +112,10 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
 #if TD_WITH_EBPF
     plan.from_ebpf = lane == Lane::Ebpf;
 #endif
+    if (lane == Lane::Preedit && restorePreeditStep(e, c, key, plan))
+        return;
+    if (key == TD_RAW_ESCAPE)
+        key = c.reopened.empty() ? TD_RAW : TD_ESCAPE;
     if (key == 8 && planOutputBackspace(e, c, lane, snap, plan))
         return;
     if (e.autoSegment && !c.outputEdited) {
