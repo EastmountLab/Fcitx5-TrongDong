@@ -314,6 +314,9 @@ int main(int argc,char **argv) {
         CHECK(freeMarking->isChecked(&typing));
         syllablesOff->activate(&typing);
         CHECK(syllablesOff->isChecked(&typing));
+        r.textKeys(typing, "dd d9 class password press coffee");
+        CHECK(typing.preedit() == "coffee" && typing.text == "đ đ class password press ");
+        CHECK(r.key(typing, FcitxKey_space) && typing.text == "đ đ class password press coffee ");
         r.unfocus(typing);
         return 0;
     }
