@@ -57,6 +57,13 @@ int main() {
             }
         }
     }
+    for (auto ch = 0x20U; ch <= 0x7eU; ++ch) {
+        if (!reachable.contains(xkb_utf32_to_keysym(ch))) {
+            std::cerr << "Missing printable ASCII character from vn(us): "
+                      << static_cast<char>(ch) << '\n';
+            return 1;
+        }
+    }
     auto find = [&reachable](const char* name) {
         const auto sym = xkb_keysym_from_name(name, XKB_KEYSYM_NO_FLAGS);
         if (sym == XKB_KEY_NoSymbol || !reachable.contains(sym)) {

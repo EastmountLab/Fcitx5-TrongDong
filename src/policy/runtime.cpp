@@ -2,6 +2,7 @@
 #include "completion.hpp"
 #include "dictionary.hpp"
 #include "state.hpp"
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -121,16 +122,53 @@ void td_observe(const TdEngine*, TdContext* c, const TdFrame* f) {
         c->confirmEcho();
     }
 }
+#if TD_WITH_EBPF
+namespace {
+bool composeRepertoire(std::string_view text) {
+    if (!td::utf8Valid(text))
+        return false;
+    for (size_t start = 0; start < text.size();) {
+        auto end = start + 1;
+        while (end < text.size() && td::continuation(text[end]))
+            ++end;
+        // All combining marks recognized by the Vietnamese core are in U+0300–0323.
+        while (end + 1 < text.size() && static_cast<uint8_t>(text[end]) == 0xcc &&
+               static_cast<uint8_t>(text[end + 1]) >= 0x80 &&
+               static_cast<uint8_t>(text[end + 1]) <= 0xa3)
+            end += 2;
+        const auto size = end - start;
+        const auto first = static_cast<uint8_t>(text[start]);
+        if (first < 32 || first == 127)
+            return false;
+        if (size != 1 || first > 126) {
+            // One base and at most two combining marks, plus NUL.
+            char grapheme[8]{};
+            if (size >= sizeof(grapheme))
+                return false;
+            std::copy_n(text.data() + start, size, grapheme);
+            BronzeCore core{};
+            if (!bronzecore_import(&core, 0, grapheme))
+                return false;
+        }
+        start = end;
+    }
+    return true;
+}
+} // namespace
+#endif
+
 int td_step_bridge(TdEngine* e, TdContext* c, const TdFrame* f, uint32_t key, TdPlan* result) {
     if (!e || !c || !f || !result)
         return 0;
     *result = {};
     td::step(*e, *c, *f, key, *result);
 #if TD_WITH_EBPF
-    if (key == 8 && (f->flags & TD_NATIVE_BACKSPACE) && result->from_ebpf && result->erase &&
-        !result->commit_len && !result->erase_after && !result->wait_snapshot) {
-        // Let the app handle its own Backspace and discard our prediction of
-        // what it deletes, which may differ for combining marks.
+    if ((f->flags & TD_COMPOSE_REPERTOIRE) && result->from_ebpf && !result->wait_snapshot &&
+        ((result->erase && !result->commit_len) ||
+         result->commit_len > sizeof(result->commit) ||
+         !composeRepertoire({result->commit, result->commit_len}))) {
+        // Leave unsupported edits to the original key path. Do not assume
+        // that the app applied the edit the policy had predicted.
         c->clear();
         *result = {};
     }

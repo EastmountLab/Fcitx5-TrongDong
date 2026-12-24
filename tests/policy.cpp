@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "canonical.hpp"
 #include "codec.hpp"
 #include "lexicon.hpp"
 #include "profiles.hpp"
@@ -273,21 +274,67 @@ void strictModesAndNfdEdits() {
     CHECK(ebpf.consume && ebpf.erase == 0 && committed(ebpf) == "a");
     const auto ebpfAcute = f.key('s', {}, 0, 0, TD_FOCUS);
     CHECK(ebpfAcute.consume && ebpfAcute.erase == 1 && committed(ebpfAcute) == "á");
-    constexpr auto nativeDelete = TD_FOCUS | TD_NATIVE_BACKSPACE;
+    constexpr auto composeMode = TD_FOCUS | TD_COMPOSE_REPERTOIRE;
     td_context_reset(f.context.get());
-    CHECK(committed(f.key('a', {}, 0, 0, nativeDelete)) == "a");
-    const auto plainBackspace = f.key(8, {}, 0, 0, nativeDelete);
+    CHECK(committed(f.key('a', {}, 0, 0, composeMode)) == "a");
+    const auto plainBackspace = f.key(8, {}, 0, 0, composeMode);
     CHECK(!plainBackspace.consume && !plainBackspace.from_ebpf && !plainBackspace.erase &&
           committed(plainBackspace).empty());
-    CHECK(committed(f.key('b', {}, 0, 0, nativeDelete)) == "b");
-    CHECK(committed(f.key('a', {}, 0, 0, nativeDelete)) == "a");
-    CHECK(committed(f.key('s', {}, 0, 0, nativeDelete)) == "á");
-    const auto undoTone = f.key(8, {}, 0, 0, nativeDelete);
+    CHECK(committed(f.key('b', {}, 0, 0, composeMode)) == "b");
+    CHECK(committed(f.key('a', {}, 0, 0, composeMode)) == "a");
+    CHECK(committed(f.key('s', {}, 0, 0, composeMode)) == "á");
+    const auto undoTone = f.key(8, {}, 0, 0, composeMode);
     CHECK(undoTone.consume && undoTone.from_ebpf && undoTone.erase == 1 && committed(undoTone) == "a");
     td_context_reset(f.context.get());
     CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS)) == "a");
     const auto existingErase = f.key(8, {}, 0, 0, TD_FOCUS);
     CHECK(existingErase.consume && existingErase.from_ebpf && existingErase.erase == 1);
+    Fixture repertoire;
+    repertoire.config.mode = 2;
+    repertoire.config.lexicon = bytes(R"lexicon(
+macro|xy|Xin chào, ĐẤT!
+macro|emoji|🙂
+macro|foreign|niño
+macro|mix|Việt 中文
+macro|dangling|́
+macro|punct|...!? 123
+)lexicon");
+    repertoire.configure();
+    const auto expand = [&](std::string_view keys) {
+        for (const unsigned char key : keys)
+            CHECK(repertoire.key(key, {}, 0, 0, composeMode).consume);
+        return repertoire.key(' ', {}, 0, 0, composeMode);
+    };
+    CHECK(committed(expand("xy")) == "Xin chào, ĐẤT! ");
+    CHECK(committed(expand("punct")) == "...!? 123 ");
+    for (const auto keys : {"emoji", "foreign", "mix", "dangling"}) {
+        const auto unsupported = expand(keys);
+        CHECK(!unsupported.consume && !unsupported.from_ebpf && !unsupported.erase &&
+              committed(unsupported).empty());
+        CHECK(committed(repertoire.key('a', {}, 0, 0, composeMode)) == "a");
+        td_context_reset(repertoire.context.get());
+    }
+    repertoire.config.codec = 3;
+    repertoire.configure();
+    const auto normalizedMacro = expand("xy");
+    CHECK(normalizedMacro.consume && normalizedMacro.from_ebpf &&
+          td::canonicalEqual(committed(normalizedMacro), "Xin chào, ĐẤT! "));
+    CHECK(committed(repertoire.key('a', {}, 0, 0, composeMode)) == "a");
+    const auto fullCluster = repertoire.key('s', {}, 0, 0, composeMode);
+    CHECK(fullCluster.consume && fullCluster.from_ebpf && fullCluster.erase &&
+          td::canonicalEqual(committed(fullCluster), "á"));
+    repertoire.config.app_profiles = bytes("app_id,erase\neditor,Scalar\n");
+    repertoire.configure();
+    td_context_reset(repertoire.context.get());
+    CHECK(committed(repertoire.key('a', {}, 0, 0, composeMode)) == "a");
+    const auto combining = repertoire.key('s', {}, 0, 0, composeMode);
+    CHECK(!combining.consume && !combining.from_ebpf && !combining.erase &&
+          committed(combining).empty());
+    td_context_reset(repertoire.context.get());
+    CHECK(committed(repertoire.key('a', {}, 0, 0, TD_FOCUS)) == "a");
+    const auto unfiltered = repertoire.key('s', {}, 0, 0, TD_FOCUS);
+    CHECK(unfiltered.consume && unfiltered.from_ebpf && !unfiltered.erase &&
+          committed(unfiltered) == "\u0301");
     constexpr auto offline = TD_FOCUS | TD_PREEDIT | TD_DAEMON_UNAVAILABLE;
     const auto firstFallback = f.key('b', {}, 0, 0, offline);
     CHECK(shown(firstFallback) == "b" && committed(firstFallback).empty() && !firstFallback.erase);
