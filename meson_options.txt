@@ -5,3 +5,4 @@ option('dictionary_gui', type: 'feature', value: 'auto', description: 'Build the
 option('ebpf', type: 'feature', value: 'auto', description: 'Build the eBPF delivery mode, daemon and shim')
 option('fcitx5_executable', type: 'string', value: '/usr/bin/fcitx5', description: 'Trusted absolute Fcitx5 binary path (daemon launcher authentication)')
 option('bundled_utf8proc', type: 'boolean', value: false, description: 'Build the pinned utf8proc Meson subproject')
+option('shim32', type: 'boolean', value: false, description: 'Build the optional i386 shim and install it in lib32')

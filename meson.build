@@ -252,6 +252,13 @@ if fcitx.found()
   endif
 endif
 
+if get_option('shim32')
+  if host_machine.system() != 'linux' or host_machine.cpu_family() != 'x86_64'
+    error('shim32 requires an x86-64 Linux build with an i386 multilib C toolchain')
+  endif
+  subdir('src/shim/compat32')
+endif
+
 if not is_android
   compose_test_dep = dependency('xkbcommon', required: false)
 endif
