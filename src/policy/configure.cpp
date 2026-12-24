@@ -81,6 +81,7 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
             next.indexed = three;
         }
     }
+    next.clearTone = clearToneKeys(next.keymap());
     next.profiles = readAppProfiles(configText(c.app_profiles, maxConfig));
     next.codec = c.codec;
 #if TD_WITH_EBPF

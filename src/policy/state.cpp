@@ -77,11 +77,57 @@ BronzeCoreKeymap TdEngine::keymap() const {
                    : td::builtinMap(map);
 }
 
+namespace {
+bool competingToneKeys(BronzeCoreKeymap rules, const BronzeCore& state, uint32_t key) {
+    const auto lower = td::lowerAscii(key);
+    // This heuristic resolves literal-letter collisions, not dedicated digit
+    // or punctuation modifiers that were explicitly typed.
+    if (lower - 'a' >= 26 || state.raw_n < 4 ||
+        lower != td::lowerAscii(state.raw[state.raw_n - 2]))
+        return false;
+    const auto repeated = td::toneRule(rules, key);
+    if (!repeated || !*repeated)
+        return false;
+    bool afterVowel = false;
+    unsigned firstTone = 0;
+    for (unsigned i = 0; i < state.raw_n - 2u; ++i) {
+        const auto ch = td::lowerAscii(state.raw[i]);
+        if (ch > 127)
+            continue;
+        if (std::string_view("aeiouy").find(static_cast<char>(ch)) != std::string_view::npos)
+            afterVowel = true;
+        if (!afterVowel || ch - 'a' >= 26)
+            continue;
+        const auto tone = td::toneRule(rules, ch);
+        if (tone && *tone && *tone != *repeated) {
+            if (firstTone && firstTone != *tone)
+                return true;
+            firstTone = *tone;
+        }
+    }
+    return false;
+}
+} // namespace
+
 int TdEngine::feed(BronzeCore& state, BronzeCoreConfig config, uint32_t key) const {
-    if (indexed)
-        return bronzecore_key_indexed(&state, &indexed->index, config, key);
     const auto rules = keymap();
-    return bronzecore_key(&state, &rules, config, key);
+    const auto lower = td::lowerAscii(key);
+    // A clear-only key with nothing to clear should not swallow literal input.
+    if (!state.tone && lower < clearTone.size() && clearTone[lower]) {
+        if (lower - 'a' >= 26)
+            return 0; // Let normal literal/boundary handling handle digits and punctuation.
+        key = BRONZECORE_ESCAPE(key);
+    }
+    const auto consumed = indexed ? bronzecore_key_indexed(&state, &indexed->index, config, key)
+                                  : bronzecore_key(&state, &rules, config, key);
+    // Keep ordinary repeat-to-undo, but don't let a repeat suppress spelling
+    // restoration after several competing tones leave an invalid candidate.
+    if (consumed && key != 8 && state.literal_undo && !state.seed_n &&
+        BRONZECORE_GET(config, BRONZECORE_SPELL_SHIFT, 3) &&
+        BRONZECORE_GET(config, BRONZECORE_RESTORE_SHIFT, 3) &&
+        competingToneKeys(rules, state, key) && !bronzecore_valid(&state, config))
+        state.literal_undo = 0;
+    return consumed;
 }
 
 uint8_t TdEngine::requested(const TdFrame& f) const {

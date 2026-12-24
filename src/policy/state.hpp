@@ -75,6 +75,7 @@ struct TdEngine {
     td::AppProfiles profiles;
     std::shared_ptr<const td::Lexicon> lexicon{std::make_shared<td::Lexicon>()};
     std::shared_ptr<const td::KeyIndex> indexed;
+    std::bitset<128> clearTone{td::clearToneKeys(td::builtinMap(0))};
     std::string lexiconWire, error;
 
     BronzeCoreKeymap keymap() const;

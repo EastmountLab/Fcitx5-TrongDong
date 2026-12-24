@@ -77,6 +77,49 @@ void preeditOrder() {
     CHECK(f.feed(std::string(129, 'b') + ' ') == std::string(129, 'b') + ' ');
 }
 
+void mixedTelex() {
+    for (const uint8_t restore : {BRONZECORE_ON_COMMIT, BRONZECORE_IMMEDIATE}) {
+        Fixture f;
+        f.config.spell = BRONZECORE_RELAXED;
+        f.config.restore = restore;
+        f.configure();
+        CHECK(f.feed("buzz express car tieengs vieetj ") == "buzz express cả tiếng việt ");
+        CHECK(f.feed("BUZZ EXPRESS CAR ") == "BUZZ EXPRESS CẢ ");
+        CHECK(f.feed("asz ass aaa ") == "a as aa ");
+        CHECK(f.feed("buzzard expressway ") == "buzzard expressway ");
+        CHECK(f.feed("boot root loot boots roojt tieets ") == "boot root loot bốt rột tiết ");
+        CHECK(f.feed("BooT thichs ") == "BooT thích ");
+    }
+}
+
+void mixedKeymaps() {
+    for (const auto map : {1, 2, 3, 4, 5}) {
+        Fixture f;
+        f.config.map = map;
+        f.config.spell = BRONZECORE_RELAXED;
+        f.config.restore = BRONZECORE_IMMEDIATE;
+        // Custom: o→ô, e→ê, q clears tone; k/m/v carry distinct tones.
+        if (map == 5)
+            f.config.custom = bytes("876f 5465 0071 1076 306d 406b");
+        f.configure();
+        switch (map) {
+        case 1:
+            CHECK(f.feed("boot bu00 o10 bo6t1 ") == "boot bu00 o bốt ");
+            break;
+        case 2:
+            CHECK(f.feed("boot bu00 o'0 bo^t' ") == "boot bu00 o bốt ");
+            break;
+        case 3:
+        case 4:
+            CHECK(f.feed("buzz express boot boots bo6t1 ") == "buzz express boot bốt bốt ");
+            break;
+        case 5:
+            CHECK(f.feed("buqq ovq boot bootv ekpmevv ") == "buqq o boot bốt ekpmevv ");
+            break;
+        }
+    }
+}
+
 void ownedSuffixOnly() {
     Fixture f;
     f.config.mode = 1;
@@ -830,6 +873,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     preeditOrder();
+    mixedTelex();
+    mixedKeymaps();
     ownedSuffixOnly();
     surroundingMissingEcho();
     parsingAndMacros();

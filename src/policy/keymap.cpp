@@ -37,6 +37,46 @@ BronzeCoreKeymap builtinMap(uint8_t index) {
     static const auto combined = mergeMaps(maps);
     return {combined.data(), combined.size()};
 }
+namespace {
+std::span<const BronzeCoreRule> rulesFor(BronzeCoreKeymap map, unsigned key) {
+    if (!map.count || key > 127)
+        return {};
+    const auto rules = std::span(map.rules, map.count);
+    const auto trigger = [](BronzeCoreRule rule) { return rule & 255u; };
+    const auto range = std::ranges::equal_range(rules, lowerAscii(key), {}, trigger);
+    return {range.begin(), range.end()};
+}
+} // namespace
+
+std::optional<unsigned> toneRule(BronzeCoreKeymap map, unsigned key) {
+    const auto rules = rulesFor(map, key);
+    if (rules.size() != 1 || (rules.front() & 0xf00u))
+        return std::nullopt;
+    return rules.front() >> 12;
+}
+
+std::bitset<128> clearToneKeys(BronzeCoreKeymap map) {
+    std::bitset<128> clear;
+    for (const auto rule : std::span(map.rules, map.count)) {
+        if ((rule >> 8) == 0 && toneRule(map, rule & 255u) == 0)
+            clear.set(rule & 255u);
+    }
+    return clear;
+}
+
+bool doublesToCircumflex(BronzeCoreKeymap map, unsigned key) {
+    key = lowerAscii(key);
+    const auto rules = rulesFor(map, key);
+    if (rules.size() != 1)
+        return false;
+    switch (key) {
+    case 'a': return rules.front() == BRONZECORE_R('a', BRONZECORE_A, BRONZECORE_A_CIRC);
+    case 'e': return rules.front() == BRONZECORE_R('e', BRONZECORE_E, BRONZECORE_E_CIRC);
+    case 'o': return rules.front() == BRONZECORE_R('o', BRONZECORE_O, BRONZECORE_O_CIRC);
+    default: return false;
+    }
+}
+
 KeyIndex::KeyIndex(std::vector<BronzeCoreRule> source) : rules(std::move(source)) {
     std::stable_sort(rules.begin(), rules.end(),
                      [](auto a, auto b) { return (a & 255) < (b & 255); });

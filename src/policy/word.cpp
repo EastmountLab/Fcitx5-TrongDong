@@ -28,6 +28,36 @@ const std::string* explicitExpansion(const Lexicon& lexicon, string_view raw,
     return lexicon.automatic(composed);
 }
 
+namespace {
+bool restoreUntonedStop(const TdEngine& e, const BronzeCore& state, string_view keys,
+                        const BronzeCoreLexicon& lexicon) {
+    if (state.tone || state.seed_n || state.literal_undo ||
+        state.pending_key || state.raw_n != state.n + 1 ||
+        BRONZECORE_GET(e.cfg, BRONZECORE_MARK_SHIFT, 1) ||
+        BRONZECORE_GET(e.cfg, BRONZECORE_SPELL_SHIFT, 3) != BRONZECORE_RELAXED ||
+        !BRONZECORE_GET(e.cfg, BRONZECORE_RESTORE_SHIFT, 3))
+        return false;
+    const auto lower = [](char c) { return lowerAscii(static_cast<unsigned char>(c)); };
+    if (keys.size() < 3)
+        return false;
+    const auto last = lower(keys.back());
+    const auto stopSize = last == 'h' && lower(keys[keys.size() - 2]) == 'c' ? 2u : 1u;
+    if ((stopSize == 1 && last != 'c' && last != 'p' && last != 't') ||
+        keys.size() < stopSize + 2)
+        return false;
+    const auto vowel = lower(keys[keys.size() - stopSize - 1]);
+    if (lower(keys[keys.size() - stopSize - 2]) != vowel ||
+        !doublesToCircumflex(e.keymap(), vowel))
+        return false;
+    // E.g. boot can still become bốt on the next key. Only at commit,
+    // restore raw if the sole circumflex leaves an untoned checked coda.
+    const auto strict = static_cast<BronzeCoreConfig>(
+        (e.cfg & ~(3u << BRONZECORE_SPELL_SHIFT)) |
+        BRONZECORE_CFG(BRONZECORE_STRICT, BRONZECORE_SPELL_SHIFT));
+    return !bronzecore_valid_lexicon(&state, strict, &lexicon);
+}
+} // namespace
+
 bool finish(const TdEngine& e, Codec codec, const BronzeCore& state, string_view rawText,
             bool automatic, bool explicitMacro, TdPlan& p, std::string* encoded) {
     if (rawText.empty())
@@ -71,6 +101,8 @@ bool finish(const TdEngine& e, Codec codec, const BronzeCore& state, string_view
             return append(p, *fallback);
     }
     const string_view text(result.text, result.bytes);
+    if (!result.expanded && text != rawText && restoreUntonedStop(e, state, rawText, lex))
+        return append(p, rawText);
     if (encoded && !result.expanded && !text.empty()) {
         // If the lexicon chose the composed form, keep that decision even
         // when default spelling restoration would have returned raw keys.
