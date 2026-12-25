@@ -1,7 +1,7 @@
 [wrap-git]
 directory = bronzecore
 url = https://github.com/EastmountLab/BronzeCore.git
-revision = 7c615b7d1f6fafc203eb4887681f7dfecbcbccfa
+revision = fdd9cb6b6aedeb94953338556fe313793d7d1dc3
 
 [provide]
 bronzecore = bronzecore_dep

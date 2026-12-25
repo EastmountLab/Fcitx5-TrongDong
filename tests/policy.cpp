@@ -94,6 +94,35 @@ void mixedTelex() {
     }
 }
 
+void singleLettersAndPrefixes() {
+    for (const uint8_t spell : {BRONZECORE_STRICT, BRONZECORE_RELAXED}) {
+        for (const bool segmented : {false, true}) {
+            Fixture telex;
+            telex.config.spell = spell;
+            telex.config.restore = BRONZECORE_IMMEDIATE;
+            telex.config.auto_segment = segmented;
+            telex.configure();
+            CHECK(telex.feed("aa aw ee oo ow uw dd ") == "â ă ê ô ơ ư đ ");
+            telex.feed("ta");
+            CHECK(shown(telex.key('w')) == "tă");
+            CHECK(telex.feed("ng ") == "tăng ");
+
+            Fixture vni;
+            vni.config.map = 1;
+            vni.config.spell = spell;
+            vni.config.restore = BRONZECORE_IMMEDIATE;
+            vni.config.auto_segment = segmented;
+            vni.configure();
+            CHECK(vni.feed("a6 a8 a65 d9 ") == "â ă ậ đ ");
+            vni.feed("da6");
+            CHECK(shown(vni.key('9')) == "đâ");
+            CHECK(vni.feed("u ") == "đâu ");
+            if (!segmented)
+                CHECK(vni.feed("da69 ") == "da69 ");
+        }
+    }
+}
+
 void telexPresets() {
     for (bool segmented : {false, true}) {
         Fixture simple;
@@ -978,6 +1007,7 @@ int main(int argc, char** argv) {
     }
     preeditOrder();
     mixedTelex();
+    singleLettersAndPrefixes();
     telexPresets();
     mixedKeymaps();
     restoreEscape();

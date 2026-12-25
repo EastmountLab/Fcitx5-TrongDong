@@ -1239,6 +1239,19 @@ int main(int argc,char **argv) {
 
     checkSyllableReload("Off");
 
+    Client prefix(instance,true,"syllable-prefix-editor");
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","VNI"},
+                {"Typing/Spelling","Strict"},{"Typing/Restore","Immediate"}});
+    r.focus(prefix);
+    r.textKeys(prefix,"a6");
+    CHECK(prefix.preedit()=="â");
+    CHECK(r.key(prefix,FcitxKey_space) && prefix.text=="â ");
+    r.textKeys(prefix,"da69");
+    CHECK(prefix.preedit()=="đâ");
+    r.textKeys(prefix,"u");
+    CHECK(r.key(prefix,FcitxKey_space) && prefix.text=="â đâu ");
+    r.unfocus(prefix);
+
     // In Strict mode the checkbox only relaxes initial consonants.
     Client foreign(instance,true,"foreign-onset-editor");
     r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"},{"Typing/Spelling","Strict"},{"Typing/Restore","OnCommit"}});
