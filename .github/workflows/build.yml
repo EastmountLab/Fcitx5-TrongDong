@@ -43,12 +43,20 @@ jobs:
       DESKTOP_ARTIFACT: TrongDong-desktop-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.artifact_baseline }}
     steps:
       # Run Node-based actions on the glibc host, not inside Alpine.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache desktop compiler output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trongdong-ccache
+          key: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-
       - name: Build, test and package desktop addon
         run: |
+          mkdir -p "$RUNNER_TEMP/trongdong-ccache"
           docker run --rm --volume "$PWD:/src" --workdir /src \
+            --volume "$RUNNER_TEMP/trongdong-ccache:/ccache" \
             --env TARGET_LIBC --env TARGET_ARCH --env DESKTOP_ARTIFACT \
             "$BUILD_IMAGE" sh -eu -c '
               test "$(uname -m)" = "$TARGET_ARCH"
@@ -56,15 +64,17 @@ jobs:
                 glibc)
                   apt-get update
                   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                    ca-certificates build-essential git meson ninja-build cmake pkgconf \
+                    ca-certificates build-essential ccache git meson ninja-build cmake pkgconf \
                     fcitx5 libfcitx5core-dev libfcitx5-qt6-dev qt6-base-dev \
                     libutf8proc-dev libxkbcommon-dev
                   ;;
                 musl)
-                  apk add --no-cache build-base git meson ninja cmake pkgconf \
+                  apk add --no-cache build-base ccache git meson ninja cmake pkgconf \
                     fcitx5 fcitx5-dev fcitx5-qt-dev qt6-qtbase-dev utf8proc-dev libxkbcommon-dev
                   ;;
               esac
+              export CC="ccache cc" CXX="ccache c++"
+              export CCACHE_DIR=/ccache CCACHE_BASEDIR=/src CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
               meson setup build --prefix=/usr --libdir=lib \
                 -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
               meson compile -C build
@@ -88,11 +98,19 @@ jobs:
               done
               test -f stage/usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
               tar -C stage -czf "build/$DESKTOP_ARTIFACT.tar.gz" usr
+              ccache --show-stats
             '
-      - uses: actions/upload-artifact@v4
+      - name: Make desktop cache readable by the runner
+        if: ${{ always() }}
+        run: |
+          cache_dir="$RUNNER_TEMP/trongdong-ccache"
+          if [ -d "$cache_dir" ]; then
+            sudo chown -R -- "$(id -u):$(id -g)" "$cache_dir"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.DESKTOP_ARTIFACT }}
           path: build/${{ env.DESKTOP_ARTIFACT }}.tar.gz
+          archive: false
           if-no-files-found: error
 
   freebsd:
@@ -100,21 +118,30 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache FreeBSD compiler output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache-freebsd
+          key: td-ccache-v1-freebsd15.1-x86_64-${{ github.sha }}
+          restore-keys: td-ccache-v1-freebsd15.1-x86_64-
       - name: Build and test in FreeBSD
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: '15.1'
           usesh: true
           prepare: |
-            pkg install -y ca_root_nss git meson ninja cmake pkgconf \
+            pkg install -y ca_root_nss ccache git meson ninja cmake pkgconf \
               fcitx5 fcitx5-qt6 qt6-base utf8proc libxkbcommon
           run: |
             set -eu
             test "$(uname -s)" = FreeBSD
             test "$(uname -m)" = amd64
+            export CC="ccache cc" CXX="ccache c++"
+            export CCACHE_DIR="$PWD/.ccache-freebsd" CCACHE_BASEDIR="$PWD"
+            export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
             meson setup build --prefix=/usr/local --libdir=lib \
               -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
             meson compile -C build
@@ -124,10 +151,11 @@ jobs:
               FCITX_DATA_DIRS="$PWD/stage/usr/local/share/fcitx5" \
               tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
             tar -C stage -czf build/TrongDong-desktop-freebsd-x86_64.tar.gz usr
-      - uses: actions/upload-artifact@v4
+            ccache --show-stats
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: TrongDong-desktop-freebsd-x86_64
           path: build/TrongDong-desktop-freebsd-x86_64.tar.gz
+          archive: false
           if-no-files-found: error
 
   android:
@@ -141,24 +169,24 @@ jobs:
       BUILD_ABI: ${{ matrix.abi }}
       ANDROID_ARTIFACT: TrongDong-android-${{ matrix.abi }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fcitx5-android/fcitx5-android
           ref: c190bae9ffa250d74c7689dd685793f60d1a627d
           path: build-android/host
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '9.9.3'
       - name: Set up Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           cmdline-tools-version: '12266719'
           packages: 'platforms;android-36 build-tools;36.1.0 ndk;28.0.13004108 cmake;3.31.6'
@@ -169,21 +197,21 @@ jobs:
           host=build-android/host
           git -C "$host" submodule update --init --recursive --depth 1 \
             lib/fcitx5/src/main/cpp/fcitx5 lib/fcitx5/src/main/cpp/prebuilt
-          gradle -p "$host" --console=plain :lib:fcitx5:prefabDebugPackage
+          gradle -p "$host" --console=plain --build-cache :lib:fcitx5:prefabDebugPackage
       - name: Build and verify Android addon
         run: |
           prefab="$PWD/build-android/host/lib/fcitx5/build/intermediates/prefab_package/debug/prefab"
-          gradle -p android --console=plain :plugin:assembleDebug \
+          gradle -p android --console=plain --build-cache :plugin:assembleDebug \
             -Pabi="$BUILD_ABI" -PfcitxSdk="$prefab"
           apk=android/plugin/build/outputs/apk/debug/plugin-debug.apk
           "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify "$apk"
           test "$(unzip -Z1 "$apk" 'lib/*')" = "lib/$BUILD_ABI/libtrongdong.so"
           unzip -p "$apk" assets/descriptor.json | grep -F 'usr/share/fcitx5/addon/trongdong.conf' >/dev/null
           cp "$apk" "build-android/$ANDROID_ARTIFACT.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.ANDROID_ARTIFACT }}
           path: build-android/${{ env.ANDROID_ARTIFACT }}.apk
+          archive: false
           if-no-files-found: error
 
   flatpak:
@@ -201,7 +229,7 @@ jobs:
       TARGET_ARCH: ${{ matrix.arch }}
       FLATPAK_ARTIFACT: TrongDong-flatpak-${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Flatpak SDK
@@ -211,6 +239,12 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           test "$(flatpak --default-arch)" = "$TARGET_ARCH"
           flatpak install --user --arch="$TARGET_ARCH" --noninteractive flathub org.fcitx.Fcitx5//stable org.kde.Sdk//6.11
+      - name: Cache Flatpak Git sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder/git
+          key: td-flatpak-git-v1-${{ matrix.arch }}-${{ hashFiles('org.fcitx.Fcitx5.Addon.TrongDong.yaml') }}
+          restore-keys: td-flatpak-git-v1-${{ matrix.arch }}-
       - name: Build and test Flatpak extension
         run: |
           flatpak-builder --user --arch="$TARGET_ARCH" --force-clean --repo=build-flatpak/repo \
@@ -223,8 +257,8 @@ jobs:
           test -f "$location/files/lib/fcitx5/libtrongdong.so"
           test -f "$location/files/share/fcitx5/addon/trongdong.conf"
           test -f "$location/files/share/icons/hicolor/scalable/status/org.fcitx.Fcitx5.fcitx-trongdong.svg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.FLATPAK_ARTIFACT }}
           path: build-flatpak/${{ env.FLATPAK_ARTIFACT }}.flatpak
+          archive: false
           if-no-files-found: error
