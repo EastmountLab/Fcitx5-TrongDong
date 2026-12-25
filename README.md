@@ -47,8 +47,21 @@ Cấp phát quyền cho daemon:
 sudo setcap cap_bpf,cap_perfmon,cap_net_admin+ep /path/to/trongdongd
 ```
 
+Preload cho app cần dùng mode eBPF
+```sh
+LD_PRELOAD=/path/to/libtrongdong-shim.so app
+```
+
+Nếu thích thì cũng có thể preload global bằng cách edit `/etc/ld.so.preload` và thêm dòng
+```
+/path/to/libtrongdong-shim.so
+```
+
+**Note**: tự thay /path/to bằng đường dẫn trong output khi chạy lệnh `meson install` bên trên
+
+
 Sau khi cài, khởi động lại Fcitx5 và thêm Trống Đồng trong Fcitx5 Configuration. Có thể đổi thư mục cài bằng
-`-Dfcitx_addon_dir=...` và `-Dfcitx_data_dir=...`.
+`-Dfcitx_addon_dir=...` và `-Dfcitx_data_dir=...`. Với mode eBPF thì có thể cần restart app/restart hệ thống để còn load shim nữa.
 
 Xem [kiểm thử](docs/validation.md)
 và [bật log](docs/logging.md).
