@@ -197,7 +197,26 @@ int main(int argc,char **argv) {
         checkStatusIcon("fcitx-trongdong-mono");
         r.settings({{"Appearance/IconStyle", "V mono"}});
         checkStatusIcon("fcitx-trongdong-v");
+        RawConfig iconSchema;
+        engine->getConfig()->dumpDescription(iconSchema);
+        const auto* tooltip = iconSchema.valueByPath("Appearance$AppearanceSettings/CustomIcon/Tooltip");
+        CHECK(tooltip && tooltip->find("~/.local/share/icons/hicolor/scalable/status/") != tooltip->npos &&
+              tooltip->find("~/.var/app/org.fcitx.Fcitx5/data/icons/hicolor/scalable/status/") != tooltip->npos);
+        r.settings({{"Appearance/IconStyle", "Custom"}});
+        checkStatusIcon("fcitx-trongdong"); // Empty name.
+        r.settings({{"Appearance/CustomIcon", "my-trongdong"}});
+        checkStatusIcon("my-trongdong");
+        r.settings({{"Appearance/CustomIcon", "my-second-icon"}});
+        checkStatusIcon("my-second-icon");
+        r.settings({{"Appearance/CustomIcon", "../my-trongdong.svg"}});
+        checkStatusIcon("fcitx-trongdong");
+        r.settings({{"Appearance/CustomIcon", "my-trongdong"}});
+        checkStatusIcon("my-trongdong");
         r.settings({{"Appearance/IconStyle", "Original"}});
+        checkStatusIcon("fcitx-trongdong");
+        r.settings({{"Appearance/IconStyle", "Custom"}});
+        checkStatusIcon("my-trongdong"); // Name retained across style switches.
+        r.settings({{"Appearance/IconStyle", "Original"}, {"Appearance/CustomIcon", ""}});
         checkStatusIcon("fcitx-trongdong");
 #endif
         CHECK(engine->subModeLabel(*entry, iconClient).empty());

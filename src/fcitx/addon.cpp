@@ -13,6 +13,9 @@
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/instance.h>
 #include <fcitx/userinterfacemanager.h>
+#if !TD_ANDROID_CONFIG
+#include <fcitx-utils/misc.h>
+#endif
 
 namespace td::frontend {
 using namespace fcitx;
@@ -68,7 +71,7 @@ std::string Addon::subModeIconImpl(const InputMethodEntry& entry, InputContext&)
     if (!flatpakStatusIcon_.empty())
         return flatpakStatusIcon_;
     if (*settings_.appearance->icon != config::IconStyle::Original)
-        return std::string(statusIconName(*settings_.appearance->icon));
+        return std::string(statusIconName(*settings_.appearance->icon, *settings_.appearance->customIcon));
 #endif
     return entry.icon();
 }
@@ -129,7 +132,8 @@ void Addon::persistSettings() {
 
 bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
 #if !TD_ANDROID_CONFIG
-    const auto previousIcon = *settings_.appearance->icon;
+    const auto previousStyle = *settings_.appearance->icon;
+    const std::string previousIcon(statusIconName(previousStyle, *settings_.appearance->customIcon));
 #endif
     if (!config::applySettings(settings_, engine_.get(), conf, allowIO))
         return false;
@@ -149,9 +153,12 @@ bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
 #endif
     updateAllModeActions();
 #if !TD_ANDROID_CONFIG
-    if (previousIcon != *settings_.appearance->icon || flatpakStatusIcon_.empty())
-        flatpakStatusIcon_ = exportFlatpakStatusIcon(*settings_.appearance->icon);
-    if (previousIcon != *settings_.appearance->icon) {
+    const auto style = *settings_.appearance->icon;
+    const auto icon = statusIconName(style, *settings_.appearance->customIcon);
+    const bool iconChanged = previousStyle != style || previousIcon != icon;
+    if (fcitx::isInFlatpak() && (iconChanged || flatpakStatusIcon_.empty()))
+        flatpakStatusIcon_ = exportStatusIcon(icon);
+    if (iconChanged) {
         instance_->inputContextManager().foreachFocused([this](InputContext* ic) {
             if (ic->propertyFor(&factory_)->enabled)
                 ic->updateUserInterface(UserInterfaceComponent::StatusArea);

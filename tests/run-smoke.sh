@@ -13,7 +13,11 @@ export TRONGDONG_EBPF_DAEMON_PATH="$dir/no-daemon"
 export TRONGDONG_EBPF_SOCKET_NAME="trongdong-ebpf-test-$$"
 export TRONGDONG_EBPF_KEYMAP_CACHE="$dir/ebpf-keymap"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-mkdir -p "$XDG_DATA_HOME/trongdong"
+mkdir -p "$XDG_DATA_HOME/trongdong" "$XDG_DATA_HOME/icons/hicolor/scalable/status"
+for icon in my-trongdong my-second-icon; do
+    printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' \
+        > "$XDG_DATA_HOME/icons/hicolor/scalable/status/$icon.svg"
+done
 printf '%s\n' 'đắk' > "$XDG_DATA_HOME/trongdong/vi-common.txt"
 if [ "${3:-}" = "--check-logging" ]; then
     log="$dir/trongdong.log"

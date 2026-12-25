@@ -12,6 +12,15 @@
 {"Per-application profiles", "Cấu hình theo ứng dụng"},
 {"Interface language", "Ngôn ngữ giao diện"},
 {"Icon style", "Kiểu biểu tượng"},
+{"Custom icon name", "Tên biểu tượng tự đặt"},
+{"Used only with Custom. Enter an icon name without a path or extension, e.g. my-trongdong. "
+ "Place my-trongdong.svg in ~/.local/share/icons/hicolor/scalable/status/ "
+ "(or $XDG_DATA_HOME/icons/hicolor/scalable/status/). For Fcitx5 Flatpak, use "
+ "~/.var/app/org.fcitx.Fcitx5/data/icons/hicolor/scalable/status/.",
+ "Chỉ dùng với Tự đặt. Nhập tên biểu tượng, không kèm đường dẫn hoặc đuôi tệp, ví dụ my-trongdong. "
+ "Đặt my-trongdong.svg vào ~/.local/share/icons/hicolor/scalable/status/ "
+ "(hoặc $XDG_DATA_HOME/icons/hicolor/scalable/status/). Với Fcitx5 Flatpak, dùng "
+ "~/.var/app/org.fcitx.Fcitx5/data/icons/hicolor/scalable/status/."},
 {"Original", "Màu đồng"},
 {"Trống Đồng mono", "Trống Đồng đơn sắc"},
 {"V mono", "Chữ V đơn sắc"},

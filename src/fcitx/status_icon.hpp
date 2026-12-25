@@ -9,6 +9,6 @@
 #include <string_view>
 
 namespace td::frontend {
-std::string_view statusIconName(config::IconStyle);
-std::string exportFlatpakStatusIcon(config::IconStyle);
+std::string_view statusIconName(config::IconStyle, std::string_view custom = {});
+std::string exportStatusIcon(std::string_view name);
 } // namespace td::frontend

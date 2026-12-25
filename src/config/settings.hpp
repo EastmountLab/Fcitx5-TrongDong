@@ -81,15 +81,21 @@ FCITX_CONFIG_ENUM_NAME(EbpfKeymap, "Extended keycodes", "Rebound keys", "Compose
 #endif
 
 using ui::Language;
-enum class IconStyle { Original, DrumMono, LetterV };
-FCITX_CONFIG_ENUM_NAME(IconStyle, "Original", "Trống Đồng mono", "V mono")
+enum class IconStyle { Original, DrumMono, LetterV, Custom };
+FCITX_CONFIG_ENUM_NAME(IconStyle, "Original", "Trống Đồng mono", "V mono", "Custom")
 
 #if TD_ANDROID_CONFIG
 #define TD_ICON_STYLE_OPTION
 #else
 #define TD_ICON_STYLE_OPTION \
     OptionWithAnnotation<IconStyle, EnumAnnotation> icon{ \
-        this, "IconStyle", "Icon style", IconStyle::Original};
+        this, "IconStyle", "Icon style", IconStyle::Original}; \
+    TooltipOption<std::string> customIcon{ \
+        this, "CustomIcon", "Custom icon name", {}, {}, {}, fcitx::ToolTipAnnotation{ \
+            "Used only with Custom. Enter an icon name without a path or extension, e.g. my-trongdong. " \
+            "Place my-trongdong.svg in ~/.local/share/icons/hicolor/scalable/status/ " \
+            "(or $XDG_DATA_HOME/icons/hicolor/scalable/status/). For Fcitx5 Flatpak, use " \
+            "~/.var/app/org.fcitx.Fcitx5/data/icons/hicolor/scalable/status/."}};
 #endif
 FCITX_CONFIGURATION(
     AppearanceSettings,

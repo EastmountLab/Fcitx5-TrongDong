@@ -172,6 +172,12 @@ if fcitx.found()
       args : [smoke, trongdong], depends : [trongdong])
     test('fcitx5-addon-logging', find_program('tests/run-smoke.sh'),
       args : [smoke, trongdong, '--check-logging'], depends : [trongdong])
+    status_icon_test = executable('td-status-icon-test',
+      ['tests/status_icon.cpp', 'src/fcitx/status_icon.cpp'],
+      include_directories: td_includes,
+      dependencies: [fcitx, bc_dep, unicode], cpp_args: td_config_args)
+    test('native-status-icon-export', find_program('tests/run-smoke.sh'), args: [status_icon_test])
+
     test('fcitx5-addon-discovery', find_program('tests/discover.sh'),
       args : [smoke.full_path(), trongdong.full_path(),
         meson.project_source_root() / 'data/trongdong-addon.conf',
