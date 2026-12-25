@@ -55,10 +55,11 @@ FCITX_CONFIG_ENUM_NAME(OutputCodec, "Unicode", "TCVN3", "VNI Windows", "Unicode 
                        "VISCII", "Windows 1258", "VPS", "BKHCM 1", "BKHCM 2", "Vietware Full",
                        "Vietware X", "NCR Decimal", "NCR Hex", "C Unicode Escape", "C UTF-8 Octal")
 enum class Map : uint8_t {
-    Telex, VNI, VIQR, TelexVni = td::mapTelexVni,
-    TelexVniViqr = td::mapTelexVniViqr, Custom = td::mapCustom
+    SimpleTelex, VNI, VIQR, TelexVni = td::mapTelexVni,
+    TelexVniViqr = td::mapTelexVniViqr, Custom = td::mapCustom, Telex = td::mapTelex
 };
-FCITX_CONFIG_ENUM_NAME(Map, "Telex", "VNI", "VIQR", "Telex + VNI", "Telex + VNI + VIQR", "Custom")
+FCITX_CONFIG_ENUM_NAME(Map, "Simple Telex", "VNI", "VIQR", "Telex + VNI",
+                       "Telex + VNI + VIQR", "Custom", "Telex")
 enum class Pending { Off, AfterOnset, Anywhere };
 FCITX_CONFIG_ENUM_NAME(Pending, "Off", "AfterOnset", "Anywhere")
 enum class Spell { Off, Relaxed, Strict };
@@ -97,7 +98,7 @@ public:
 
 FCITX_CONFIGURATION(
     TypingSettings,
-    InputMapOption map{this, "InputMethod", "Input map", Map::Telex};
+    InputMapOption map{this, "InputMethod", "Input map", Map::SimpleTelex};
     OptionWithAnnotation<Pending, EnumAnnotation> pending{this, "PendingTone", "Tone before vowel", Pending::Off};
     OptionWithAnnotation<Spell, EnumAnnotation> spell{this, "Spelling", "Spelling check", Spell::Relaxed};
     OptionWithAnnotation<Restore, EnumAnnotation> restore{this, "Restore", "Restore invalid input", Restore::Immediate};

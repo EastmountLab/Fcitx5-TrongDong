@@ -6,6 +6,7 @@
 {"Dictionary and macros", "Từ điển và gõ tắt"},
 {"Appearance", "Giao diện"},
 {"Per-application profiles", "Cấu hình theo ứng dụng"},
+{"Simple Telex", "Telex giản lược"},
 {"Interface language", "Ngôn ngữ giao diện"},
 {"Input map", "Kiểu gõ"},
 {"Tone before vowel", "Gõ dấu trước nguyên âm"},

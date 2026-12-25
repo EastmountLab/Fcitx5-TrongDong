@@ -50,7 +50,7 @@ modules:
       - type: git
         url: https://github.com/EastmountLab/BronzeCore.git
         # Keep in sync with subprojects/bronzecore.wrap.
-        commit: 2ed16939e19f040f1486ab6c001640b0ad2905dc
+        commit: 7c615b7d1f6fafc203eb4887681f7dfecbcbccfa
         dest: subprojects/bronzecore
       - type: git
         url: https://github.com/JuliaStrings/utf8proc.git

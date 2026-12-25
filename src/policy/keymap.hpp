@@ -11,6 +11,7 @@ namespace td {
 inline constexpr uint8_t mapTelexVni = 3;
 inline constexpr uint8_t mapTelexVniViqr = 4;
 inline constexpr uint8_t mapCustom = 5;
+inline constexpr uint8_t mapTelex = 6;
 BronzeCoreKeymap builtinMap(uint8_t);
 constexpr unsigned lowerAscii(unsigned key) {
     return key - 'A' < 26 ? key + 32 : key;

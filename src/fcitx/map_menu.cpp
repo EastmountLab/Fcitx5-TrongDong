@@ -6,10 +6,12 @@
 namespace td::frontend {
 namespace {
 using config::Map;
-constexpr std::array mapIds{"trongdong-map-telex", "trongdong-map-vni", "trongdong-map-viqr",
-                            "trongdong-map-telex-vni", "trongdong-map-telex-vni-viqr",
-                            "trongdong-map-custom",
-};
+constexpr std::array mapIds{"trongdong-map-simple-telex", "trongdong-map-vni",
+                            "trongdong-map-viqr", "trongdong-map-telex-vni",
+                            "trongdong-map-telex-vni-viqr", "trongdong-map-custom",
+                            "trongdong-map-telex"};
+constexpr std::array mapMenuOrder{Map::SimpleTelex, Map::Telex, Map::VNI, Map::VIQR,
+                                  Map::TelexVni, Map::TelexVniViqr, Map::Custom};
 } // namespace
 
 void Addon::setupMapActions() {
@@ -35,8 +37,9 @@ void Addon::setupMapActions() {
             };
         }
         ui.registerAction(mapIds[i], &choice);
-        mapMenu_.addAction(&choice);
     }
+    for (const auto map : mapMenuOrder)
+        mapMenu_.addAction(&mapChoices_[static_cast<size_t>(map)]);
 }
 
 void Addon::updateMapActions(InputContext& ic) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canonical.hpp"
 #include "codec.hpp"
+#include "keymap.hpp"
 #include "lexicon.hpp"
 #include "profiles.hpp"
 #include "runtime.hpp"
@@ -90,6 +91,27 @@ void mixedTelex() {
         CHECK(f.feed("buzzard expressway ") == "buzzard expressway ");
         CHECK(f.feed("boot root loot boots roojt tieets ") == "boot root loot bốt rột tiết ");
         CHECK(f.feed("BooT thichs ") == "BooT thích ");
+    }
+}
+
+void telexPresets() {
+    for (bool segmented : {false, true}) {
+        Fixture simple;
+        simple.config.auto_segment = segmented;
+        simple.configure();
+        CHECK(simple.feed("w W [ ] { } uw ow aw ") == "w W [ ] { } ư ơ ă ");
+
+        Fixture full;
+        full.config.map = td::mapTelex;
+        full.config.auto_segment = segmented;
+        full.configure();
+        CHECK(full.feed("w W [ ] { } uw ow aw ") == "ư Ư ơ ư Ơ Ư ư ơ ă ");
+        CHECK(full.feed("t[i wows ww [[ ]] {{ }} ") == "tơi ướ w [ ] { } ");
+        CHECK(shown(full.key('w')) == "ư");
+        CHECK(shown(full.key(TD_RAW_ESCAPE)) == "w");
+        CHECK(shown(full.key(TD_RAW_ESCAPE)).empty());
+        CHECK(shown(full.key('[')) == "ơ");
+        CHECK(shown(full.key(8)).empty());
     }
 }
 
@@ -956,6 +978,7 @@ int main(int argc, char** argv) {
     }
     preeditOrder();
     mixedTelex();
+    telexPresets();
     mixedKeymaps();
     restoreEscape();
     ownedSuffixOnly();

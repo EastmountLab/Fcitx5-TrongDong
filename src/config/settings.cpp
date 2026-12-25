@@ -87,7 +87,7 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
     next.appearance.mutableValue()->language.setValue(ui::Language::System);
     next.lexicon.mutableValue()->dictionaryPath.setValue(std::string{});
     if (*next.typing->map == Map::Custom && next.customKeymap->bindings->empty())
-        next.typing.mutableValue()->map.setValue(Map::Telex);
+        next.typing.mutableValue()->map.setValue(Map::SimpleTelex);
 #endif
     const auto lex = lexiconConfigText(*next.lexicon->lexicon);
     std::string profiles, custom;

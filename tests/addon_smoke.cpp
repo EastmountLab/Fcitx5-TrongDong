@@ -188,11 +188,11 @@ int main(int argc,char **argv) {
         iconClient.focusIn();
         instance.setCurrentInputMethod(&iconClient, "trongdong", true);
         instance.showInputMethodInformation(&iconClient);
-        CHECK(modePopup(iconClient.inputPanel()) == "Trống Đồng (Telex)");
+        CHECK(modePopup(iconClient.inputPanel()) == "Trống Đồng (Simple Telex)");
         r.settings({{"Typing/InputMethod", "VNI"}});
         instance.showInputMethodInformation(&iconClient);
         CHECK(modePopup(iconClient.inputPanel()) == "Trống Đồng (VNI)");
-        r.settings({{"Typing/InputMethod", "Telex"}});
+        r.settings({{"Typing/InputMethod", "Simple Telex"}});
         iconClient.focusOut();
         manager.setGroup(std::move(originalGroup));
     }
@@ -207,7 +207,7 @@ int main(int argc,char **argv) {
 #endif
         Client redacted(instance, false, "logging-test");
         redacted.setText("PRIVATE_SURROUNDING_PAYLOAD", 0, 0);
-        r.settings({{"Output/Mode", "Preedit"}, {"Typing/InputMethod", "Telex"}});
+        r.settings({{"Output/Mode", "Preedit"}, {"Typing/InputMethod", "Simple Telex"}});
         r.focus(redacted);
         CHECK(r.key(redacted, FcitxKey_q));
         CHECK(redacted.preedit() == "q");
@@ -298,7 +298,7 @@ int main(int argc,char **argv) {
             const auto key = std::string("AndroidEditors/") + path;
             CHECK(readback.valueByPath(key) && *readback.valueByPath(key) == *edits.valueByPath(key));
         }
-        CHECK(*readback.valueByPath("Typing/InputMethod") == "Telex");
+        CHECK(*readback.valueByPath("Typing/InputMethod") == "Simple Telex");
         CHECK(*readback.valueByPath("Output/OutputCodec") == "Unicode NFD");
         CHECK(readback.valueByPath("Appearance/Language") &&
               *readback.valueByPath("Appearance/Language") == "System");
@@ -341,7 +341,7 @@ int main(int argc,char **argv) {
         CHECK(*loadedCustom.valueByPath("CustomKeymap/Bindings/0/Key") == "x");
         auto* customAction = instance.userInterfaceManager().lookupAction("trongdong-map-custom");
         Client customClient(instance, false, "android-custom-map");
-        r.settings({{"Typing/InputMethod","Telex"}});
+        r.settings({{"Typing/InputMethod","Simple Telex"}});
         r.focus(customClient);
         customAction->activate(&customClient);
         CHECK(customAction->isChecked(&customClient));
@@ -361,7 +361,7 @@ int main(int argc,char **argv) {
         engine->reloadConfig();
         RawConfig fallback;
         engine->getConfig()->save(fallback);
-        CHECK(*fallback.valueByPath("Typing/InputMethod") == "Telex");
+        CHECK(*fallback.valueByPath("Typing/InputMethod") == "Simple Telex");
         CHECK(!fallback.get("CustomKeymap/Bindings/0"));
 
         Client typing(instance, false, "android-typing-regression");
@@ -467,7 +467,7 @@ int main(int argc,char **argv) {
         Client localized(instance, false, "localized-menu");
         r.focus(localized);
         auto& uim = instance.userInterfaceManager();
-        CHECK(uim.lookupAction("trongdong-map")->shortText(&localized) == "Kiểu gõ: Telex");
+        CHECK(uim.lookupAction("trongdong-map")->shortText(&localized) == "Kiểu gõ: Telex giản lược");
         CHECK(uim.lookupAction("trongdong-codec")->shortText(&localized) == "Bảng mã: Unicode");
         CHECK(uim.lookupAction("trongdong-mode")->shortText(&localized) == "Chế độ gõ: Gạch chân");
         CHECK(uim.lookupAction("trongdong-mode-global")->shortText(&localized) ==
@@ -558,10 +558,10 @@ int main(int argc,char **argv) {
         CHECK(r.key(reopen,FcitxKey_space));
         CHECK(r.key(reopen,FcitxKey_5) && reopen.text=="🙂tiệng 5 Việt");
         r.unfocus(reopen);
-        r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},{"Output/OutputCodec","Unicode"}});
+        r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"},{"Output/OutputCodec","Unicode"}});
     }
     {
-        r.settings({{"Output/Mode","Surrounding"},{"Typing/InputMethod","Telex"},{"Output/OutputCodec","Unicode"}});
+        r.settings({{"Output/Mode","Surrounding"},{"Typing/InputMethod","Simple Telex"},{"Output/OutputCodec","Unicode"}});
         Client completion(instance,true,"inline-completion");
         r.focus(completion);
         r.textKeys(completion,"a");
@@ -589,7 +589,7 @@ int main(int argc,char **argv) {
         CHECK(r.key(cold,FcitxKey_i) && cold.text=="tai");
         CHECK(r.key(cold,FcitxKey_5) && cold.text=="tại" && cold.deletes==1);
         r.unfocus(cold);
-        r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"}});
+        r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"}});
     }
     r.settings({{"Typing/GraphemeBackspace","False"}});
 
@@ -645,7 +645,7 @@ int main(int argc,char **argv) {
     r.customMap({{"x", "Grave"}, {"x", "Acute"}});
     engine->reloadConfig();
     r.focus(a); r.textKeys(a,"aqx"); CHECK(a.preedit()=="ắ"); r.unfocus(a);
-    r.settings({{"Typing/InputMethod","Telex"},{"Typing/PendingTone","Anywhere"}});
+    r.settings({{"Typing/InputMethod","Simple Telex"},{"Typing/PendingTone","Anywhere"}});
     r.focus(a); r.textKeys(a,"sa"); CHECK(a.preedit()=="á"); r.unfocus(a);
     r.settings({{"Typing/PendingTone","Off"},{"Output/OutputCodec","Unicode NFD"}});
     r.focus(a); r.textKeys(a,"aws"); CHECK(a.preedit()=="a\u0306\u0301"); r.unfocus(a);
@@ -715,20 +715,33 @@ int main(int argc,char **argv) {
 #endif
 
     auto *maps=ui.lookupAction("trongdong-map");
-    auto *telex=ui.lookupAction("trongdong-map-telex");
+    auto *telex=ui.lookupAction("trongdong-map-simple-telex");
+    auto *fullTelex=ui.lookupAction("trongdong-map-telex");
     auto *vni=ui.lookupAction("trongdong-map-vni");
     auto *viqr=ui.lookupAction("trongdong-map-viqr");
     auto *telexVni=ui.lookupAction("trongdong-map-telex-vni");
     auto *mixed=ui.lookupAction("trongdong-map-telex-vni-viqr");
     auto *custom=ui.lookupAction("trongdong-map-custom");
-    CHECK(maps && maps->menu() && telex && vni && viqr && telexVni && mixed && custom);
-    CHECK(maps->menu()->actions()==std::vector<Action*>({telex,vni,viqr,telexVni,mixed,custom}));
+    CHECK(maps && maps->menu() && telex && fullTelex && vni && viqr && telexVni && mixed && custom);
+    CHECK(maps->menu()->actions()==std::vector<Action*>({telex,fullTelex,vni,viqr,telexVni,mixed,custom}));
+
+    Client telexEditor(instance,true,"telex-preset-test");
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"}});
+    r.focus(telexEditor);
+    r.textKeys(telexEditor,"w");
+    CHECK(telexEditor.preedit()=="w");
+    fullTelex->activate(&telexEditor);
+    CHECK(fullTelex->isChecked(&telexEditor) && telexEditor.text=="w");
+    r.textKeys(telexEditor,"w");
+    CHECK(telexEditor.preedit()=="ư");
+    telex->activate(&telexEditor);
+    r.unfocus(telexEditor);
 
     Client mapEditor(instance,true,"map-menu-test");
-    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"}});
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"}});
     r.customMap({});
     r.focus(mapEditor);
-    CHECK(telex->isChecked(&mapEditor) && maps->shortText(&mapEditor)=="Input method: Telex");
+    CHECK(telex->isChecked(&mapEditor) && maps->shortText(&mapEditor)=="Input method: Simple Telex");
     custom->activate(&mapEditor);
     CHECK(telex->isChecked(&mapEditor) && !custom->isChecked(&mapEditor));
     r.textKeys(mapEditor,"as");
@@ -1064,7 +1077,7 @@ int main(int argc,char **argv) {
             return true;
         });
     CHECK(foundEscapedExpansion);
-    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},{"Lexicon/MacrosAuto","True"},
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"},{"Lexicon/MacrosAuto","True"},
                 {"Lexicon/Suggestions","True"}, {"Shortcuts/MacroKey/0","Control+Alt+M"},
                 {"Shortcuts/RestoreKey/0","Control+Alt+R"},{"Shortcuts/ToggleKey/0","Control+Alt+T"}});
     r.focus(editor);
@@ -1186,7 +1199,7 @@ int main(int argc,char **argv) {
         checkSelection(current);
     };
     Client seg(instance,true,"segment-editor");
-    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"},
                 {"Typing/SyllableHandling","Auto Segment"},{"Lexicon/CommonDictionary","True"},
                 {"Typing/Spelling","Off"},{"Typing/Restore","Off"}});
     checkSyllableReload("Auto Segment");
@@ -1212,7 +1225,7 @@ int main(int argc,char **argv) {
 
     // In Strict mode the checkbox only relaxes initial consonants.
     Client foreign(instance,true,"foreign-onset-editor");
-    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Telex"},{"Typing/Spelling","Strict"},{"Typing/Restore","OnCommit"}});
+    r.settings({{"Output/Mode","Preedit"},{"Typing/InputMethod","Simple Telex"},{"Typing/Spelling","Strict"},{"Typing/Restore","OnCommit"}});
     r.focus(foreign);
     r.textKeys(foreign,"zuif");
     CHECK(r.key(foreign,FcitxKey_space) && foreign.text=="zuif ");

@@ -39,7 +39,7 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
 #if TD_WITH_EBPF
         c.fallback >= fallbacks.size() ||
 #endif
-        c.codec >= codecNames.size() || c.map > mapCustom ||
+        c.codec >= codecNames.size() || c.map > mapTelex ||
         c.pending > 2 || c.spell > 2 || c.restore > 2 ||
         std::ranges::any_of(flags, [](auto flag) { return flag > 1; })) {
         throw std::invalid_argument("Invalid configuration enum or boolean");

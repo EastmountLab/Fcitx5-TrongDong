@@ -30,6 +30,18 @@ BronzeCoreKeymap builtinMap(uint8_t index) {
                                                          BRONZECORE_VIQR};
     if (index < maps.size())
         return maps[index];
+    if (index == mapTelex) {
+        static constexpr BronzeCoreRule shortcuts[] = {
+            BRONZECORE_DIRECT('[', BRONZECORE_O_HORN),
+            BRONZECORE_DIRECT(']', BRONZECORE_U_HORN),
+            BRONZECORE_DIRECT('w', BRONZECORE_U_HORN),
+            BRONZECORE_DIRECT('{', BRONZECORE_DIRECT_UPPER_O_HORN),
+            BRONZECORE_DIRECT('}', BRONZECORE_DIRECT_UPPER_U_HORN),
+        };
+        static const auto full = mergeMaps(std::array{
+            BRONZECORE_TELEX, BronzeCoreKeymap{shortcuts, std::size(shortcuts)}});
+        return {full.data(), full.size()};
+    }
     if (index == mapTelexVni) {
         static const auto combined = mergeMaps(std::span(maps).first<2>());
         return {combined.data(), combined.size()};
