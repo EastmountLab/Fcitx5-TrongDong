@@ -1,4 +1,9 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Minimal preloaded shim for the eBPF keyboard backend.
  *
  * Responsibilities:

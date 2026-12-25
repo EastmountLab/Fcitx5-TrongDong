@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
 shim32_arch = ['-m32']
 shim32 = shared_module('trongdong-shim',
   files('../shim.c', '../activation.c', '../keymap-cache.c'),

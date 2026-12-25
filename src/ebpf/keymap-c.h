@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Keymap text editing shared by the preloaded shim and the tests. Plain C so
  * the shim stays free of C++ runtime dependencies. */
 #pragma once

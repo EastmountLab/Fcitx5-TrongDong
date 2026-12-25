@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Shared memory ring between the fcitx5 addon (producer) and the eBPF
  * daemon (consumer), plain C so both sides can include it.
  *

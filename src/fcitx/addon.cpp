@@ -1,4 +1,8 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 #include "addon.hpp"
 #include "status_icon.hpp"
 #include "config/app_profiles.hpp"

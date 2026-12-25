@@ -1,4 +1,8 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 #include "status_icon.hpp"
 #if !TD_ANDROID_CONFIG
 #include <fcitx-utils/misc.h>

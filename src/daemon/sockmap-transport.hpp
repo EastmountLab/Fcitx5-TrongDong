@@ -1,4 +1,9 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Raw AF_UNIX ingress transport for pre-encoded X11/Wayland events.
  *
  * Target sockets live in a persistent BPF_MAP_TYPE_SOCKHASH keyed by their

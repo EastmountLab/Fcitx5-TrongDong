@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
 project('trongdong', 'c', 'cpp', version : '0.1.0', meson_version : '>=1.3',
   default_options : ['cpp_std=c++20', 'buildtype=release', 'b_ndebug=false'])
 is_android = host_machine.system() == 'android'

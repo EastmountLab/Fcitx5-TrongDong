@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Shared between the preloaded shim and the tests. */
 #pragma once
 #include <stddef.h>

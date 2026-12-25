@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* The client thread delivers asynchronous completions from a shared-memory
  * ring synchronized with process-shared futexes. */
 #include "client.hpp"

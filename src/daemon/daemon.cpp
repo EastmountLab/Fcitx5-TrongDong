@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* The eBPF keyboard daemon: the only process that needs CAP_BPF,
  * CAP_PERFMON and CAP_NET_ADMIN.  It exclusively owns the SOCKMAP transport,
  * the wire observer, the fd source, the keymap builder and the keyboard

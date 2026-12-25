@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Printable ASCII, the Vietnamese precomposed letters and the combining
  * marks used by Unicode NFD output, shared by the preloaded shim (which adds
  * them to the client's keymap) and the addon (which presses the keycodes).

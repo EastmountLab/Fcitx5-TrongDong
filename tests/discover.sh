@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/td-discover.XXXXXXXX")
 trap 'rm -rf -- "$dir"' EXIT HUP INT TERM
