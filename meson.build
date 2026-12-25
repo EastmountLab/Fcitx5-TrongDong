@@ -76,6 +76,7 @@ if fcitx.found()
     'src/android/editors.cpp',
     'src/fcitx/config_dialogs.cpp',
     'src/fcitx/addon.cpp',
+    'src/fcitx/status_icon.cpp',
     'src/ui/language.cpp',
     'src/fcitx/context.cpp',
     'src/fcitx/delivery.cpp',
@@ -124,20 +125,38 @@ if fcitx.found()
   install_data('data/trongdong-addon.conf', rename : 'trongdong.conf', install_dir : ddir / 'addon')
   install_data('data/trongdong.conf', install_dir : ddir / 'inputmethod')
   td_icon = 'data/fcitx-trongdong.svg'
-  td_icon_dir = get_option('datadir') / 'icons' / 'hicolor' / 'scalable'
-  install_data(td_icon, install_dir: td_icon_dir / 'apps')
+  td_icons = get_option('datadir') / 'icons'
+  td_hicolor = td_icons / 'hicolor' / 'scalable'
+  install_data(td_icon, install_dir: td_hicolor / 'apps')
   if not is_android
-    install_data(td_icon, install_dir: td_icon_dir / 'status')
-  # Breeze resolves the generic fcitx icon before checking hicolor.
-  foreach theme : ['breeze', 'breeze-dark']
-    foreach size : ['22', '24']
-      install_data(td_icon, install_dir: get_option('datadir') / 'icons' / theme / 'status' / size)
-    endforeach
-  endforeach
-    # Fcitx qualifies SNI and panel icon names when running inside Flatpak.
+    install_data(td_icon, install_dir: td_hicolor / 'status')
     foreach context : ['apps', 'status']
-      install_data(td_icon, install_dir: td_icon_dir / context,
+      install_data(td_icon, install_dir: td_hicolor / context,
         rename: 'org.fcitx.Fcitx5.fcitx-trongdong.svg')
+    endforeach
+    foreach theme : ['breeze', 'breeze-dark']
+      foreach size : ['22', '24']
+        install_data(td_icon, install_dir: td_icons / theme / 'status' / size)
+      endforeach
+    endforeach
+    foreach slug : ['fcitx-trongdong-mono', 'fcitx-trongdong-v']
+      foreach theme, color : {'hicolor': '#767676', 'breeze': '#232629', 'breeze-dark': '#eff0f1'}
+        svg = configure_file(input: 'data/' + slug + '.svg.in',
+          output: theme + '-' + slug + '.svg',
+          configuration: configuration_data({'td_icon_color': color}))
+        if theme == 'hicolor'
+          foreach context : ['apps', 'status']
+            install_data(svg, install_dir: td_hicolor / context, rename: slug + '.svg')
+            install_data(svg, install_dir: td_hicolor / context,
+              rename: 'org.fcitx.Fcitx5.' + slug + '.svg')
+          endforeach
+        else
+          foreach size : ['22', '24']
+            install_data(svg, install_dir: td_icons / theme / 'status' / size,
+              rename: slug + '.svg')
+          endforeach
+        endif
+      endforeach
     endforeach
   endif
   install_data(bc_dictionary, bc_dictionary_license,

@@ -178,7 +178,23 @@ int main(int argc,char **argv) {
         const auto* entry = instance.inputMethodManager().entry("trongdong");
         CHECK(entry);
         Client iconClient(instance);
-        CHECK(engine->subModeIcon(*entry, iconClient) == "fcitx-trongdong");
+        const auto checkStatusIcon = [&](std::string_view name) {
+            const auto icon = engine->subModeIcon(*entry, iconClient);
+            const std::string file = "/" + std::string(name) + ".svg";
+            if (std::getenv("TD_EXPECT_EXPORTED_ICON"))
+                CHECK(icon.starts_with("/") && icon.ends_with(file) && std::ifstream(icon).good());
+            else
+                CHECK(icon == name || (icon.starts_with("/") && icon.ends_with(file)));
+        };
+        checkStatusIcon("fcitx-trongdong");
+#if !TD_ANDROID_CONFIG
+        r.settings({{"Appearance/IconStyle", "Trống Đồng mono"}});
+        checkStatusIcon("fcitx-trongdong-mono");
+        r.settings({{"Appearance/IconStyle", "V mono"}});
+        checkStatusIcon("fcitx-trongdong-v");
+        r.settings({{"Appearance/IconStyle", "Original"}});
+        checkStatusIcon("fcitx-trongdong");
+#endif
         CHECK(engine->subModeLabel(*entry, iconClient).empty());
         auto& manager = instance.inputMethodManager();
         auto originalGroup = manager.currentGroup();

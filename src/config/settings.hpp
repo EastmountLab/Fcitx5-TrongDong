@@ -77,11 +77,22 @@ FCITX_CONFIG_ENUM_NAME(EbpfKeymap, "Extended keycodes", "Rebound keys", "Compose
 #endif
 
 using ui::Language;
+enum class IconStyle { Original, DrumMono, LetterV };
+FCITX_CONFIG_ENUM_NAME(IconStyle, "Original", "Trống Đồng mono", "V mono")
 
+#if TD_ANDROID_CONFIG
+#define TD_ICON_STYLE_OPTION
+#else
+#define TD_ICON_STYLE_OPTION \
+    OptionWithAnnotation<IconStyle, EnumAnnotation> icon{ \
+        this, "IconStyle", "Icon style", IconStyle::Original};
+#endif
 FCITX_CONFIGURATION(
     AppearanceSettings,
     OptionWithAnnotation<Language, EnumAnnotation> language{
-        this, "Language", "Interface language", Language::System};);
+        this, "Language", "Interface language", Language::System};
+    TD_ICON_STYLE_OPTION);
+#undef TD_ICON_STYLE_OPTION
 
 class InputMapOption : public OptionWithAnnotation<Map, EnumAnnotation> {
     using Base = OptionWithAnnotation<Map, EnumAnnotation>;

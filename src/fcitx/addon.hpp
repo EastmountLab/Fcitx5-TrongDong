@@ -128,6 +128,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     };
     std::vector<std::unique_ptr<PreferenceActions>> preferenceActions_;
 #if !TD_ANDROID_CONFIG
+    std::string flatpakStatusIcon_;
     ModeAction appHeading_, scopeSeparator_, globalHeading_;
 #endif
     Menu modeMenu_;

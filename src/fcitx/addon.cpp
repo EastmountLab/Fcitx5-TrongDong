@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "addon.hpp"
+#include "status_icon.hpp"
 #include "config/app_profiles.hpp"
 #if TD_WITH_EBPF
 #include "ebpf/client.hpp"
@@ -59,6 +60,12 @@ std::string Addon::subMode(const InputMethodEntry&, InputContext&) {
 }
 
 std::string Addon::subModeIconImpl(const InputMethodEntry& entry, InputContext&) {
+#if !TD_ANDROID_CONFIG
+    if (!flatpakStatusIcon_.empty())
+        return flatpakStatusIcon_;
+    if (*settings_.appearance->icon != config::IconStyle::Original)
+        return std::string(statusIconName(*settings_.appearance->icon));
+#endif
     return entry.icon();
 }
 
@@ -117,6 +124,9 @@ void Addon::persistSettings() {
 }
 
 bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
+#if !TD_ANDROID_CONFIG
+    const auto previousIcon = *settings_.appearance->icon;
+#endif
     if (!config::applySettings(settings_, engine_.get(), conf, allowIO))
         return false;
 #if TD_WITH_EBPF
@@ -134,6 +144,17 @@ bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
     syncEbpf();
 #endif
     updateAllModeActions();
+#if !TD_ANDROID_CONFIG
+    if (previousIcon != *settings_.appearance->icon || flatpakStatusIcon_.empty())
+        flatpakStatusIcon_ = exportFlatpakStatusIcon(*settings_.appearance->icon);
+    if (previousIcon != *settings_.appearance->icon) {
+        instance_->inputContextManager().foreachFocused([this](InputContext* ic) {
+            if (ic->propertyFor(&factory_)->enabled)
+                ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+            return true;
+        });
+    }
+#endif
     return true;
 }
 
