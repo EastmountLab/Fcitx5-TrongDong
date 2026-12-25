@@ -21,6 +21,8 @@ std::string copy(TdBytes s) { return s.len ? std::string(s.data, s.len) : std::s
 TdFrame frame(const InputContext& ic, bool explicitEcho) {
     TdFrame f{};
     f.app = bytes(ic.program());
+    if (ic.frontendName() == "androidfrontend")
+        f.flags |= TD_ANDROID_EDITOR;
     if (ic.frontendName() == "dbus")
         f.flags |= TD_DELETE_SELECTION;
     if (ic.frontendName() != "wayland_v2") {

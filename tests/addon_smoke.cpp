@@ -1158,13 +1158,68 @@ int main(int argc,char **argv) {
     r.settings({{"Output/Mode","Surrounding"}});
     android.setText("",0,0);
     r.focus(android);
+    android.surroundingText().invalidate();
+    android.updateSurroundingText();
     r.textKeys(android,"ban");
-    CHECK(android.text=="ban" && android.preedit().empty());
-    const auto surroundingCandidates = android.inputPanel().candidateList();
-    CHECK(surroundingCandidates && surroundingCandidates->size()==2);
-    surroundingCandidates->candidate(1).select(&android);
-    CHECK(android.text=="bạn" && !android.inputPanel().candidateList());
+    CHECK(android.text.empty() && android.preedit()=="ban");
+    const auto fallbackCandidates = android.inputPanel().candidateList();
+    CHECK(fallbackCandidates && fallbackCandidates->size()==2);
+    fallbackCandidates->candidate(1).select(&android);
+    CHECK(android.text=="bạn" && android.preedit().empty() && !android.inputPanel().candidateList());
+    android.setText("ban",3,3);
+    const auto previousDeletes = android.deletes;
+    r.textKeys(android,"f");
+    CHECK(android.text=="bàn" && android.preedit().empty() && android.deletes > previousDeletes);
+
+    // A different Android editor represents a fresh tap. It has already
+    // displayed two literal tone keys while its first read was in flight.
     r.unfocus(android);
+    Client optimistic(instance,true,"android-optimistic","androidfrontend");
+    optimistic.setText("banfs",5,5);
+    r.focus(optimistic);
+    const std::vector<uint32_t> tones{'f','s'};
+    using CanEdit = bool(InputContext*, uint32_t);
+    using Reconcile = bool(InputContext*, const std::vector<uint32_t>&, const std::string&, uint32_t);
+    CHECK(engine->callWithSignature<CanEdit>("Addon::androidReopenKey", &optimistic, 'f'));
+    CHECK(!engine->callWithSignature<CanEdit>("Addon::androidReopenKey", &optimistic, 'k'));
+    CHECK(!engine->callWithSignature<Reconcile>("Addon::androidReopenEcho", &optimistic, tones, "bom", 3));
+    CHECK(optimistic.text=="banfs" && optimistic.deletes==0);
+    CHECK(engine->callWithSignature<Reconcile>("Addon::androidReopenEcho", &optimistic, tones, "ban", 3));
+    CHECK(optimistic.text=="bán" && optimistic.deletes==1);
+    optimistic.setText("bafjn",4,4);
+    const std::vector<uint32_t> middle{'f','j'};
+    CHECK(engine->callWithSignature<Reconcile>("Addon::androidReopenEcho", &optimistic, middle, "ban", 2));
+    CHECK(optimistic.text=="bạn" && optimistic.cursor()==2 && optimistic.deletes==2);
+    r.unfocus(optimistic);
+
+    // An unacknowledged edit of "tiếng" must not block explicit correction
+    // of "việt" at a later tap. Strict spelling still allows fixing an
+    // imported word; it is not a gate on importing the editor snapshot.
+    r.settings({{"Typing/Spelling","Strict"},{"Typing/InputMethod","Simple Telex"}});
+    Client consecutive(instance,true,"android-consecutive-taps","androidfrontend");
+    consecutive.setText("tiếng việt",5,5);
+    r.focus(consecutive);
+    consecutive.stale=true;
+    r.textKeys(consecutive,"f");
+    CHECK(consecutive.text=="tiềng việt");
+    CHECK(engine->callWithSignature<CanEdit>("Addon::androidReopenKey", &consecutive, 'f'));
+    consecutive.stale=false;
+    consecutive.setText("tiềng việtf",11,11);
+    const std::vector<uint32_t> huyen{'f'};
+    CHECK(!engine->callWithSignature<Reconcile>("Addon::androidReopenEcho", &consecutive, huyen,
+                                                "tiếng việt", 10));
+    CHECK(consecutive.text=="tiềng việtf");
+    CHECK(engine->callWithSignature<Reconcile>("Addon::androidReopenEcho", &consecutive, huyen,
+                                               "tiềng việt", 10));
+    CHECK(consecutive.text=="tiềng viềt");
+    r.unfocus(consecutive);
+
+    Client repair(instance,true,"android-repair-viet","androidfrontend");
+    repair.setText("viềt",4,4);
+    r.focus(repair);
+    r.textKeys(repair,"j");
+    CHECK(repair.text=="việt");
+    r.unfocus(repair);
     r.settings({{"Output/Mode","Preedit"},{"Lexicon/CommonDictionary","False"},{"Lexicon/DictionaryPath",""}});
     CHECK(std::remove(candidateDict.c_str())==0);
 

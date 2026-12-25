@@ -14,6 +14,12 @@
 #include <fcitx/menu.h>
 #include <memory>
 
+// Optional interface used by the Android host for an explicit tap.
+FCITX_ADDON_DECLARE_FUNCTION(Addon, androidReopenKey, bool(fcitx::InputContext*, uint32_t));
+FCITX_ADDON_DECLARE_FUNCTION(Addon, androidReopenEcho,
+                             bool(fcitx::InputContext*, const std::vector<uint32_t>&,
+                                  const std::string&, uint32_t));
+
 namespace td::frontend {
 using config::Mode;
 using fcitx::EventHandler;
@@ -40,6 +46,10 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent&) override;
 
   private:
+    bool androidReopenKey(InputContext*, uint32_t);
+    FCITX_ADDON_EXPORT_FUNCTION(Addon, androidReopenKey);
+    bool androidReopenEcho(InputContext*, const std::vector<uint32_t>&, const std::string&, uint32_t);
+    FCITX_ADDON_EXPORT_FUNCTION(Addon, androidReopenEcho);
     Mode requestedMode(InputContext* ic);
     Lane effectiveLane(InputContext* ic);
 #if TD_WITH_EBPF

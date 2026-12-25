@@ -136,23 +136,22 @@ bool applyReopen(TdContext& c, const Snapshot& snap, Range range, const BronzeCo
 }
 } // namespace
 
-bool reopenWord(const TdEngine& e, TdContext& c, const Snapshot& snap, bool canPlaceCursor,
-                uint32_t key, TdPlan& plan) {
-    if (!printable(key) || (c.codec != Codec::Unicode && c.codec != Codec::UnicodeNfd))
+bool isReopenKey(const TdEngine& e, uint32_t key) {
+    if (!printable(key))
         return false;
-    const auto lower = key >= 'A' && key <= 'Z' ? key + ('a' - 'A') : key;
+    const auto lower = lowerAscii(key);
     const auto map = e.keymap();
-    const bool trigger =
-        e.indexed
-            ? e.indexed->index.start[lower] != e.indexed->index.start[lower + 1]
-            : map.count && std::any_of(map.rules, map.rules + map.count,
-                                       [&](BronzeCoreRule rule) { return (rule & 0xff) == lower; });
-    if (!trigger)
+    return e.indexed
+               ? e.indexed->index.start[lower] != e.indexed->index.start[lower + 1]
+               : map.count && std::any_of(map.rules, map.rules + map.count,
+                                          [&](BronzeCoreRule rule) { return (rule & 0xff) == lower; });
+}
+
+namespace {
+bool transformWord(const TdEngine& e, const TdContext& c, const std::string& old,
+                   std::span<const uint32_t> keys, BronzeCore& next, std::string& result) {
+    if (keys.empty() || (c.codec != Codec::Unicode && c.codec != Codec::UnicodeNfd))
         return false;
-    const auto range = wordAt(snap);
-    if (!range)
-        return false;
-    const std::string old(snap.text.substr(range->start, range->end - range->start));
     const auto* input = reinterpret_cast<const uint8_t*>(old.c_str());
     const std::unique_ptr<uint8_t, decltype(&std::free)> nfcText(utf8proc_NFC(input), &std::free);
     if (!nfcText)
@@ -164,17 +163,73 @@ bool reopenWord(const TdEngine& e, TdContext& c, const Snapshot& snap, bool canP
     BronzeCore original{};
     if (!bronzecore_import(&original, cfg, normalized))
         return false;
-    auto next = original;
-    if (!e.feed(next, cfg, key) || next.n != original.n ||
-        (next.tone == original.tone && !std::memcmp(next.c, original.c, next.n)))
-        return false; // An ordinary append is not a request to edit existing text.
+    next = original;
+    for (const auto key : keys) {
+        const auto previous = next;
+        if (!isReopenKey(e, key) || !e.feed(next, cfg, key) || next.n != previous.n ||
+            (next.tone == previous.tone && !std::memcmp(next.c, previous.c, next.n)))
+            return false; // This sequence isn't an in-place edit of this word.
+    }
     const bool nfd = outputNfd(c.codec, e.nfd);
     WordBuffer buffer{};
     std::string storage;
     const auto shown = renderCodec(c.codec, e.nfd, next, cfg, buffer, storage, buffer.size());
-    if (shown.empty() || canonicalEqual(old, shown))
+    result.assign(shown);
+    return !result.empty();
+}
+} // namespace
+
+bool reopenWord(const TdEngine& e, TdContext& c, const Snapshot& snap, bool canPlaceCursor,
+                uint32_t key, TdPlan& plan) {
+    const auto range = wordAt(snap);
+    if (!range)
         return false;
-    return applyReopen(c, snap, *range, next, shown, canPlaceCursor, nfd, plan);
+    const std::string old(snap.text.substr(range->start, range->end - range->start));
+    BronzeCore next{};
+    std::string shown;
+    if (!transformWord(e, c, old, std::span(&key, 1), next, shown) ||
+        canonicalEqual(old, shown))
+        return false;
+    return applyReopen(c, snap, *range, next, shown, canPlaceCursor,
+                       outputNfd(c.codec, e.nfd), plan);
+}
+
+bool reopenEchoKeys(const TdEngine& e, TdContext& c, const Snapshot& echo, const Snapshot& original,
+                    bool canPlaceCursor, std::span<const uint32_t> keys, TdPlan& plan) {
+    // Only reconcile exact ASCII keys already visible immediately before the
+    // verified caret. A different prefix, suffix, or word means no edit.
+    if (keys.empty() || echo.byteCursor < keys.size())
+        return false;
+    const auto rawAt = echo.byteCursor - keys.size();
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (keys[i] != static_cast<unsigned char>(echo.text[rawAt + i]))
+            return false;
+    const auto prefix = echo.text.substr(0, rawAt);
+    const auto suffix = echo.text.substr(echo.byteCursor);
+    const auto originalPrefix = original.text.substr(0, original.byteCursor);
+    if (suffix != original.text.substr(original.byteCursor) ||
+        !(prefix.ends_with(originalPrefix) || originalPrefix.ends_with(prefix)))
+        return false;
+    const auto oldRange = wordAt(original);
+    if (!oldRange || original.byteCursor - oldRange->start > prefix.size())
+        return false;
+    const std::string old(original.text.substr(oldRange->start, oldRange->end - oldRange->start));
+    const auto left = original.text.substr(oldRange->start, original.byteCursor - oldRange->start);
+    const auto right = original.text.substr(original.byteCursor, oldRange->end - original.byteCursor);
+    BronzeCore next{};
+    std::string shown;
+    if (!transformWord(e, c, old, keys, next, shown))
+        return false;
+    size_t letters = 0;
+    for (const auto ch : fcitx::utf8::MakeUTF8CharRange(left))
+        letters += !mark(utf8proc_category(ch));
+    const auto split = right.empty() ? shown.size() : afterLetters(shown, letters);
+    const auto start = rawAt - left.size();
+    if (canonicalEqual(right, string_view(shown).substr(split)))
+        return replaceAtCursor(c, echo, {start, echo.byteCursor}, string_view(shown).substr(0, split),
+                               split, plan);
+    return canPlaceCursor &&
+           replaceAtCursor(c, echo, {start, echo.byteCursor + right.size()}, shown, split, plan);
 }
 
 } // namespace td

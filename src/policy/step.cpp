@@ -102,11 +102,14 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
     }
     if (!c.lane)
         c.codec = e.outputCodec(f);
-    if (!invalidated && !c.lane && !c.echo && e.wantsSurrounding(f) &&
+    const bool androidPreedit = (f.flags & TD_ANDROID_EDITOR) && hasPreedit(f) &&
+                                e.requested(f) == 1;
+    if (!androidPreedit && !invalidated && !c.lane && !c.echo && e.wantsSurrounding(f) &&
         continueColdStart(e, c, f, snap, key, plan))
         return;
     const auto lane = e.delivery(c, f);
-    if (lane == Lane::Surrounding && !c.lane && snap && (!invalidated || moved) &&
+    if ((lane == Lane::Surrounding || androidPreedit) && !c.lane && snap &&
+        (!invalidated || moved) &&
         reopenWord(e, c, *snap, f.flags & TD_COMMIT_CURSOR, key, plan))
         return;
     if (invalidated || lane == Lane::Pass)

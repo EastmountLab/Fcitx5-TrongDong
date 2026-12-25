@@ -226,6 +226,34 @@ void ownedSuffixOnly() {
     CHECK(!p.consume && !p.commit_len && !p.preedit_len);
 }
 
+void delayedAndroidSurrounding() {
+    Fixture f;
+    f.config.mode = 1;
+    f.configure();
+    constexpr uint32_t base = TD_FOCUS | TD_PREEDIT | TD_ANDROID_EDITOR;
+    // Even if the initial snapshot exists, typing a new word cannot wait
+    // for a fresh editor read after every key.
+    CHECK(shown(f.key('t', "", 0, 0, base | TD_SURROUNDING, 1)) == "t");
+    TdPlan result{};
+    for (const unsigned char k : "ieengs"sv) {
+        result = f.key(k, "", 0, 0, base);
+        CHECK(result.consume && !result.wait_snapshot && !result.erase && !result.erase_after);
+    }
+    CHECK(shown(result) == "tiếng");
+    CHECK(committed(f.key(' ', "", 0, 0, base)) == "tiếng ");
+
+    // Reopening an already committed word still uses a verified snapshot.
+    const auto edit = f.key('s', "ban", 3, 3, base | TD_SURROUNDING, 2);
+    CHECK(edit.surrounding_edit && edit.erase && !edit.wait_snapshot);
+
+    // With no snapshot, do not guess how to erase a neighboring word.
+    Fixture missing;
+    missing.config.mode = 1;
+    missing.configure();
+    result = missing.key('s', "ban", 3, 3, base);
+    CHECK(result.consume && !result.wait_snapshot && !result.erase && shown(result) == "s");
+}
+
 void surroundingMissingEcho() {
     constexpr auto available = TD_PREEDIT | TD_SURROUNDING | TD_FOCUS;
     constexpr auto temporarilyMissing = TD_PREEDIT | TD_FOCUS;
@@ -1012,6 +1040,7 @@ int main(int argc, char** argv) {
     mixedKeymaps();
     restoreEscape();
     ownedSuffixOnly();
+    delayedAndroidSurrounding();
     surroundingMissingEcho();
     parsingAndMacros();
     codecs();

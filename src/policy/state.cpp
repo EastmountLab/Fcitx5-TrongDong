@@ -199,6 +199,11 @@ td::Lane TdEngine::delivery(const TdContext& c, const TdFrame& f) const {
     case 0:
         return td::hasPreedit(f) ? td::Lane::Preedit : td::Lane::Pass;
     case 1:
+        // Android supplies surrounding snapshots asynchronously. Compose new
+        // words independently of editor feedback. A verified committed word
+        // can still be reopened by the Surrounding path in step().
+        if ((f.flags & TD_ANDROID_EDITOR) && td::hasPreedit(f))
+            return td::Lane::Preedit;
         return td::snapshot(f) ? td::Lane::Surrounding : td::Lane::Pass;
 #if TD_WITH_EBPF
     case 2:
