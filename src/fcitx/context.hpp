@@ -39,6 +39,9 @@ struct Context final : InputContextProperty {
 #if TD_WITH_EBPF
     uint64_t ebpfRequestId = 0;
     uint64_t ebpfLastInjectionNs = 0;
+    // Focus epoch for which the daemon could not complete an edit; the
+    // configured fallback lane is used until the focus changes.
+    uint64_t ebpfFailedFocusGen = 0;
     std::deque<uint32_t> ebpfEcho;
 #endif
     std::unique_ptr<EventSourceTime> echoTimeout;

@@ -53,9 +53,16 @@ Mode Addon::requestedMode(InputContext* ic) {
 
 #if TD_WITH_EBPF
 void Addon::markDaemonAvailability(TdFrame& frame, const Context& s) {
-    if ((frame.flags & (TD_FOCUS | TD_SENSITIVE)) == TD_FOCUS &&
-        static_cast<Mode>(td_mode(engine_.get(), s.policy.get(), &frame)) == Mode::Ebpf &&
-        !td::EbpfClient::instance().available())
+    if ((frame.flags & (TD_FOCUS | TD_SENSITIVE)) != TD_FOCUS ||
+        static_cast<Mode>(td_mode(engine_.get(), s.policy.get(), &frame)) != Mode::Ebpf)
+        return;
+    auto&          client = td::EbpfClient::instance();
+    const uint64_t focusGen = client.focusGeneration();
+    // The daemon is unusable for this focus epoch when it is disconnected,
+    // has no focused client socket yet, or failed an edit for this epoch.
+    // Use the configured fallback lane instead of swallowing keys.
+    if (!client.available() || focusGen == 0U ||
+        (s.ebpfFailedFocusGen != 0U && s.ebpfFailedFocusGen == focusGen))
         frame.flags |= TD_DAEMON_UNAVAILABLE;
 }
 #endif

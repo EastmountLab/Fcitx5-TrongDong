@@ -368,7 +368,7 @@ namespace td {
         }
         if (hasWayland) {
             // The compositor pid is learned from SO_PEERCRED on the client
-            // socket reported by the shim.  No libwayland uprobe or private
+            // socket reported by the fd source.  No libwayland uprobe or private
             // struct layout is required.
         }
         watcherFd_         = bpf_object__find_map_fd_by_name(object_, "watched_tgids");
@@ -772,11 +772,11 @@ namespace td {
                 clientPids.insert(candidate.pid);
                 target = candidate;
             }
-            // Only follow sockets the preloaded shim actually reported.  The
-            // /proc and UNIX_DIAG scans see every socket on the system; feeding
-            // all of them into the observer saturates the ring buffer and
-            // makes unrelated connections evict focused clients.
-            int32_t shimPid = 0;
+            // Only follow sockets the daemon actually tracks.  The /proc and
+            // UNIX_DIAG scans see every socket on the system; feeding all of
+            // them into the observer saturates the ring buffer and makes
+            // unrelated connections evict focused clients.
+            int32_t trackedPid = 0;
             bool    tracked = trackedInodes.contains(inode);
             if (!tracked) {
                 const auto pidIt = trackedPids.find(inode);
@@ -785,17 +785,17 @@ namespace td {
             }
             if (!tracked)
                 continue;
-            if (shimPid == 0 && clientPids.size() != 1)
-                shimPid = EbpfFdSource::instance().pidForInode(inode);
+            if (trackedPid == 0 && clientPids.size() != 1)
+                trackedPid = EbpfFdSource::instance().pidForInode(inode);
             // Never guess among multiple distinct users of an inherited socket.
-            // The preloaded shim tells us which process actually connected, so
-            // a socket shared with children still resolves unambiguously.
+            // The fd source records which process actually connected, so a
+            // socket shared with children still resolves unambiguously.
             if (clientPids.size() != 1) {
-                if (shimPid <= 0 || !clientPids.contains(shimPid)) {
+                if (trackedPid <= 0 || !clientPids.contains(trackedPid)) {
                     continue;
                 }
                 for (const auto& candidate : descriptors)
-                    if (candidate.pid == shimPid)
+                    if (candidate.pid == trackedPid)
                         target = candidate;
             }
             // fcitx5 itself is a Wayland client (its UI binds wl_seat and
@@ -1129,7 +1129,6 @@ namespace td {
                             // untracked: xdg_toplevel.set_app_id may arrive after
                             // get_keyboard and is needed for per-app keymap policy.
                             EbpfFdSource::instance().updateKeymapConnection(clientInode, keyboardId, 0, 0, parser.app_id);
-                            EbpfFdSource::instance().updateKeymapConnectionPid(clientPid, keyboardId, 0, 0, parser.app_id, clientInode);
                             for (auto& [serverInode, conn] : connections_) {
                                 if (conn.clientInode == clientInode) {
                                     // A client may create several wl_keyboard objects on
@@ -1203,7 +1202,6 @@ namespace td {
             if (const auto parser = clientParsers_.find(conn.clientInode); parser != clientParsers_.end())
                 appId = parser->second.app_id;
             EbpfFdSource::instance().updateKeymapConnection(conn.clientInode, objectId, format, keymapSize, appId);
-            EbpfFdSource::instance().updateKeymapConnectionPid(static_cast<int32_t>(conn.pid), objectId, format, keymapSize, appId, conn.clientInode);
         } else if (opcode == 1U) {
             const bool newFocus = focused_.socketInode != inode || focused_.keyboard != objectId;
             if (newFocus)
@@ -1368,20 +1366,33 @@ namespace td {
                     const uint32_t format     = load32(conn.rx.data() + 8);
                     const uint32_t keymapSize = load32(conn.rx.data() + 12);
                     if (format == 1U && keymapSize != 0U) {
-                        if (conn.pendingWire.size() >= 64U)
-                            conn.pendingWire.pop_front();
-                        conn.pendingWire.push_back({.objectId = objectId, .opcode = 0U, .format = format, .keymapSize = keymapSize});
+                        // The server's keymap event names the wl_keyboard object
+                        // id even when the client's get_keyboard request was not
+                        // captured (the connection was tracked late).
+                        applyKeyboardMessageLocked(inode, conn, objectId, 0U, 0U, format, keymapSize);
+                        applyPendingWireLocked(inode, conn);
+                        TD_DEBUG("observer: keymap object=" + std::to_string(objectId) + " format=" + std::to_string(format) + " size=" + std::to_string(keymapSize) +
+                                    " pid=" + std::to_string(conn.pid) + " (server event)");
                     }
                 } else if (opcode == 1U && msgSize >= 20U) {
                     const uint32_t serial = load32(conn.rx.data() + 8);
-                    if (conn.pendingWire.size() >= 64U)
-                        conn.pendingWire.pop_front();
-                    conn.pendingWire.push_back({.objectId = objectId, .opcode = 1U, .serial = serial});
+                    // The server's enter event names the wl_keyboard object id
+                    // even when the client's get_keyboard request was not
+                    // captured (the connection was tracked late).
+                    conn.keyboardObjectId = objectId;
+                    applyKeyboardMessageLocked(inode, conn, objectId, 1U, serial, 0U, 0U);
+                    std::string appId;
+                    if (const auto parser = clientParsers_.find(conn.clientInode); parser != clientParsers_.end())
+                        appId = parser->second.app_id;
+                    EbpfFdSource::instance().updateKeymapConnection(conn.clientInode, objectId, 0U, 0U, appId);
+                    applyPendingWireLocked(inode, conn);
+                    TD_DEBUG("observer: enter object=" + std::to_string(objectId) + " serial=" + std::to_string(serial) + " pid=" + std::to_string(conn.pid) + " (server event)");
                 } else if (opcode == 2U && msgSize == 16U) {
                     const uint32_t serial = load32(conn.rx.data() + 8);
-                    if (conn.pendingWire.size() >= 64U)
-                        conn.pendingWire.pop_front();
-                    conn.pendingWire.push_back({.objectId = objectId, .opcode = 2U, .serial = serial});
+                    conn.keyboardObjectId = objectId;
+                    applyKeyboardMessageLocked(inode, conn, objectId, 2U, serial, 0U, 0U);
+                    applyPendingWireLocked(inode, conn);
+                    TD_DEBUG("observer: leave object=" + std::to_string(objectId) + " serial=" + std::to_string(serial) + " pid=" + std::to_string(conn.pid) + " (server event)");
                 }
             }
             conn.rx.erase(conn.rx.begin(), conn.rx.begin() + msgSize);

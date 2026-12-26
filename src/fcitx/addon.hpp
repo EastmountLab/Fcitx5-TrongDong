@@ -91,7 +91,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     bool commitFcitx(InputContext&, Context&, const TdPlan&, bool clearPreedit, bool withCursor);
     bool finishFcitxPlan(InputContext&, Context&, const TdPlan&, bool changed);
 #if TD_WITH_EBPF
-    bool applyEbpf(InputContext&, Context&, const TdPlan&);
+    bool applyEbpf(InputContext&, Context&, const TdPlan&, uint32_t key);
     void cancelEbpf(Context&);
     void syncEbpf();
 #endif

@@ -69,7 +69,7 @@ bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool e
     if (p.from_ebpf) {
         if (origin == Lane::Ebpf && lane == Lane::Ebpf && requestedMode(&ic) == Mode::Ebpf &&
             !p.surrounding_edit && !p.erase_after && !p.preedit_len) {
-            return applyEbpf(ic, s, p);
+            return applyEbpf(ic, s, p, k);
         }
         clear(ic, s);
         return false;
@@ -88,7 +88,7 @@ bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool e
 }
 
 #if TD_WITH_EBPF
-bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p) {
+bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t key) {
     if (p.erase == 0 && p.commit_len == 0) {
         return p.consume != 0;
     }
@@ -114,11 +114,11 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p) {
     }
     auto icRef = ic.watch();
     const bool started =
-        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId](int result) {
+        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId, key](int result) {
             if (shuttingDown_.load(std::memory_order_acquire)) {
                 return;
             }
-            ebpfDispatcher_.schedule([this, icRef, requestId, result] {
+            ebpfDispatcher_.schedule([this, icRef, requestId, result, key] {
                 if (!icRef.isValid()) {
                     return;
                 }
@@ -130,16 +130,18 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p) {
                 s.ebpfRequestId = 0;
                 if (result != 0) {
                     s.ebpfEcho.clear();
-                    TD_WARN("delivery: daemon edit failed (status=" << result << ")");
-                    clear(*ic, s);
-                    updateLane(*ic, s, true);
-                    if (canEdit(*ic, s) && requestedMode(ic) == Mode::Ebpf) {
-                        const auto* notice = result == -ETIMEDOUT ? "Trống Đồng: daemon timed out"
-                                             : result == -ECONNRESET
-                                                 ? "Trống Đồng: daemon disconnected"
-                                                 : "Trống Đồng: edit was not completed";
-                        instance_->showCustomInputMethodInformation(ic, label(notice));
+                    TD_WARN("delivery: daemon edit failed (status=" << result << "); using the fallback lane");
+                    // The daemon cannot edit this focus epoch (no acquired
+                    // client socket, focus moved, or it is gone): remember it
+                    // and replay the key through the configured fallback lane
+                    // instead of dropping the text.
+                    s.ebpfFailedFocusGen = td::EbpfClient::instance().focusGeneration();
+                    if (canEdit(*ic, s)) {
+                        bool wait = false;
+                        if (!deliver(*ic, s, key, &wait) && wait)
+                            enqueue(*ic, s, key);
                     }
+                    updateLane(*ic, s, true);
                     return;
                 }
                 if (s.enabled && ic->hasFocus()) {

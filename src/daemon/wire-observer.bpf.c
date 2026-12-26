@@ -225,8 +225,10 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
     else
         bpf_map_update_elem(&lost_by_inode, &inode, (__u64[]){1}, BPF_ANY);
     __u32* r = bpf_map_lookup_elem(&lost_reasons, &inode);
-    if (r)
-        __sync_fetch_and_or(r, 1U << reason);
+    if (r) {
+        __u32 cur = *r;
+        *r = cur | (1U << reason);
+    }
     else {
         __u32 value = 1U << reason;
         bpf_map_update_elem(&lost_reasons, &inode, &value, BPF_ANY);

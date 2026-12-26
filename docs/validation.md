@@ -11,6 +11,6 @@ meson test -C build --print-errorlogs
 | `fcitx5-addon-smoke`, `fcitx5-addon-logging`, `fcitx5-addon-discovery` | Nạp addon, luồng nhập Fcitx5, cấu hình và log |
 | `native-compose-layout` | Dữ liệu layout Compose với libxkbcommon |
 | Native config và IPC (bản có eBPF) | Cấu hình, phiên IPC, timeout và kiểm tra dữ liệu đầu vào |
-| `shim-exports` (bản có eBPF) | Các symbol công khai của shim |
+| `native-fd-acquire-guard` (bản có eBPF) | Bộ lấy fd đặc quyền từ chối chạy khi thiếu `CAP_SYS_PTRACE` |
 
 Xem thêm [cách bật log](logging.md).

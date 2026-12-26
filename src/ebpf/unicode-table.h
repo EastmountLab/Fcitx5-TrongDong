@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Printable ASCII, the Vietnamese precomposed letters and the combining
- * marks used by Unicode NFD output, shared by the preloaded shim (which adds
- * them to the client's keymap) and the addon (which presses the keycodes).
+ * marks used by Unicode NFD output, shared by the daemon (which adds them to
+ * the client's keymap) and the addon (which presses the keycodes).
  * ASCII is included so every base character the IME can produce has a
  * keycode, whatever layout the client uses. Sorted, so the lookup can binary
  * search.
@@ -14,8 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Shared with the preloaded shim, which is plain C: no enum class, std::array
- * or std::uint8_t here. */
+/* Plain C: no enum class, std::array or std::uint8_t here. */
 /* NOLINTBEGIN(cppcoreguidelines-macro-to-enum,modernize-macro-to-enum,modernize-avoid-c-arrays,cppcoreguidelines-pro-bounds-constant-array-index,modernize-avoid-c-style-cast) */
 
 #define TD_EBPF_UNICODE_COUNT 237U

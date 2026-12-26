@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Keymap text editing shared by the preloaded shim and the tests. Plain C so
- * the shim stays free of C++ runtime dependencies. */
+/* Keymap text editing shared by the daemon and the tests. Plain C so the
+ * tests stay free of C++ runtime dependencies. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

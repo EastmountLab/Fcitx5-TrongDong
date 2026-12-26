@@ -25,7 +25,7 @@ phần văn bản còn lại khớp. Vùng chọn thông thường vẫn do ứn
 
 ## eBPF
 
-Chế độ tùy chọn dùng [daemon và shim](transport.md).
+Chế độ tùy chọn dùng [daemon](transport.md).
 
 Khi chế độ này không sẵn sàng, **Default fallback when eBPF is unavailable**
 chọn **Passthrough**, **Preedit** (mặc định) hoặc **Surrounding**. **Passthrough**

@@ -44,7 +44,6 @@ modules:
           - build-android-test
           - android
           - stage
-          - src/shim
           - src/ebpf
           - subprojects/bronzecore
           - subprojects/packagecache

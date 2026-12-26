@@ -56,8 +56,8 @@ namespace td {
         bool stillFocusedX11(const EbpfX11Target& expected);
         // Family of the connection whose server-side socket has this inode:
         // 0 unknown, TD_EBPF_FAMILY_WAYLAND, TD_EBPF_FAMILY_X11. Used to
-        // classify sockets the shim inherited (WAYLAND_SOCKET) and never
-        // connected through the hooked connect().
+        // classify sockets inherited through WAYLAND_SOCKET that never went
+        // through a connect() the daemon could observe.
         uint32_t familyForInode(uint64_t inode);
         // Monotonic epoch bumped whenever the focused Wayland or X11 target
         // changes.  The daemon publishes it to the addon so a request can be
@@ -83,7 +83,7 @@ namespace td {
         // server.  Learned from SO_PEERCRED on the received FD; no libwayland
         // uprobe or private struct layout is involved.
         void noteServerPid(pid_t pid, bool isX11);
-        // Create the connection immediately when the shim reports a display
+        // Create the connection immediately when the fd source reports a display
         // socket, without waiting for the periodic /proc refresh.
         void noteClientSocket(uint64_t clientInode, int32_t pid, bool isX11);
         // True once the worker has completed its first connection refresh:

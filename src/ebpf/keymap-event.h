@@ -3,13 +3,13 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Shared between the preloaded shim and the tests. */
+/* Shared with the tests. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-/* Shared with the preloaded shim, which is plain C. */
+/* Plain C so the tests can include it directly. */
 /* NOLINTBEGIN(cppcoreguidelines-macro-to-enum,modernize-macro-to-enum,cppcoreguidelines-use-enum-class,performance-enum-size,modernize-avoid-c-arrays,cppcoreguidelines-pro-bounds-constant-array-index,modernize-avoid-c-style-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic,modernize-use-int-suffix,modernize-use-auto,modernize-use-integer-sign-comparison,modernize-use-nullptr) */
 
 /* wl_keyboard.keymap is 16 bytes: object id, size|opcode, format, size.

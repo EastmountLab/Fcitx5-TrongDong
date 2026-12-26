@@ -13,7 +13,7 @@ Bộ gõ tiếng Việt cho Fcitx5. Addon viết bằng C++20 và link tĩnh Bro
 - Đặt dấu tự do và tự phân đoạn âm tiết khi gõ liền.
 - Gõ tắt, từ điển, gợi ý từ và nhập/xuất danh sách. Xem [cấu hình](docs/auxiliary.md).
 - [Preedit, Surrounding và eBPF](docs/modes.md), với tùy chọn nhớ mode theo ứng dụng.
-  Preedit là mặc định; eBPF là chế độ tùy chọn trên Linux và cần bản build có daemon và shim.
+  Preedit là mặc định; eBPF là chế độ tùy chọn trên Linux và cần bản build có daemon.
 - Biểu tượng khay mặc định, hai kiểu đơn sắc hoặc tên icon tự đặt. Chọn **Giao diện → Kiểu biểu tượng → Tự đặt**;
   ô tên icon có hướng dẫn vị trí đặt tệp cho Fcitx5 native và Flatpak.
 
@@ -44,24 +44,21 @@ meson install -C build
 Cấp phát quyền cho daemon:
 
 ```sh
-sudo setcap cap_bpf,cap_perfmon,cap_net_admin+ep /path/to/trongdongd
+sudo setcap cap_sys_ptrace,cap_bpf,cap_perfmon,cap_net_admin+ep /path/to/trongdongd
 ```
 
-Preload cho app cần dùng mode eBPF
-```sh
-LD_PRELOAD=/path/to/libtrongdong-shim.so app
-```
-
-Nếu thích thì cũng có thể preload global bằng cách edit `/etc/ld.so.preload` và thêm dòng
-```
-/path/to/libtrongdong-shim.so
-```
+Chế độ eBPF chạy độc lập, không cần `LD_PRELOAD`. Nếu trước đây đã thêm
+`libtrongdong-shim.so` vào `/etc/ld.so.preload` hoặc `LD_PRELOAD`, hãy xoá dòng đó.
+Daemon dùng `CAP_SYS_PTRACE` để tự tìm tiến trình hiển thị (Wayland/X11), lấy
+socket của từng ứng dụng và gửi keymap mở rộng qua `wl_keyboard.keymap`. Nếu thiếu `CAP_SYS_PTRACE`, daemon vẫn
+chạy nhưng không lấy được socket ứng dụng; addon dùng chế độ dự phòng đã chọn
+trong cấu hình (mặc định Preedit). Xem [daemon](docs/transport.md).
 
 **Note**: tự thay /path/to bằng đường dẫn trong output khi chạy lệnh `meson install` bên trên
 
 
 Sau khi cài, khởi động lại Fcitx5 và thêm Trống Đồng trong Fcitx5 Configuration. Có thể đổi thư mục cài bằng
-`-Dfcitx_addon_dir=...` và `-Dfcitx_data_dir=...`. Với mode eBPF thì có thể cần restart app/restart hệ thống để còn load shim nữa.
+`-Dfcitx_addon_dir=...` và `-Dfcitx_data_dir=...`. Với mode eBPF, khởi động lại ứng dụng hoặc phiên đăng nhập để daemon nhận lại các kết nối hiển thị.
 
 Xem [kiểm thử](docs/validation.md)
 và [bật log](docs/logging.md).
@@ -75,7 +72,6 @@ và [bật log](docs/logging.md).
 | `src/policy/` | Xử lý chế độ gõ và lên kế hoạch sửa văn bản |
 | `src/ebpf/` | Client IPC và giao diện dùng chung cho chế độ eBPF |
 | `src/daemon/` | Daemon eBPF trên Linux |
-| `src/shim/` | Shim hỗ trợ backend eBPF |
 | `android/` | Đóng gói addon Android |
 | `subprojects/bronzecore.wrap` | Commit BronzeCore được dùng |
 | `tests/` | Kiểm thử chính sách và tích hợp |

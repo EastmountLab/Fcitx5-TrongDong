@@ -242,8 +242,8 @@ if fcitx.found()
         configuration: {'TD_EBPF_OBJECT_PATH': object_path})
       daemon_sources = files(
         'src/daemon/daemon.cpp',
+        'src/daemon/fd-acquire.cpp',
         'src/daemon/fd-source.cpp',
-        'src/daemon/fd-source-cache.cpp',
         'src/daemon/fd-source-ipc.cpp',
         'src/daemon/keyboard.cpp',
         'src/daemon/keymap.cpp',
@@ -263,28 +263,14 @@ if fcitx.found()
         include_directories: include_directories('.', 'src', 'src/ebpf', 'src/daemon'),
         dependencies: [fcitx, bc_dep, libbpf, xcb, xcb_xinput, xcb_xtest] + td_sys_deps,
         install: true, install_dir: get_option('bindir'))
-      shim = shared_module('trongdong-shim', files('src/shim/shim.c', 'src/shim/activation.c', 'src/shim/keymap-cache.c'),
-        include_directories: include_directories('src', 'src/ebpf'),
-        override_options: ['c_std=c11'],
-        c_args: ['-D_GNU_SOURCE'],
-        dependencies: [meson.get_compiler('c').find_library('dl', required: false)],
-        link_args: ['-Wl,-Bsymbolic-functions',
-          '-Wl,--version-script=' + meson.project_source_root() / 'src/shim/shim.map'],
-        gnu_symbol_visibility: 'hidden',
-        install: true, install_dir: get_option('libdir'))
-      nm = find_program('nm')
-      test('shim-exports', find_program('src/shim/test-shim.sh'),
-        args: [nm.full_path(), shim], depends: shim)
+      fd_acquire_test = executable('td-fd-acquire-test', ['tests/fd-acquire.cpp', 'src/daemon/fd-acquire.cpp', 'src/fcitx/log.cpp'],
+        include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
+        dependencies: [fcitx] + td_sys_deps,
+        cpp_args: ['-UNDEBUG'])
+      test('native-fd-acquire-guard', fd_acquire_test)
   elif ebpf_opt.enabled()
     error('eBPF build requires Linux, libbpf, xcb, xcb-xinput, xcb-xtest and clang')
   endif
-endif
-
-if get_option('shim32')
-  if host_machine.system() != 'linux' or host_machine.cpu_family() != 'x86_64'
-    error('shim32 requires an x86-64 Linux build with an i386 multilib C toolchain')
-  endif
-  subdir('src/shim/compat32')
 endif
 
 if not is_android

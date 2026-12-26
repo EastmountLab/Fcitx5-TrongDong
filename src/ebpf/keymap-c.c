@@ -6,6 +6,7 @@
 #include "ebpf/keymap-c.h"
 #include "ebpf/unicode-table.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -297,9 +298,9 @@ static void ascii_map(const char* text, size_t len) {
     }
 }
 
-/* Marker written into an extended keymap so a second pass (two shim copies
- * loaded in one process, or a keymap that already went through the addon)
- * returns the existing Unicode base instead of appending a second table. */
+/* Marker written into an extended keymap so a second pass (a keymap that
+ * already went through the daemon) returns the existing Unicode base instead
+ * of appending a second table. */
 static const char kMarker[] = "trongdong-ebpf-unicode base=";
 
 static int        existing_base(const char* text, size_t len, uint32_t* base) {
