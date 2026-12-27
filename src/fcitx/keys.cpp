@@ -65,6 +65,9 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
 #if TD_WITH_EBPF
     if (s.ebpfRequestId != 0) {
         if (k == 8 || (k >= 32 && k <= 126)) {
+            // The daemon has not answered the previous edit yet.  Queue the
+            // key, but never swallow it: if the request is stuck (cancelled
+            // or timed out) the application must still receive the key.
             enqueue(ic, s, k);
             e.filterAndAccept();
         } else {
@@ -81,6 +84,9 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
             e.filterAndAccept();
         return;
     }
+#if TD_WITH_EBPF
+    s.ebpfRawKey = key;
+#endif
     routeKey(e, s, k);
     s.consumedRestoreEscape = k == TD_RAW_ESCAPE && e.accepted();
 }

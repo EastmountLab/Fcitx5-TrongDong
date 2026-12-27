@@ -92,6 +92,15 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
     if (p.erase == 0 && p.commit_len == 0) {
         return p.consume != 0;
     }
+    if (key == TD_FLUSH) {
+        // A modifier shortcut (Ctrl/Alt/Super) is not an edit.  Injecting the
+        // pending word here would emit wl_keyboard.modifiers(0) before the
+        // keys and clear the client's modifier state, so the application
+        // would never see the shortcut (Ctrl+V pasted nothing).  Drop the
+        // composition state and let the key reach the application.
+        clear(ic, s);
+        return false;
+    }
     auto& client = td::EbpfClient::instance();
     std::u32string text;
     const std::string_view commit(p.commit, p.commit_len);
@@ -136,12 +145,23 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
                     // and replay the key through the configured fallback lane
                     // instead of dropping the text.
                     s.ebpfFailedFocusGen = td::EbpfClient::instance().focusGeneration();
+                    bool handled = false;
                     if (canEdit(*ic, s)) {
                         bool wait = false;
-                        if (!deliver(*ic, s, key, &wait) && wait)
+                        handled = deliver(*ic, s, key, &wait);
+                        if (!handled && wait) {
                             enqueue(*ic, s, key);
+                            handled = true;
+                        }
                     }
                     updateLane(*ic, s, true);
+                    if (!handled) {
+                        // The fallback lane is Passthrough (or the key is not
+                        // an edit): the key was already accepted by the
+                        // addon, so forward it to the application instead of
+                        // dropping it.
+                        ic->forwardKey(s.ebpfRawKey, false);
+                    }
                     return;
                 }
                 if (s.enabled && ic->hasFocus()) {

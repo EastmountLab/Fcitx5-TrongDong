@@ -1362,37 +1362,23 @@ namespace td {
                     TD_DEBUG("observer: leave object=" + std::to_string(objectId) + " serial=" + std::to_string(serial) + " pid=" + std::to_string(conn.pid));
                 }
             } else if (conn.keyboardObjectId == 0U) {
-                if (opcode == 0U && msgSize == 16U) {
-                    const uint32_t format     = load32(conn.rx.data() + 8);
-                    const uint32_t keymapSize = load32(conn.rx.data() + 12);
-                    if (format == 1U && keymapSize != 0U) {
-                        // The server's keymap event names the wl_keyboard object
-                        // id even when the client's get_keyboard request was not
-                        // captured (the connection was tracked late).
-                        applyKeyboardMessageLocked(inode, conn, objectId, 0U, 0U, format, keymapSize);
-                        applyPendingWireLocked(inode, conn);
-                        TD_DEBUG("observer: keymap object=" + std::to_string(objectId) + " format=" + std::to_string(format) + " size=" + std::to_string(keymapSize) +
-                                    " pid=" + std::to_string(conn.pid) + " (server event)");
-                    }
-                } else if (opcode == 1U && msgSize >= 20U) {
+                // The wl_keyboard object id is only trusted when it comes from
+                // the client's wl_seat.get_keyboard request (new_id) or from a
+                // keymap event on an object already known to be the keyboard.
+                // Guessing from opcode/size alone matches wl_output.mode,
+                // wl_seat.name and wl_data_device.enter, and sending a
+                // wl_keyboard.keymap event to a non-keyboard object makes the
+                // client abort with a protocol error.
+                if (opcode == 1U && msgSize >= 20U) {
                     const uint32_t serial = load32(conn.rx.data() + 8);
-                    // The server's enter event names the wl_keyboard object id
-                    // even when the client's get_keyboard request was not
-                    // captured (the connection was tracked late).
-                    conn.keyboardObjectId = objectId;
-                    applyKeyboardMessageLocked(inode, conn, objectId, 1U, serial, 0U, 0U);
-                    std::string appId;
-                    if (const auto parser = clientParsers_.find(conn.clientInode); parser != clientParsers_.end())
-                        appId = parser->second.app_id;
-                    EbpfFdSource::instance().updateKeymapConnection(conn.clientInode, objectId, 0U, 0U, appId);
-                    applyPendingWireLocked(inode, conn);
-                    TD_DEBUG("observer: enter object=" + std::to_string(objectId) + " serial=" + std::to_string(serial) + " pid=" + std::to_string(conn.pid) + " (server event)");
+                    if (conn.pendingWire.size() >= 64U)
+                        conn.pendingWire.pop_front();
+                    conn.pendingWire.push_back({.objectId = objectId, .opcode = 1U, .serial = serial});
                 } else if (opcode == 2U && msgSize == 16U) {
                     const uint32_t serial = load32(conn.rx.data() + 8);
-                    conn.keyboardObjectId = objectId;
-                    applyKeyboardMessageLocked(inode, conn, objectId, 2U, serial, 0U, 0U);
-                    applyPendingWireLocked(inode, conn);
-                    TD_DEBUG("observer: leave object=" + std::to_string(objectId) + " serial=" + std::to_string(serial) + " pid=" + std::to_string(conn.pid) + " (server event)");
+                    if (conn.pendingWire.size() >= 64U)
+                        conn.pendingWire.pop_front();
+                    conn.pendingWire.push_back({.objectId = objectId, .opcode = 2U, .serial = serial});
                 }
             }
             conn.rx.erase(conn.rx.begin(), conn.rx.begin() + msgSize);

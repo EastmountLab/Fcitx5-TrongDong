@@ -303,11 +303,21 @@ bool EbpfKeyboard::cancelled(const Work& work) {
 }
 
 void EbpfKeyboard::cancelAll() {
-    std::scoped_lock lock(mutex_);
-    cancelEpoch_.fetch_add(1, std::memory_order_acq_rel);
-    jobs_.clear();
-    cancelled_.clear();
-    cv_.notify_all();
+    std::deque<Work> dropped;
+    {
+        std::scoped_lock lock(mutex_);
+        cancelEpoch_.fetch_add(1, std::memory_order_acq_rel);
+        dropped.swap(jobs_);
+        cancelled_.clear();
+        cv_.notify_all();
+    }
+    // Complete every dropped request: the addon waits for the shm slot to be
+    // published and would otherwise keep its pending request (and swallow
+    // keys) until the 30 s timeout.
+    for (auto& work : dropped) {
+        if (work.done)
+            work.done(-ECANCELED, 0);
+    }
 }
 
 bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode) {

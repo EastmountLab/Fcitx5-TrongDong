@@ -6,6 +6,7 @@
 #pragma once
 #include "policy/runtime.hpp"
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/key.h>
 #include <fcitx/inputcontextproperty.h>
 #include <deque>
 #include <memory>
@@ -42,6 +43,9 @@ struct Context final : InputContextProperty {
     // Focus epoch for which the daemon could not complete an edit; the
     // configured fallback lane is used until the focus changes.
     uint64_t ebpfFailedFocusGen = 0;
+    // Raw key of the edit currently in flight, so a failed edit can be
+    // forwarded to the application instead of being dropped.
+    fcitx::Key ebpfRawKey;
     std::deque<uint32_t> ebpfEcho;
 #endif
     std::unique_ptr<EventSourceTime> echoTimeout;
