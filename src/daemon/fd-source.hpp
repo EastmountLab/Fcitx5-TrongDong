@@ -147,7 +147,7 @@ namespace td {
         std::unordered_map<uint64_t, td_rebind_table>  rebindTables_;
         std::unordered_map<uint64_t, KeymapConnection> keymapConnections_;
         std::unordered_map<uint64_t, PendingSend>      pendingSends_;
-        uint32_t                                       keymapDefault_ = TD_EBPF_KEYMAP_VARIANT_ANSI24;
+        uint32_t                                       keymapDefault_ = TD_EBPF_KEYMAP_VARIANT_AUTO;
         std::unordered_map<std::string, uint8_t>       keymapApps_;
         std::atomic<bool>                              active_{false};
         SocketRegistrar                                registrar_;

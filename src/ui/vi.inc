@@ -88,8 +88,6 @@
 {"Custom list", "Danh sách tự đặt"},
 {"Extended keycodes", "Mã phím mở rộng"},
 {"Extended", "Mở rộng"},
-{"Dead8", "Phím dấu (8 phím)"},
-{"Compact", "Gọn (4 lớp)"},
 {"Scalar", "Từng mã Unicode"},
 {"Grapheme", "Cả cụm chữ"},
 {"Input method: ", "Kiểu gõ: "},
@@ -176,4 +174,3 @@
  "Mỗi dòng một ứng dụng: package,mode,encoding. Để trống mục nào thì dùng mặc định cho mục đó."},
 {"Examples: macro | dc | được, accept | hừm, keep_raw | fcitx5.",
  "Ví dụ: macro | dc | được, accept | hừm, keep_raw | fcitx5."},
-{"ANSI24", "ANSI24"},

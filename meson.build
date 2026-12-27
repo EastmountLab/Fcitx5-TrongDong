@@ -245,15 +245,14 @@ if fcitx.found()
       object_path = join_paths(get_option('prefix'), observer_dir, observer_name)
       configure_file(input: 'src/daemon/object-path.h.in', output: 'object-path.h',
         configuration: {'TD_EBPF_OBJECT_PATH': object_path})
-      keymap_preset_file = files('data/keymaps.conf')
-      keymap_preset_dir = get_option('datadir') / 'trongdong'
-      install_data(keymap_preset_file, install_dir: keymap_preset_dir)
-      keymap_paths = configuration_data()
-      keymap_paths.set_quoted('TD_KEYMAP_PRESET_PATH',
-        get_option('prefix') / keymap_preset_dir / 'keymaps.conf')
-      configure_file(output: 'keymap-preset-path.h', configuration: keymap_paths)
+      auto_wayland = dependency('wayland-client', required: false)
+      auto_xkb = dependency('xkbcommon', required: false)
+      auto_keymap_enabled = auto_wayland.found() and auto_xkb.found()
+      auto_keymap_args = ['-DTD_HAVE_AUTO_KEYMAP=' + (auto_keymap_enabled ? '1' : '0')]
+      auto_keymap_deps = auto_keymap_enabled ? [auto_wayland, auto_xkb] : []
       daemon_sources = files(
         'src/daemon/daemon.cpp',
+        'src/daemon/auto-keymap.cpp',
         'src/daemon/fd-acquire.cpp',
         'src/daemon/fd-source.cpp',
         'src/daemon/fd-source-ipc.cpp',
@@ -271,9 +270,9 @@ if fcitx.found()
         error('fcitx5_executable must be an absolute path without quotes or backslashes')
       endif
       daemon = executable('trongdongd', daemon_sources,
-        cpp_args: ['-DTD_FCITX5_EXECUTABLE="' + fcitx5_executable + '"'],
+        cpp_args: ['-DTD_FCITX5_EXECUTABLE="' + fcitx5_executable + '"'] + auto_keymap_args,
         include_directories: include_directories('.', 'src', 'src/ebpf', 'src/daemon'),
-        dependencies: [fcitx, bc_dep, libbpf, xcb, xcb_xinput, xcb_xtest] + td_sys_deps,
+        dependencies: [fcitx, bc_dep, libbpf, xcb, xcb_xinput, xcb_xtest] + td_sys_deps + auto_keymap_deps,
         install: true, install_dir: get_option('bindir'))
       fd_acquire_test = executable('td-fd-acquire-test', ['tests/fd-acquire.cpp', 'src/daemon/fd-acquire.cpp', 'src/fcitx/log.cpp'],
         include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
@@ -285,26 +284,15 @@ if fcitx.found()
         include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
         dependencies: [bc_dep] + td_sys_deps, cpp_args: ['-UNDEBUG'])
       test('native-daemon-runtime-privileges', runtime_privileges_test)
-      ansi_xkb = dependency('xkbcommon', required: false)
-      if ansi_xkb.found()
-        ansi_keymap_test = executable('td-ansi-keymap-test',
-          ['tests/ansi-keymap.cpp', 'src/daemon/keymap.cpp', 'src/ebpf/keymap-c.c'],
-          include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
-          dependencies: [bc_dep, ansi_xkb] + td_sys_deps)
-        test('native-ansi-keymaps', ansi_keymap_test, args: keymap_preset_file)
+      if auto_keymap_enabled
+        auto_keymap_test = executable('td-auto-keymap-test',
+          ['tests/auto-keymap.cpp', 'src/daemon/auto-keymap.cpp', 'src/ebpf/keymap-c.c'],
+          include_directories: include_directories('src', 'src/daemon'),
+          dependencies: auto_keymap_deps, cpp_args: auto_keymap_args)
+        test('native-auto-keymap', auto_keymap_test)
       endif
 
   elif ebpf_opt.enabled()
     error('eBPF build requires Linux, libbpf, xcb, xcb-xinput, xcb-xtest and clang')
   endif
-endif
-
-if not is_android
-  compose_test_dep = dependency('xkbcommon', required: false)
-endif
-if not is_android and compose_test_dep.found()
-  compose_layout_test = executable('td-compose-layout-test', 'tests/compose-layout.cpp',
-    include_directories: include_directories('src/daemon'),
-    dependencies: compose_test_dep)
-  test('native-compose-layout', compose_layout_test)
 endif

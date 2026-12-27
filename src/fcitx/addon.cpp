@@ -135,13 +135,16 @@ bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
         return false;
 #if TD_WITH_EBPF
     auto& client = td::EbpfClient::instance();
+    constexpr std::array<uint8_t, td::keymaps.size()> wireModes{
+        TD_EBPF_KEYMAP_AUTO, TD_EBPF_KEYMAP_EXTENDED,
+    };
     std::vector<std::pair<std::string, uint8_t>> keymapApps;
     for (const auto& [id, pref] : td::appProfiles(*engine_)) {
         if (pref.keymap)
-            keymapApps.emplace_back(id, *pref.keymap);
+            keymapApps.emplace_back(id, wireModes[*pref.keymap]);
     }
     const auto configured = *settings_.ebpf->ebpfKeymap;
-    client.setKeymapPolicy(static_cast<uint32_t>(configured), keymapApps);
+    client.setKeymapPolicy(wireModes[static_cast<size_t>(configured)], keymapApps);
     syncEbpf();
 #endif
     updateAllModeActions();

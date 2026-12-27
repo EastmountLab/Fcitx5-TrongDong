@@ -72,8 +72,8 @@ FCITX_CONFIG_ENUM_NAME(Restore, "Off", "OnCommit", "Immediate")
 enum class SyllableHandling { Off, FreeMarking, AutoSegment };
 FCITX_CONFIG_ENUM_NAME(SyllableHandling, "Off", "Free Marking", "Auto Segment")
 #if TD_WITH_EBPF
-enum class EbpfKeymap { Extended, Ansi24, Dead8, Compact };
-FCITX_CONFIG_ENUM_NAME(EbpfKeymap, "Extended keycodes", "ANSI24", "Dead8", "Compact")
+enum class EbpfKeymap { Auto, Extended };
+FCITX_CONFIG_ENUM_NAME(EbpfKeymap, "Auto", "Extended keycodes")
 #endif
 
 using ui::Language;
@@ -209,7 +209,7 @@ FCITX_CONFIGURATION(
     EbpfSettings,
     KeyListOption ebpfKey{this, "EbpfKey", "Select eBPF preference", {}, KeyListConstrain()};
     OptionWithAnnotation<EbpfKeymap, EnumAnnotation> ebpfKeymap{
-        this, "EbpfKeymap", "eBPF Wayland keymap", EbpfKeymap::Ansi24};
+        this, "EbpfKeymap", "eBPF Wayland keymap", EbpfKeymap::Auto};
     OptionWithAnnotation<Fallback, EnumAnnotation> fallback{
         this, "DefaultFallback", "Default fallback when eBPF is unavailable", Fallback::Preedit};);
 #define TD_OPTIONAL_GROUP Option<EbpfSettings> ebpf{this, "Ebpf", "eBPF"};

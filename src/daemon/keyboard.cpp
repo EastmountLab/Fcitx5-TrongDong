@@ -283,7 +283,7 @@ bool EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string te
     if (!capture(work))
         return false;
     work.keymapMode =
-        static_cast<uint8_t>(keymapMode >= 1U && keymapMode <= 3U ? keymapMode : keymapModeFor(work.wl.clientInode));
+        static_cast<uint8_t>(keymapMode >= 1U && keymapMode < TD_EBPF_KEYMAP_VARIANT_COUNT ? keymapMode : keymapModeFor(work.wl.clientInode));
     {
         std::scoped_lock lock(mutex_);
         if (stopped_)
@@ -401,22 +401,22 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
     if (!work.text.empty() && (!keymapReady || fdSource.keymapMode(work.wl.clientInode) != work.keymapMode))
         return rejectMapping();
 
-    std::vector<ComposeKey> textKeys;
+    std::vector<KeymapRoute> textKeys;
     const auto lookup = [&](uint32_t cp, bool preferExtended) {
         uint32_t evdev = 0;
         int mods = 0;
         fdSource.asciiLookup(work.wl.clientInode, cp, evdev, mods);
         if (evdev != 0U)
-            return ComposeKey{evdev, static_cast<uint32_t>(mods)};
+            return KeymapRoute{evdev, static_cast<uint32_t>(mods)};
         const int index = td_ebpf_unicode_index(cp);
         if (preferExtended && keymapBase != 0U && index >= 0)
-            return ComposeKey{keymapBase - 8U + static_cast<uint32_t>(index), 0};
+            return KeymapRoute{keymapBase - 8U + static_cast<uint32_t>(index), 0};
         evdev = fdSource.rebindLookup(work.wl.clientInode, cp, &mods);
         if (evdev != 0U)
-            return ComposeKey{evdev, static_cast<uint32_t>(mods)};
+            return KeymapRoute{evdev, static_cast<uint32_t>(mods)};
         if (keymapBase != 0U && index >= 0)
-            return ComposeKey{keymapBase - 8U + static_cast<uint32_t>(index), 0};
-        return ComposeKey{};
+            return KeymapRoute{keymapBase - 8U + static_cast<uint32_t>(index), 0};
+        return KeymapRoute{};
     };
     for (const uint32_t cp : work.text) {
         const auto direct = lookup(cp, work.keymapMode == 0U);
@@ -424,18 +424,7 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
             textKeys.push_back(direct);
             continue;
         }
-        if (work.keymapMode != 2U)
-            return rejectMapping();
-        const char32_t letter = static_cast<char32_t>(cp);
-        std::vector<uint32_t> symbols;
-        if (!composeKeysyms(std::u32string_view(&letter, 1), symbols) || symbols.empty())
-            return rejectMapping();
-        for (const auto symbol : symbols) {
-            const auto key = lookup(composeSymbolScalar(symbol), false);
-            if (key.keycode == 0U)
-                return rejectMapping();
-            textKeys.push_back(key);
-        }
+        return rejectMapping();
     }
 
     std::string drainReason;

@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 #define TD_EBPF_SHM_MAGIC 0x54524447U /* "TRDG" */
-#define TD_EBPF_SHM_VERSION 6U
+#define TD_EBPF_SHM_VERSION 7U
 #define TD_EBPF_SHM_SLOTS 16U
 #define TD_EBPF_SHM_TEXT_MAX 4096U /* codepoints per request */
 #define TD_EBPF_SHM_MAX_BACKSPACES 4096U
@@ -63,7 +63,7 @@ struct td_ebpf_shm_control {
 struct td_ebpf_shm_policy {
     uint32_t reserved_preset;
     uint32_t reserved_key_count;
-    uint32_t keymap_default;  /* 0 = Extended, 1 = ANSI24, 2 = Dead8, 3 = Compact */
+    uint32_t keymap_default;  /* 0 = Extended, 1 = Auto */
     uint32_t keymap_app_count;
     uint32_t reserved_keymap_layout;
     uint32_t reserved;
@@ -74,7 +74,7 @@ struct td_ebpf_shm_policy {
 
 /* Keymap selection for a Wayland eBPF request (stored in reserved[0]). */
 #define TD_EBPF_KEYMAP_EXTENDED 0U
-#define TD_EBPF_KEYMAP_ANSI24 1U
+#define TD_EBPF_KEYMAP_AUTO 1U
 
 struct td_ebpf_shm_request {
     uint64_t id;  /* request id, unique per addon */

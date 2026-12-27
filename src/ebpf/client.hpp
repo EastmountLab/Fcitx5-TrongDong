@@ -88,7 +88,7 @@ class TD_EXPORT EbpfClient final {
     std::atomic<uint64_t> nextId_{1};
     uint64_t nextSeq_ = 1;
     uint32_t nextSlot_ = 0;
-    uint32_t keymapDefault_ = TD_EBPF_KEYMAP_ANSI24;
+    uint32_t keymapDefault_ = TD_EBPF_KEYMAP_AUTO;
     std::vector<std::pair<std::string, uint8_t>> keymapApps_;
     std::atomic<pid_t> spawnedPid_{0};
 };

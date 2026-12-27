@@ -30,7 +30,7 @@ static bool valueIs(const RawConfig& config, const std::string& path, std::strin
 
 int main() {
     Settings settings;
-    CHECK(*settings.ebpf->ebpfKeymap == EbpfKeymap::Ansi24);
+    CHECK(*settings.ebpf->ebpfKeymap == EbpfKeymap::Auto);
     RawConfig description;
     settings.dumpDescription(description);
     CHECK(valueIs(description, "Settings/Ebpf/Type", "Ebpf$EbpfSettings"));
@@ -48,7 +48,8 @@ int main() {
     CHECK(valueIs(profilesSchema, "AppProfiles$AppProfile/Typing/Type", "AppProfiles$Typing$AppTypingProfile"));
     CHECK(valueIs(profilesSchema, "AppProfiles$Typing$AppTypingProfile/Restore/Enum/0", "Default"));
     CHECK(!description.get("Ebpf$EbpfSettings/KeymapLayout"));
-    CHECK(valueIs(description, "Ebpf$EbpfSettings/EbpfKeymap/Enum/3", "Compact"));
+    CHECK(valueIs(description, "Ebpf$EbpfSettings/EbpfKeymap/Enum/1", "Extended keycodes"));
+    CHECK(valueIs(description, "Ebpf$EbpfSettings/EbpfKeymap/Enum/0", "Auto"));
 
     {
         const td::ui::SchemaLanguageScope scope(td::ui::Language::Vi);
@@ -66,10 +67,11 @@ int main() {
     };
     auto engine = newEngine();
     RawConfig change;
-    change.setValueByPath("Ebpf/EbpfKeymap", "Compact");
+    change.setValueByPath("Ebpf/EbpfKeymap", "Extended keycodes");
     change.setValueByPath("Typing/InputMethod", "VNI");
     change.setValueByPath("AppProfiles/0/AppId", "fixture");
     change.setValueByPath("AppProfiles/0/Ebpf/Fallback", "Surrounding");
+    change.setValueByPath("AppProfiles/0/Ebpf/Keymap", "Auto");
     change.setValueByPath("AppProfiles/0/Typing/MacrosAuto", "Off");
     change.setValueByPath("AppProfiles/0/Typing/Suggestions", "On");
     change.setValueByPath("AppProfiles/0/Typing/Restore", "OnCommit");
@@ -78,7 +80,7 @@ int main() {
 
     RawConfig ini;
     fcitx::readAsIni(ini, td::config::configPath);
-    CHECK(valueIs(ini, "Ebpf/EbpfKeymap", "Compact"));
+    CHECK(valueIs(ini, "Ebpf/EbpfKeymap", "Extended keycodes"));
     CHECK(!ini.get("Ebpf/KeymapLayout"));
     CHECK(!ini.get("AppProfiles"));
     CHECK(td::config::restoreProfiles(ini));
@@ -90,12 +92,13 @@ int main() {
     restored.save(current);
     CHECK(valueIs(current, "Typing/InputMethod", "VNI"));
     CHECK(valueIs(current, "AppProfiles/0/Ebpf/Fallback", "Surrounding"));
+    CHECK(valueIs(current, "AppProfiles/0/Ebpf/Keymap", "Auto"));
     CHECK(valueIs(current, "AppProfiles/0/Typing/MacrosAuto", "Off"));
     CHECK(valueIs(current, "AppProfiles/0/Typing/Suggestions", "On"));
     CHECK(valueIs(current, "AppProfiles/0/Typing/Restore", "OnCommit"));
 
     RawConfig partial;
-    partial.setValueByPath("Ebpf/EbpfKeymap", "Rebound keys");
+    partial.setValueByPath("Ebpf/EbpfKeymap", "Auto");
     CHECK(td::config::applySettings(restored, restoredEngine.get(), partial, true));
     CHECK(td::config::saveSettings(restored, td::appProfiles(*restoredEngine)));
     RawConfig saved;
@@ -103,6 +106,6 @@ int main() {
     CHECK(*restored.typing->map == td::config::Map::VNI);
     Settings defaults;
     defaults.load(saved, true);
-    CHECK(*defaults.ebpf->ebpfKeymap == EbpfKeymap::Ansi24);
+    CHECK(*defaults.ebpf->ebpfKeymap == EbpfKeymap::Auto);
     CHECK(*defaults.typing->map == td::config::Map::VNI);
 }

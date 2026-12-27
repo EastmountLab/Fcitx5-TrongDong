@@ -499,17 +499,6 @@ void strictModesAndNfdEdits() {
     CHECK(ebpf.consume && ebpf.erase == 0 && committed(ebpf) == "a");
     const auto ebpfAcute = f.key('s', {}, 0, 0, TD_FOCUS);
     CHECK(ebpfAcute.consume && ebpfAcute.erase == 1 && committed(ebpfAcute) == "á");
-    constexpr auto composeMode = TD_FOCUS | TD_COMPOSE_REPERTOIRE;
-    td_context_reset(f.context.get());
-    CHECK(committed(f.key('a', {}, 0, 0, composeMode)) == "a");
-    const auto plainBackspace = f.key(8, {}, 0, 0, composeMode);
-    CHECK(!plainBackspace.consume && !plainBackspace.from_ebpf && !plainBackspace.erase &&
-          committed(plainBackspace).empty());
-    CHECK(committed(f.key('b', {}, 0, 0, composeMode)) == "b");
-    CHECK(committed(f.key('a', {}, 0, 0, composeMode)) == "a");
-    CHECK(committed(f.key('s', {}, 0, 0, composeMode)) == "á");
-    const auto undoTone = f.key(8, {}, 0, 0, composeMode);
-    CHECK(undoTone.consume && undoTone.from_ebpf && undoTone.erase == 1 && committed(undoTone) == "a");
     td_context_reset(f.context.get());
     CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS)) == "a");
     const auto existingErase = f.key(8, {}, 0, 0, TD_FOCUS);
@@ -518,43 +507,27 @@ void strictModesAndNfdEdits() {
     repertoire.config.mode = 2;
     repertoire.config.lexicon = bytes(R"lexicon(
 macro|xy|Xin chào, ĐẤT!
-macro|emoji|🙂
-macro|foreign|niño
-macro|mix|Việt 中文
-macro|dangling|́
 macro|punct|...!? 123
 )lexicon");
     repertoire.configure();
     const auto expand = [&](std::string_view keys) {
         for (const unsigned char key : keys)
-            CHECK(repertoire.key(key, {}, 0, 0, composeMode).consume);
-        return repertoire.key(' ', {}, 0, 0, composeMode);
+            CHECK(repertoire.key(key, {}, 0, 0, TD_FOCUS).consume);
+        return repertoire.key(' ', {}, 0, 0, TD_FOCUS);
     };
     CHECK(committed(expand("xy")) == "Xin chào, ĐẤT! ");
     CHECK(committed(expand("punct")) == "...!? 123 ");
-    for (const auto keys : {"emoji", "foreign", "mix", "dangling"}) {
-        const auto unsupported = expand(keys);
-        CHECK(!unsupported.consume && !unsupported.from_ebpf && !unsupported.erase &&
-              committed(unsupported).empty());
-        CHECK(committed(repertoire.key('a', {}, 0, 0, composeMode)) == "a");
-        td_context_reset(repertoire.context.get());
-    }
     repertoire.config.codec = 3;
     repertoire.configure();
     const auto normalizedMacro = expand("xy");
     CHECK(normalizedMacro.consume && normalizedMacro.from_ebpf &&
           td::canonicalEqual(committed(normalizedMacro), "Xin chào, ĐẤT! "));
-    CHECK(committed(repertoire.key('a', {}, 0, 0, composeMode)) == "a");
-    const auto fullCluster = repertoire.key('s', {}, 0, 0, composeMode);
+    CHECK(committed(repertoire.key('a', {}, 0, 0, TD_FOCUS)) == "a");
+    const auto fullCluster = repertoire.key('s', {}, 0, 0, TD_FOCUS);
     CHECK(fullCluster.consume && fullCluster.from_ebpf && fullCluster.erase &&
           td::canonicalEqual(committed(fullCluster), "á"));
     repertoire.config.app_profiles = bytes("app_id,erase\neditor,Scalar\n");
     repertoire.configure();
-    td_context_reset(repertoire.context.get());
-    CHECK(committed(repertoire.key('a', {}, 0, 0, composeMode)) == "a");
-    const auto combining = repertoire.key('s', {}, 0, 0, composeMode);
-    CHECK(!combining.consume && !combining.from_ebpf && !combining.erase &&
-          committed(combining).empty());
     td_context_reset(repertoire.context.get());
     CHECK(committed(repertoire.key('a', {}, 0, 0, TD_FOCUS)) == "a");
     const auto unfiltered = repertoire.key('s', {}, 0, 0, TD_FOCUS);
@@ -998,14 +971,9 @@ void appProfileCsv() {
     CHECK(withFallback.at("a").fallback == 2);
     CHECK(td::readAppProfiles(td::writeAppProfiles(withFallback)) == withFallback);
     const auto withKeymap =
-        td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Rebind\n");
-    CHECK(withKeymap.at("a").keymap == 1);
+        td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Auto\nb,,,,Extended\n");
+    CHECK(withKeymap.at("a").keymap == 0 && withKeymap.at("b").keymap == 1);
     CHECK(td::readAppProfiles(td::writeAppProfiles(withKeymap)) == withKeymap);
-    const auto compose = td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Dead8\n");
-    CHECK(compose.at("a").keymap == 2);
-    const auto compact = td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Compact\n");
-    CHECK(compact.at("a").keymap == 3);
-    CHECK(td::readAppProfiles(td::writeAppProfiles(compose)) == compose);
     const auto withErase =
         td::readAppProfiles("app_id,mode,encoding,fallback,keymap,erase\na,,,,,Scalar\n");
     CHECK(withErase.at("a").erase == 0);
@@ -1013,7 +981,7 @@ void appProfileCsv() {
 #endif
     const auto reordered = td::readAppProfiles(
         "\xef\xbb\xbf\"encoding\",note, app_id ,erase,mode,extra,keymap,fallback\r\n"
-        "Unicode NFD,\"future, data\",editor,Scalar,Surrounding,ignored,Rebind,Passthrough\r\n"
+        "Unicode NFD,\"future, data\",editor,Scalar,Surrounding,ignored,Extended,Passthrough\r\n"
         "VIQR,ignored,short\r\n");
     CHECK(reordered.size() == 2);
     const auto& editor = reordered.at("editor");
@@ -1064,7 +1032,7 @@ void appProfileCsv() {
 void daemonStartupPolicy() {
     Fixture f;
     f.config.app_profiles = bytes("app_id,mode,encoding,fallback,keymap\n"
-                                  "future-app,eBPF,,,\neditor,Preedit,,,Rebind\n");
+                                  "future-app,eBPF,,,\neditor,Preedit,,,Auto\n");
     f.configure();
     CHECK(td::ebpfConfigured(*f.engine));
 

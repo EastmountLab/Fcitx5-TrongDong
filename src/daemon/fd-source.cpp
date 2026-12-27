@@ -4,15 +4,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "fd-source.hpp"
+#include "auto-keymap.hpp"
 #include "ebpf/fd-protocol.h"
 #include "ebpf/keymap-c.h"
 #include "ebpf/unicode-table.h"
 #include "fcitx/log.hpp"
 #include "fd-acquire.hpp"
 #include "keymap.hpp"
-#include "keymap-preset-path.h"
 
-#include <fstream>
 #include "wayland-observer.hpp"
 
 #include <algorithm>
@@ -324,10 +323,10 @@ namespace td {
         std::scoped_lock                         lock(mutex_);
         std::unordered_map<std::string, uint8_t> nextApps;
         for (const auto& [app, mode] : apps)
-            if (!app.empty() && mode <= 3U)
+            if (!app.empty() && mode < TD_EBPF_KEYMAP_VARIANT_COUNT)
                 nextApps[app] = mode;
         if (defaultMode >= TD_EBPF_KEYMAP_VARIANT_COUNT)
-            defaultMode = TD_EBPF_KEYMAP_VARIANT_ANSI24;
+            defaultMode = TD_EBPF_KEYMAP_VARIANT_AUTO;
         if (keymapDefault_ == defaultMode && keymapApps_ == nextApps)
             return;
         keymapDefault_ = defaultMode;
@@ -424,88 +423,56 @@ namespace td {
     }
 
     void EbpfFdSource::initializeKeymapCache() {
-        std::ifstream file(TD_KEYMAP_PRESET_PATH, std::ios::binary);
-        std::string text(65537, '\0');
-        if (!file) {
-            TD_WARN("fd-source: cannot open packaged keymap presets: " TD_KEYMAP_PRESET_PATH);
-            return;
+        CachedKeymap automatic{};
+        const auto base = queryWaylandKeymap();
+        if (!base.empty()) {
+            auto map = buildAutoKeymap(base);
+            if (!map.text.empty() && map.keys.size() == TD_EBPF_UNICODE_COUNT) {
+                size_t index = 0;
+                for (const auto& [cp, key] : map.keys) {
+                    if (cp >= 32U && cp <= 126U) {
+                        automatic.ascii.keycode[cp - 32U] = key.keycode;
+                        automatic.ascii.shift[cp - 32U] = static_cast<uint8_t>(key.mods);
+                    } else {
+                        automatic.rebinds.codepoints[index] = cp;
+                        automatic.rebinds.evdevs[index] = key.keycode;
+                        automatic.rebinds.mods[index++] = static_cast<uint8_t>(key.mods);
+                    }
+                }
+                automatic.text = std::move(map.text);
+                automatic.text.push_back('\0');
+                automatic.count = TD_EBPF_UNICODE_COUNT;
+                automatic.ready = true;
+            }
         }
-        file.read(text.data(), static_cast<std::streamsize>(text.size()));
-        if (file.bad()) {
-            TD_WARN("fd-source: cannot read packaged keymap presets");
-            return;
-        }
-        text.resize(static_cast<size_t>(file.gcount()));
-        const auto presets = parseKeymapPresets(text);
-        if (!presets) {
-            TD_WARN("fd-source: invalid packaged keymap presets");
-            return;
+        {
+            std::scoped_lock lock(mutex_);
+            cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_AUTO] = std::move(automatic);
+            cacheReady_ = cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_AUTO].ready;
+            if (!cacheReady_)
+                TD_DEBUG("fd-source: Auto unavailable for the compositor keymap");
         }
         const std::string stock = generateDefaultKeymap();
         if (stock.empty())
             return;
-        td_ascii_table ascii{};
-        (void)td_keymap_ascii_build(stock.data(), stock.size(), &ascii);
-
-        constexpr std::array<std::string_view, TD_EBPF_KEYMAP_VARIANT_COUNT> names{
-            "extended", "ansi24", "dead8", "compact"
-        };
-        std::scoped_lock lock(mutex_);
-        cacheReady_ = false;
-        for (size_t variant = 0; variant < names.size(); ++variant) {
-            cachedKeymaps_[variant] = {};
-            const auto it = std::ranges::find(*presets, names[variant], &KeymapPreset::name);
-            if (it == presets->end())
-                continue;
-            CachedKeymap cached{};
-            if (it->appendUnicode) {
-                char* raw = nullptr;
-                size_t length = 0;
-                if (td_keymap_add_unicode(stock.data(), stock.size(), &raw, &length, &cached.base) != 0 || !raw) {
-                    free(raw);
-                    TD_WARN("fd-source: cannot build keymap " + it->name);
-                    continue;
-                }
-                cached.text.assign(raw, length);
-                free(raw);
-            } else {
-                const KeymapPreset* preset = &*it;
-                auto map = buildKeymapOverlay(stock, std::span(&preset, 1));
-                if (map.text.empty()) {
-                    TD_DEBUG("fd-source: keymap unavailable for this XKB base: " + it->name);
-                    continue;
-                }
-                size_t index = 0;
-                bool valid = true;
-                for (const auto& [cp, key] : map.keys) {
-                    if (cp >= 32U && cp <= 126U)
-                        continue;
-                    if (index >= TD_EBPF_REBIND_COUNT || key.mods > UINT8_MAX) {
-                        valid = false;
-                        break;
-                    }
-                    cached.rebinds.codepoints[index] = cp;
-                    cached.rebinds.evdevs[index] = key.keycode;
-                    cached.rebinds.mods[index++] = static_cast<uint8_t>(key.mods);
-                }
-                if (variant != TD_EBPF_KEYMAP_VARIANT_DEAD8) {
-                    valid = valid && std::ranges::all_of(td_ebpf_unicode_codepoints, [&](uint32_t cp) {
-                        return cp < 128U || map.keys.contains(cp);
-                    });
-                }
-                if (!valid) {
-                    TD_WARN("fd-source: incomplete keymap routes for " + it->name);
-                    continue;
-                }
-                cached.text = std::move(map.text);
-            }
-            cached.text.push_back('\0');
-            cached.count = TD_EBPF_UNICODE_COUNT;
-            cached.ascii = ascii;
-            cached.ready = true;
-            cachedKeymaps_[variant] = std::move(cached);
-            cacheReady_ = true;
+        CachedKeymap extended{};
+        char* raw = nullptr;
+        size_t length = 0;
+        if (td_keymap_add_unicode(stock.data(), stock.size(), &raw, &length, &extended.base) != 0 ||
+            !raw) {
+            free(raw);
+            TD_WARN("fd-source: cannot build Extended keymap");
+            return;
         }
+        extended.text.assign(raw, length);
+        free(raw);
+        extended.text.push_back('\0');
+        extended.count = TD_EBPF_UNICODE_COUNT;
+        (void)td_keymap_ascii_build(stock.data(), stock.size(), &extended.ascii);
+        extended.ready = true;
+        std::scoped_lock lock(mutex_);
+        cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_EXTENDED] = std::move(extended);
+        cacheReady_ = true;
     }
 
 } // namespace td

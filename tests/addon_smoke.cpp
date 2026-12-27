@@ -1233,23 +1233,25 @@ int main(int argc,char **argv) {
     CHECK(position(globalFallback) == scoped.end());
     auto* appFallback = ui.lookupAction("trongdong-fallback-0");
     auto* appErase = ui.lookupAction("trongdong-nfd-erase-0");
-    auto* appDead8 = ui.lookupAction("trongdong-keymap-2");
+    auto* appAuto = ui.lookupAction("trongdong-keymap-0");
+    CHECK(appAuto && appAuto->shortText(&appA) == "Auto");
+    auto* appExtended = ui.lookupAction("trongdong-keymap-1");
     auto* inheritKeymap = ui.lookupAction("trongdong-keymap-inherit");
     auto* inheritFallback = ui.lookupAction("trongdong-fallback-inherit");
     auto* inheritErase = ui.lookupAction("trongdong-nfd-erase-inherit");
     CHECK(appFallback && appErase && inheritFallback && inheritErase);
-    CHECK(appDead8 && inheritKeymap && appDead8->shortText(&appA) == "Dead8");
-    appDead8->activate(&appA);
-    CHECK(appDead8->isChecked(&appA) && !appDead8->isChecked(&appB));
+    CHECK(appExtended && inheritKeymap && appExtended->shortText(&appA) == "Extended");
+    appExtended->activate(&appA);
+    CHECK(appExtended->isChecked(&appA) && !appExtended->isChecked(&appB));
     appFallback->activate(&appA);
     appErase->activate(&appA);
     CHECK(appFallback->isChecked(&appA) && appErase->isChecked(&appA));
     CHECK(!appFallback->isChecked(&a) && !appErase->isChecked(&a));
     engine->reloadConfig();
     CHECK(appFallback->isChecked(&appA) && appErase->isChecked(&appA));
-    CHECK(appDead8->isChecked(&appA) && !appDead8->isChecked(&appB));
+    CHECK(appExtended->isChecked(&appA) && !appExtended->isChecked(&appB));
     inheritKeymap->activate(&appA);
-    CHECK(!appDead8->isChecked(&appA));
+    CHECK(!appExtended->isChecked(&appA));
     inheritFallback->activate(&appA);
     inheritErase->activate(&appA);
     CHECK(!appFallback->isChecked(&appA) && !appErase->isChecked(&appA));
@@ -1805,10 +1807,10 @@ int main(int argc,char **argv) {
             CHECK(field->valueByPath("Enum/0") && *field->valueByPath("Enum/0")=="Default");
         }
 #if TD_WITH_EBPF
-        CHECK(description.valueByPath("Ebpf$EbpfSettings/EbpfKeymap/Enum/2") &&
-              *description.valueByPath("Ebpf$EbpfSettings/EbpfKeymap/Enum/2") == "Dead8");
-        CHECK(profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/3") &&
-              *profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/3") == "Dead8");
+        CHECK(description.valueByPath("Ebpf$EbpfSettings/EbpfKeymap/Enum/1") &&
+              *description.valueByPath("Ebpf$EbpfSettings/EbpfKeymap/Enum/1") == "Extended keycodes");
+        CHECK(profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/2") &&
+              *profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/2") == "Extended");
 #else
         CHECK(!description.valueByPath("Output$OutputSettings/Mode/Enum/2"));
         CHECK(!description.get("Settings/Ebpf"));
@@ -1853,21 +1855,21 @@ int main(int argc,char **argv) {
 #endif
         r.unfocus(profilesClient);
 #if TD_WITH_EBPF
-        r.settings({{"Ebpf/EbpfKeymap", "Dead8"}, {"AppProfiles/0/AppId", "profile-editor"},
-                    {"AppProfiles/0/Mode", "Surrounding"}, {"AppProfiles/0/Ebpf/Keymap", "Dead8"}});
-        CHECK(csvText() == "app_id,mode,encoding,fallback,keymap\nprofile-editor,Surrounding,,,Dead8\n");
-        RawConfig dead8Ini;
-        readAsIni(dead8Ini, "conf/trongdong.conf");
-        CHECK(dead8Ini.valueByPath("Ebpf/EbpfKeymap") &&
-              *dead8Ini.valueByPath("Ebpf/EbpfKeymap") == "Dead8");
+        r.settings({{"Ebpf/EbpfKeymap", "Extended keycodes"}, {"AppProfiles/0/AppId", "profile-editor"},
+                    {"AppProfiles/0/Mode", "Surrounding"}, {"AppProfiles/0/Ebpf/Keymap", "Extended"}});
+        CHECK(csvText() == "app_id,mode,encoding,fallback,keymap\nprofile-editor,Surrounding,,,Extended\n");
+        RawConfig extendedIni;
+        readAsIni(extendedIni, "conf/trongdong.conf");
+        CHECK(extendedIni.valueByPath("Ebpf/EbpfKeymap") &&
+              *extendedIni.valueByPath("Ebpf/EbpfKeymap") == "Extended keycodes");
         engine->reloadConfig();
         RawConfig roundTrip;
         engine->getConfig()->save(roundTrip);
         CHECK(roundTrip.valueByPath("Ebpf/EbpfKeymap") &&
-              *roundTrip.valueByPath("Ebpf/EbpfKeymap") == "Dead8");
+              *roundTrip.valueByPath("Ebpf/EbpfKeymap") == "Extended keycodes");
         CHECK(roundTrip.valueByPath("AppProfiles/0/Ebpf/Keymap") &&
-              *roundTrip.valueByPath("AppProfiles/0/Ebpf/Keymap") == "Dead8");
-        r.settings({{"Ebpf/EbpfKeymap", "Extended"}});
+              *roundTrip.valueByPath("AppProfiles/0/Ebpf/Keymap") == "Extended");
+        r.settings({{"Ebpf/EbpfKeymap", "Extended keycodes"}});
 #endif
         RawConfig cleared;
         cleared.get("AppProfiles",true);

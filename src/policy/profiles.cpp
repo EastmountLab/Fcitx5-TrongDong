@@ -150,7 +150,7 @@ AppProfiles readAppProfiles(string_view input) {
         profile.encoding = choice(fields[Encoding], codecNames);
 #if TD_WITH_EBPF
         profile.fallback = choice(fields[Fallback], fallbacks);
-        profile.keymap = choice(fields[Keymap] == "Rebind" ? "ANSI24" : fields[Keymap], keymaps);
+        profile.keymap = choice(fields[Keymap], keymaps);
         profile.erase = choice(fields[Erase], eraseUnits);
 #endif
         profile.suggestions = choice(fields[Suggestions], profileToggles);

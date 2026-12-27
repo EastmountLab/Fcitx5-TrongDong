@@ -19,15 +19,12 @@ Fcitx configtool hiển thị các nhóm **Typing**, **Output**, **Shortcuts**,
 nhóm **eBPF**, kể cả trong từng hồ sơ ứng dụng.
 Trong `trongdong.conf`, các khóa nằm dưới nhóm tương ứng, như `Typing/InputMethod`,
 `Output/Mode`, `Lexicon/DictionaryPath` và `Ebpf/EbpfKeymap`.
-Mỗi ứng dụng nhận một sơ đồ phím theo hồ sơ của nó. ANSI24 là mặc định. Mở lại ứng dụng sau khi đổi sơ đồ phím.
+Mỗi ứng dụng nhận một sơ đồ phím theo hồ sơ của nó. Auto là mặc định. Mở lại ứng dụng sau khi đổi sơ đồ phím.
 
-Bản eBPF cài `datadir/trongdong/keymaps.conf` từ `data/keymaps.conf`. Mỗi
-section là một preset. Dòng `key <evdev> <kiểu> <các mức>` khai báo theo thứ
-tự mức XKB; `-` là ô trống. `letter8` giữ nguyên hai mức US thường/Shift,
-`four` là bốn mức trực tiếp, `dead4` có luật Caps Lock phù hợp với phím dấu,
-`level3` đặt phím chuyển lớp. `append unicode` nối bộ ký tự Unicode chung
-sau mã XKB lớn nhất của keymap nền. Daemon đọc file một lần lúc khởi động.
+**Auto** dùng keymap của compositor lúc daemon khởi động (cần libwayland-client và libxkbcommon). Bộ xếp dùng ký tự có sẵn, slot phụ trống và mã chưa gán trước khi mượn phím hiếm. Không thay binding gốc của media. Nếu không nhận được keymap một seat/một group hoặc không đủ chỗ, dùng fallback đang cấu hình. Bản này dùng cùng bản chụp cho mọi app chọn Auto, chưa đối chiếu map từng app. Khi đổi layout hệ thống, khởi động lại daemon và mở lại app.
 
+**Extended** nối bộ ký tự Unicode chung sau mã XKB lớn nhất. Không mượn
+phím, nhưng chỉ hiệu quả trên ứng dụng nhận những mã mở rộng này.
 
 ## Ngôn ngữ giao diện
 
@@ -58,7 +55,7 @@ mặc định. Bản có eBPF thêm `fallback`, `keymap` và `erase`. Cột lạ
 khi đọc và không được giữ khi lưu lại.
 
 - **Keymap**: mặc định toàn cục ở `Ebpf/EbpfKeymap` (**Extended**). Có thể chọn
-  **ANSI24**, **Compact** hoặc **Dead8**. ANSI24 dùng các lớp phụ trên US QWERTY; Dead8 dùng phím dấu.
+  **Auto** hoặc **Extended**.
   **Sửa phím dành riêng…** mở danh sách phím dựng sẵn; chọn **Nhập tên XKB**
   nếu phím cần dùng không có trong danh sách.
 - **Erase**: **Scalar** tính theo Unicode scalar, **Grapheme** tính theo cụm chữ

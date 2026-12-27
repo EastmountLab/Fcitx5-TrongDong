@@ -105,9 +105,9 @@ struct ascii_alias_entry {
 static struct ascii_alias_entry ascii_aliases[ASCII_ALIAS_MAX];
 static size_t                   ascii_alias_count;
 static const char*              ascii_text_base;
-static unsigned char            ascii_keycode_storage[0x5F];
+static uint32_t                 ascii_keycode_storage[0x5F];
 static unsigned char            ascii_shift_storage[0x5F];
-static unsigned char*           ascii_keycode = ascii_keycode_storage;
+static uint32_t*                 ascii_keycode = ascii_keycode_storage;
 static unsigned char*           ascii_shift   = ascii_shift_storage;
 
 static void                     ascii_alias(size_t name_begin, size_t name_end, uint32_t evdev) {
@@ -178,12 +178,12 @@ static void ascii_bind(const char* text, size_t sym_begin, size_t sym_end, uint3
     const size_t index = cp - 0x20U;
     if (level1) {
         if (ascii_keycode[index] == 0) {
-            ascii_keycode[index] = (unsigned char)evdev;
+            ascii_keycode[index] = evdev;
             ascii_shift[index]   = 0;
         }
     } else if (ascii_shift[index] == 0 && ascii_keycode[index] == 0) {
         /* No level-1 binding yet: remember the shifted one. */
-        ascii_keycode[index] = (unsigned char)evdev;
+        ascii_keycode[index] = evdev;
         ascii_shift[index]   = 1;
     }
 }
@@ -200,12 +200,12 @@ static void ascii_map(const char* text, size_t len) {
     /* Parse into temporaries and commit only when both sections were found:
      * a later call whose text is not a full keymap must not wipe the table a
      * previous client is still relying on. */
-    unsigned char keycode[0x5F];
+    uint32_t keycode[0x5F];
     unsigned char shift[0x5F];
     memset(keycode, 0, sizeof(keycode));
     memset(shift, 0, sizeof(shift));
     ascii_text_base                    = text;
-    unsigned char* const saved_keycode = ascii_keycode;
+    uint32_t* const saved_keycode = ascii_keycode;
     unsigned char* const saved_shift   = ascii_shift;
     ascii_keycode                      = keycode;
     ascii_shift                        = shift;
@@ -328,7 +328,7 @@ int td_keymap_ascii_build(const char* text, size_t len, struct td_ascii_table* t
     memset(table->keycode, 0, sizeof(table->keycode));
     memset(table->shift, 0, sizeof(table->shift));
     ascii_text_base                    = text;
-    unsigned char* const saved_keycode = ascii_keycode;
+    uint32_t* const saved_keycode = ascii_keycode;
     unsigned char* const saved_shift   = ascii_shift;
     ascii_keycode                      = table->keycode;
     ascii_shift                        = table->shift;
