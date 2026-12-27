@@ -25,6 +25,13 @@ enum class Lane { Preedit, Surrounding, Ebpf, Passthrough };
 #else
 enum class Lane { Preedit, Surrounding, Passthrough };
 #endif
+struct HeldKey {
+    uint32_t token;
+    std::optional<fcitx::Key> raw;
+    int time = 0;
+    bool awaitingEbpf = false;
+};
+
 struct Context final : InputContextProperty {
     ~Context() override;
     std::unique_ptr<TdContext, decltype(&td_context_free)> policy{td_context_new(),
@@ -43,15 +50,12 @@ struct Context final : InputContextProperty {
     // Focus epoch for which the daemon could not complete an edit; the
     // configured fallback lane is used until the focus changes.
     uint64_t ebpfFailedFocusGen = 0;
-    // Raw key of the edit currently in flight, so a failed edit can be
-    // forwarded to the application instead of being dropped.
-    fcitx::Key ebpfRawKey;
     std::deque<uint32_t> ebpfEcho;
 #endif
     std::unique_ptr<EventSourceTime> echoTimeout;
     std::unique_ptr<EventSource> echoDispatch;
     bool explicitEcho = false;
-    std::vector<uint32_t> heldKeys;
+    std::vector<HeldKey> heldKeys;
     std::string heldProgram;
 #if TD_WITH_EBPF
     mutable std::string observedAppId;

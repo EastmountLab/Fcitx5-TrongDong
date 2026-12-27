@@ -54,6 +54,7 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
 #if TD_WITH_EBPF
     if (s.ebpfRequestId != 0 && !td::EbpfClient::instance().available()) {
         TD_WARN("delivery: daemon disconnected with an edit pending");
+        settleHeldLiteral(ic, s);
         cancelEbpf(s);
         clear(ic, s);
         updateLane(ic, s, true);
@@ -68,11 +69,12 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
             // The daemon has not answered the previous edit yet.  Queue the
             // key, but never swallow it: if the request is stuck (cancelled
             // or timed out) the application must still receive the key.
-            enqueue(ic, s, k);
+            enqueue(ic, s, {k, e.rawKey(), e.time(), true});
             e.filterAndAccept();
         } else {
             // Do not keep an edit pending across navigation, commands or
             // Escape; the original key remains available to the application.
+            settleHeldLiteral(ic, s);
             cancelEbpf(s);
             clear(ic, s);
         }
@@ -84,9 +86,6 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
             e.filterAndAccept();
         return;
     }
-#if TD_WITH_EBPF
-    s.ebpfRawKey = key;
-#endif
     routeKey(e, s, k);
     s.consumedRestoreEscape = k == TD_RAW_ESCAPE && e.accepted();
 }
@@ -155,17 +154,17 @@ void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
         }
     }
     if (ordered && !s.heldKeys.empty()) {
-        enqueue(ic, s, k);
+        enqueue(ic, s, {k, e.rawKey(), e.time()});
         if (!s.echoDispatch || !s.echoDispatch->isEnabled() || ic.frontendName() != "wayland_v2") {
             drainKeys(ic, s);
         }
         e.filterAndAccept();
     } else {
         bool wait = false;
-        if (deliver(ic, s, k, &wait)) {
+        if (deliver(ic, s, k, &wait, false, e.rawKey(), e.time())) {
             e.filterAndAccept();
         } else if (wait) {
-            enqueue(ic, s, k);
+            enqueue(ic, s, {k, e.rawKey(), e.time()});
             e.filterAndAccept();
         }
     }

@@ -272,13 +272,14 @@ int main(int argc, char** argv) {
                 publishCompletion(region, bestIndex, id, seq, generation, -EINVAL, 0);
                 continue;
             }
+            // Rejection before enqueue: no event could have been emitted.
             if (cancelled != 0U) {
-                publishCompletion(region, bestIndex, id, seq, generation, -ECANCELED, 0);
+                publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
                 continue;
             }
             const uint64_t currentFocus = EbpfWaylandObserver::instance().focusGeneration();
             if (requestFocus == 0U || requestFocus != currentFocus) {
-                publishCompletion(region, bestIndex, id, seq, generation, -ESTALE, 0);
+                publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
                 continue;
             }
             std::u32string text;
@@ -295,7 +296,7 @@ int main(int argc, char** argv) {
                 },
                 requestFocus, keymapMode);
             if (!started)
-                publishCompletion(region, bestIndex, id, seq, generation, -ENOTCONN, 0);
+                publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
         }
 
         if (!served) {

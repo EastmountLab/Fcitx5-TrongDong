@@ -190,6 +190,12 @@ if fcitx.found()
     test('native-addon-policy', td_policy_tests)
     test('native-surrounding-cold-start', td_policy_tests, args: ['--cold-start'])
     if ebpf_enabled
+      test('fcitx5-ebpf-fallback-queued-key', find_program('tests/run-smoke.sh'),
+        args: [smoke, trongdong, '--check-fallback'], depends: [trongdong])
+      test('fcitx5-ebpf-fallback-ambiguous', find_program('tests/run-smoke.sh'),
+        args: [smoke, trongdong, '--check-ambiguous'], depends: [trongdong])
+      test('fcitx5-ebpf-fallback-busy-queue', find_program('tests/run-smoke.sh'),
+        args: [smoke, trongdong, '--check-fallback-busy'], depends: [trongdong])
       config_ui_test = executable('td-config-ui-test',
         ['tests/config_ui.cpp', 'src/config/settings.cpp', 'src/config/app_profiles.cpp',
          'src/config/custom_keymap.cpp', 'src/config/dedicated_keys.cpp',

@@ -129,6 +129,7 @@ bool Addon::setMode(InputContext* ic, uint8_t mode) {
     if (requested != previous && (s.ebpfRequestId != 0 || previous == Mode::Ebpf)) {
         const auto lane = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
         if (s.ebpfRequestId != 0 || lane == Lane::Ebpf) {
+            settleHeldLiteral(*ic, s);
             cancelEbpf(s);
             clear(*ic, s);
         }

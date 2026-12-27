@@ -8,6 +8,7 @@
 #include <fcitx-utils/key.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/instance.h>
+#include <algorithm>
 #include <utility>
 
 namespace td::frontend {
@@ -52,8 +53,9 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
     }
     const auto current = frame(ic, s);
 #if TD_WITH_EBPF
-    const bool ebpf = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &current)) ==
-                      Lane::Ebpf;
+    const bool ebpf = s.ebpfRequestId != 0 ||
+                      std::any_of(s.heldKeys.begin(), s.heldKeys.end(),
+                                  [](const HeldKey& key) { return key.awaitingEbpf; });
 #endif
     const bool same = mayUseHeld(ic, s) && td_echo_state(engine_.get(), s.policy.get(), &current) !=
                                                TdEchoState::Conflict;
@@ -65,6 +67,12 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
     clear(ic, s);
 #if TD_WITH_EBPF
     if (ebpf) {
+        for (const auto& key : pending) {
+            if (!canEdit(ic, s) || ic.program() != program)
+                break;
+            if (key.raw)
+                ic.forwardKey(*key.raw, false, key.time);
+        }
         return;
     }
 #endif
@@ -72,7 +80,8 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
         !ic.capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
         // On timeout, flush buffered input as literal text.
         std::string literal;
-        for (const auto ch : pending) {
+        for (const auto& key : pending) {
+            const auto ch = key.token;
             if (ch == '\b') {
                 if (!literal.empty()) {
                     literal.pop_back();
@@ -117,17 +126,25 @@ void Addon::armEchoTimeout(InputContext& ic, Context& s) {
     s.echoTimeout->setOneShot();
 }
 
-void Addon::enqueue(InputContext& ic, Context& s, uint32_t key) {
+void Addon::enqueue(InputContext& ic, Context& s, HeldKey key, bool first) {
     constexpr size_t maxHeld = 128;
     if (s.heldKeys.size() == maxHeld) {
         TD_WARN("delivery: pending input queue reached its limit");
+        if (first) {
+            s.heldKeys.insert(s.heldKeys.begin(), std::move(key));
+            settleHeldLiteral(ic, s);
+            return;
+        }
         settleHeldLiteral(ic, s);
     }
     if (s.heldKeys.empty()) {
         s.heldProgram = ic.program();
         armEchoTimeout(ic, s);
     }
-    s.heldKeys.push_back(key);
+    if (first)
+        s.heldKeys.insert(s.heldKeys.begin(), std::move(key));
+    else
+        s.heldKeys.push_back(std::move(key));
 }
 
 void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
@@ -153,12 +170,12 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
         const auto current = frame(ic, s, explicitEcho);
         if (td_echo_state(engine_.get(), s.policy.get(), &current) == TdEchoState::Conflict) {
             TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
-            clear(ic, s);
+            settleHeldLiteral(ic, s);
             return;
         }
         bool wait = false;
         const auto key = s.heldKeys.front();
-        const auto consumed = deliver(ic, s, key, &wait, explicitEcho);
+        const auto consumed = deliver(ic, s, key.token, &wait, explicitEcho, key.raw, key.time);
         if (wait) {
             if (progress) {
                 armEchoTimeout(ic, s);
@@ -177,10 +194,12 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
         if (!consumed) {
             // Printable keys already consumed by the frontend cannot be
             // returned to its key handler. Preserve the original byte.
-            if (key == 8 || key == TD_ESCAPE || key == TD_RAW_ESCAPE) {
-                ic.forwardKey(Key(key == 8 ? FcitxKey_BackSpace : FcitxKey_Escape));
+            if (key.awaitingEbpf && key.raw) {
+                ic.forwardKey(*key.raw, false, key.time);
+            } else if (key.token == 8 || key.token == TD_ESCAPE || key.token == TD_RAW_ESCAPE) {
+                ic.forwardKey(Key(key.token == 8 ? FcitxKey_BackSpace : FcitxKey_Escape));
             } else {
-                ic.commitString(std::string(1, static_cast<char>(key)));
+                ic.commitString(std::string(1, static_cast<char>(key.token)));
             }
         }
         progress = true;

@@ -5,6 +5,16 @@
  */
 #include "fcitx/context.hpp"
 #include "android/editors.hpp"
+#if TD_WITH_EBPF
+#include "ebpf/ipc-bootstrap.hpp"
+#include "ebpf/shm.h"
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+#include <chrono>
+#include <climits>
+#include <thread>
 // Loads the same module and exercises Fcitx Core's real InputContext API.
 // This recording frontend stands in for a display server or application.
 #include <fcitx/action.h>
@@ -90,7 +100,10 @@ public:
         ++deletes;
         if (!stale) { publish(); }
     }
-    void forwardKeyImpl(const ForwardKeyEvent &) override {}
+    void forwardKeyImpl(const ForwardKeyEvent& e) override {
+        forwarded.push_back({e.rawKey(), e.time()});
+    }
+    std::vector<std::pair<Key, int>> forwarded;
     void updatePreeditImpl() override {}
     std::string text;
     bool stale=false,normalizeNfc=false;
@@ -151,9 +164,138 @@ struct Run {
             engine.setSubConfig("app-profiles", profiles);
     }
 };
+#if TD_WITH_EBPF
+static int fallbackDaemon() {
+    using namespace std::chrono_literals;
+    constexpr int socket = td::ipc::childSocket;
+    td::ipc::Fd fd(td::ipc::createRegion(sizeof(td_ebpf_shm_region)));
+    CHECK(fd.get() >= 0);
+    auto* region = static_cast<td_ebpf_shm_region*>(
+        mmap(nullptr, sizeof(td_ebpf_shm_region), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0));
+    CHECK(region != MAP_FAILED);
+    region->control.magic = TD_EBPF_SHM_MAGIC;
+    region->control.version = TD_EBPF_SHM_VERSION;
+    region->control.size = sizeof(*region);
+    region->control.daemon_pid = getpid();
+    region->control.addon_pid = getppid();
+    region->control.generation = 1;
+    region->control.focus_generation = 1;
+    if (std::getenv("TD_TEST_SLOTS_BUSY")) {
+        for (auto& slot : region->slots)
+            slot.state = TD_EBPF_SLOT_CLAIMED;
+    }
+    __atomic_store_n(&region->control.ready, 1U, __ATOMIC_RELEASE);
+    CHECK(td::ipc::sendRegion(socket, fd.get()));
+    unsigned requests = 0;
+    const bool ambiguous = std::getenv("TD_TEST_AMBIGUOUS") != nullptr;
+    while (!td::ipc::peerDisconnected(socket) &&
+           !__atomic_load_n(&region->control.shutdown_requested, __ATOMIC_ACQUIRE)) {
+        for (auto& slot : region->slots) {
+            if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != TD_EBPF_SLOT_PENDING)
+                continue;
+            ++requests;
+            CHECK(requests <= (ambiguous ? 1U : 2U));
+            if (!ambiguous && requests == 1) {
+                slot.result = 0;
+            } else {
+                slot.result = ambiguous ? -EINPROGRESS : -EAGAIN;
+            }
+            __atomic_store_n(&slot.state, slot.result == 0 ? TD_EBPF_SLOT_DONE : TD_EBPF_SLOT_FAILED,
+                             __ATOMIC_RELEASE);
+            __atomic_add_fetch(&region->control.wake, 1U, __ATOMIC_RELEASE);
+            (void)syscall(SYS_futex, &region->control.wake, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    munmap(region, sizeof(td_ebpf_shm_region));
+    return 0;
+}
+
+static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy) {
+    using namespace std::chrono_literals;
+    Client client(instance, false, "fallback-ipc", "wayland_v2");
+    r.settings({{"Output/Mode", "eBPF"}, {"Ebpf/DefaultFallback", busy ? "Preedit" : "Passthrough"}});
+    r.focus(client);
+    auto* mode = instance.userInterfaceManager().lookupAction("trongdong-mode");
+    auto* state = client.propertyAs<td::frontend::Context>("trongdong_context");
+    CHECK(mode && state);
+    bool sent = false;
+    const auto start = std::chrono::steady_clock::now();
+    const Key first(FcitxKey_b, KeyStates{}, 56);
+    const Key second(FcitxKey_C, KeyState::Shift, 54);
+    const Key third(FcitxKey_d, KeyStates{}, 40);
+    const auto key = [&](const Key& k, int time) {
+        KeyEvent e(&client, k, false, time);
+        r.engine.keyEvent(r.entry, e);
+        CHECK(e.accepted());
+    };
+    auto timer = instance.eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 1000, 1000,
+        [&](EventSourceTime* timer, uint64_t) {
+            CHECK(std::chrono::steady_clock::now() - start < 4s);
+            if (!sent && mode->shortText(&client) == "Mode: eBPF") {
+                if (busy) {
+                    key(Key(FcitxKey_a), 20);
+                    key(Key(FcitxKey_s), 21);
+                    CHECK(client.preedit() == "á" && client.forwarded.empty());
+                    CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
+                    sent = true;
+                    instance.eventLoop().exit();
+                    return false;
+                }
+                key(first, 20);
+                CHECK(state->ebpfRequestId != 0);
+                key(second, 21);
+                key(third, 22);
+                CHECK(state->heldKeys.size() == 2);
+                sent = true;
+            }
+            if (sent && state->ebpfRequestId == 0 && state->heldKeys.empty()) {
+                CHECK(client.forwarded.size() == 2);
+                CHECK(client.forwarded[0].first == second && client.forwarded[0].second == 21);
+                CHECK(client.forwarded[1].first == third && client.forwarded[1].second == 22);
+                CHECK(client.text.empty());
+                instance.eventLoop().exit();
+                return false;
+            }
+            timer->setTime(fcitx::now(CLOCK_MONOTONIC) + 5000);
+            timer->setOneShot();
+            return true;
+        });
+    instance.eventLoop().exec();
+    CHECK(sent);
+    r.unfocus(client);
+    std::cout << (busy ? "Full request queue: configured Preedit handled the same key\n" :
+                  ambiguous ? "Ambiguous edit: kept queued keys, did not replay the original\n"
+                            : "Unstarted queued edit: returned its own original key in order\n");
+    return 0;
+}
+#endif
+
 int main(int argc,char **argv) {
+#if TD_WITH_EBPF
+    if (argc == 2 && std::string_view(argv[1]) == "--ipc-fd=3")
+        return fallbackDaemon();
+    const bool checkFallbackMode = argc == 3 && std::string_view(argv[2]) == "--check-fallback";
+    const bool ambiguous = argc == 3 && std::string_view(argv[2]) == "--check-ambiguous";
+    const bool busy = argc == 3 && std::string_view(argv[2]) == "--check-fallback-busy";
+    if (checkFallbackMode || ambiguous || busy) {
+        if (busy)
+            CHECK(setenv("TD_TEST_SLOTS_BUSY", "1", 1) == 0);
+        else
+            CHECK(unsetenv("TD_TEST_SLOTS_BUSY") == 0);
+        CHECK(setenv("TRONGDONG_EBPF_DAEMON_PATH", "/proc/self/exe", 1) == 0);
+        if (ambiguous)
+            CHECK(setenv("TD_TEST_AMBIGUOUS", "1", 1) == 0);
+        else
+            CHECK(unsetenv("TD_TEST_AMBIGUOUS") == 0);
+    }
+    CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging") ||
+          checkFallbackMode || ambiguous || busy);
+#else
     CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging"));
-    const bool checkLogging = argc == 3;
+#endif
+    const bool checkLogging = argc == 3 && std::string_view(argv[2]) == "--check-logging";
     const bool discover=std::string_view(argv[1])=="--discover";
     char arg0[]="td-headless", arg1[]="--disable=all", arg2[]="--enable=trongdong,keyboard";
     char verbose[] = "--verbose=trongdong=5";
@@ -179,6 +321,10 @@ int main(int argc,char **argv) {
     auto *engine=dynamic_cast<InputMethodEngine*>(addon);
     CHECK(engine);
     Run r{*engine};
+#if TD_WITH_EBPF
+    if (checkFallbackMode || ambiguous || busy)
+        return checkFallback(instance, r, ambiguous, busy);
+#endif
     if (discover) {
         const auto* entry = instance.inputMethodManager().entry("trongdong");
         CHECK(entry);
@@ -1001,11 +1147,28 @@ int main(int argc,char **argv) {
     CHECK(crossMode.preedit() == "à");
     CHECK(r.key(crossMode, FcitxKey_space));
     CHECK(crossMode.text == "á à " && crossMode.preedit().empty());
+    // The smoke runner deliberately has no daemon. A lost in-flight edit may
+    // be ambiguous, but queued keys did not reach it and must be returned in
+    // order with their original key code, modifiers and timestamp.
     state->ebpfRequestId = 103;
-    state->heldKeys.push_back('a'); // A key held while the previous field was editable.
+    state->heldProgram = crossMode.program();
+    const Key firstHeld(FcitxKey_B, KeyState::Shift, 56);
+    const Key secondHeld(FcitxKey_BackSpace, KeyStates{}, 22);
+    state->heldKeys.push_back({'B', firstHeld, 314, true});
+    state->heldKeys.push_back({8, secondHeld, 315, true});
+    CHECK(!r.key(crossMode, FcitxKey_Tab));
+    CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
+    CHECK(crossMode.forwarded.size() == 2);
+    CHECK(crossMode.forwarded[0].first == firstHeld && crossMode.forwarded[0].second == 314);
+    CHECK(crossMode.forwarded[1].first == secondHeld && crossMode.forwarded[1].second == 315);
+
+    state->ebpfRequestId = 104;
+    state->heldProgram = crossMode.program();
+    state->heldKeys.push_back({'a', Key(FcitxKey_a), 316, true}); // A key held while the previous field was editable.
     crossMode.setCapabilityFlags(CapabilityFlag::PasswordOrSensitive);
     CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
     CHECK(!r.key(crossMode, FcitxKey_s) && state->heldKeys.empty());
+    CHECK(crossMode.forwarded.size() == 2);
     r.unfocus(crossMode);
 
     Client noFallback(instance, false, "no-preedit-fallback");

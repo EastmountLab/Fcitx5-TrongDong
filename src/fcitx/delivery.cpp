@@ -19,19 +19,33 @@
 namespace td::frontend {
 using namespace fcitx;
 
-bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool explicitEcho) {
+bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool explicitEcho,
+                    std::optional<Key> raw, int time, bool fallbackOnly) {
+    const HeldKey key{k, raw, time};
+    bool retryFallback = false;
+    const bool handled = deliverOnce(ic, s, key, wait, explicitEcho, fallbackOnly, retryFallback);
+    if (retryFallback && !fallbackOnly && canEdit(ic, s))
+        return deliverOnce(ic, s, key, wait, explicitEcho, true, retryFallback);
+    return handled;
+}
+
+bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, bool explicitEcho,
+                        [[maybe_unused]] bool fallbackOnly, bool& retryFallback) {
+    retryFallback = false;
     if (s.applying) {
         return false;
     }
     auto f = frame(ic, s, explicitEcho);
 #if TD_WITH_EBPF
     markDaemonAvailability(f, s);
+    if (fallbackOnly)
+        f.flags |= TD_DAEMON_UNAVAILABLE;
     if (requestedKeymap(td::application(f)) == config::EbpfKeymap::Compose)
         f.flags |= TD_COMPOSE_REPERTOIRE;
     const auto origin = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
 #endif
     TdPlan p;
-    const int stepRc = td_step_bridge(engine_.get(), s.policy.get(), &f, k, &p);
+    const int stepRc = td_step_bridge(engine_.get(), s.policy.get(), &f, key.token, &p);
     if (stepRc == 0) {
         TD_ERROR("delivery: core did not produce an edit plan");
         return false;
@@ -69,7 +83,13 @@ bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool e
     if (p.from_ebpf) {
         if (origin == Lane::Ebpf && lane == Lane::Ebpf && requestedMode(&ic) == Mode::Ebpf &&
             !p.surrounding_edit && !p.erase_after && !p.preedit_len) {
-            return applyEbpf(ic, s, p, k);
+            key.awaitingEbpf = true;
+            if (const auto result = applyEbpf(ic, s, p, key); result.has_value())
+                return *result;
+        }
+        if (!fallbackOnly) {
+            retryFallback = true;
+            return false;
         }
         clear(ic, s);
         return false;
@@ -88,11 +108,9 @@ bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool e
 }
 
 #if TD_WITH_EBPF
-bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t key) {
-    if (p.erase == 0 && p.commit_len == 0) {
-        return p.consume != 0;
-    }
-    if (key == TD_FLUSH) {
+std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p,
+                                    HeldKey key) {
+    if (key.token == TD_FLUSH) {
         // A modifier shortcut (Ctrl/Alt/Super) is not an edit.  Injecting the
         // pending word here would emit wl_keyboard.modifiers(0) before the
         // keys and clear the client's modifier state, so the application
@@ -101,6 +119,9 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
         clear(ic, s);
         return false;
     }
+    if (p.erase == 0 && p.commit_len == 0) {
+        return p.consume != 0;
+    }
     auto& client = td::EbpfClient::instance();
     std::u32string text;
     const std::string_view commit(p.commit, p.commit_len);
@@ -108,6 +129,7 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
         text.push_back(static_cast<char32_t>(ch));
     }
     const uint64_t requestId = client.nextRequestId();
+    const uint64_t focusGeneration = client.focusGeneration();
     s.ebpfRequestId = requestId;
     s.ebpfLastInjectionNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -122,12 +144,13 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
             s.ebpfEcho.push_back(ch);
     }
     auto icRef = ic.watch();
+    const bool consumed = p.consume != 0;
     const bool started =
-        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId, key](int result) {
+        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId, key, consumed](int result) {
             if (shuttingDown_.load(std::memory_order_acquire)) {
                 return;
             }
-            ebpfDispatcher_.schedule([this, icRef, requestId, result, key] {
+            ebpfDispatcher_.schedule([this, icRef, requestId, result, key, consumed] {
                 if (!icRef.isValid()) {
                     return;
                 }
@@ -145,23 +168,29 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
                     // and replay the key through the configured fallback lane
                     // instead of dropping the text.
                     s.ebpfFailedFocusGen = td::EbpfClient::instance().focusGeneration();
-                    bool handled = false;
-                    if (canEdit(*ic, s)) {
-                        bool wait = false;
-                        handled = deliver(*ic, s, key, &wait);
-                        if (!handled && wait) {
-                            enqueue(*ic, s, key);
-                            handled = true;
-                        }
+                    if (!canEdit(*ic, s)) {
+                        discardHeld(s);
+                        return;
                     }
+                    // Only preflight rejection guarantees no event was sent.
+                    // An unconsumed key already passed through the frontend.
+                    if (!consumed || (result != -EAGAIN && result != -EINVAL)) {
+                        settleHeldLiteral(*ic, s);
+                        clear(*ic, s);
+                        updateLane(*ic, s, true);
+                        return;
+                    }
+                    bool wait = false;
+                    const bool handled = deliver(*ic, s, key.token, &wait, false, key.raw,
+                                                 key.time, true);
+                    if (!handled && wait && canEdit(*ic, s)) {
+                        enqueue(*ic, s, key, true);
+                    } else if (!handled && key.raw && canEdit(*ic, s)) {
+                        ic->forwardKey(*key.raw, false, key.time);
+                    }
+                    if (!wait)
+                        drainKeys(*ic, s);
                     updateLane(*ic, s, true);
-                    if (!handled) {
-                        // The fallback lane is Passthrough (or the key is not
-                        // an edit): the key was already accepted by the
-                        // addon, so forward it to the application instead of
-                        // dropping it.
-                        ic->forwardKey(s.ebpfRawKey, false);
-                    }
                     return;
                 }
                 if (s.enabled && ic->hasFocus()) {
@@ -174,10 +203,10 @@ bool Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, uint32_t ke
         TD_WARN("delivery: daemon did not accept the edit request");
         s.ebpfRequestId = 0;
         s.ebpfEcho.clear();
-        clear(ic, s);
-        return false;
+        s.ebpfFailedFocusGen = focusGeneration;
+        return std::nullopt;
     }
-    return p.consume != 0;
+    return consumed;
 }
 #endif
 

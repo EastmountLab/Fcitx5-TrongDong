@@ -84,14 +84,17 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void setSuggestions(InputContext& ic, Context& s, std::string_view shown);
     void clear(InputContext& ic, Context& s);
     bool deliver(InputContext& ic, Context& s, uint32_t k, bool* wait = nullptr,
-                 bool explicitEcho = false);
+                 bool explicitEcho = false, std::optional<fcitx::Key> raw = {}, int time = 0,
+                 bool fallbackOnly = false);
+    bool deliverOnce(InputContext&, Context&, HeldKey, bool* wait, bool explicitEcho,
+                     bool fallbackOnly, bool& retryFallback);
     bool applyPreedit(InputContext&, Context&, const TdPlan&);
     bool applySurrounding(InputContext&, Context&, const TdFrame&, const TdPlan&,
                           bool explicitEcho);
     bool commitFcitx(InputContext&, Context&, const TdPlan&, bool clearPreedit, bool withCursor);
     bool finishFcitxPlan(InputContext&, Context&, const TdPlan&, bool changed);
 #if TD_WITH_EBPF
-    bool applyEbpf(InputContext&, Context&, const TdPlan&, uint32_t key);
+    std::optional<bool> applyEbpf(InputContext&, Context&, const TdPlan&, HeldKey key);
     void cancelEbpf(Context&);
     void syncEbpf();
 #endif
@@ -100,7 +103,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     bool mayUseHeld(const InputContext& ic, const Context& s) const;
     void settleHeldLiteral(InputContext& ic, Context& s);
     void armEchoTimeout(InputContext& ic, Context& s);
-    void enqueue(InputContext& ic, Context& s, uint32_t key);
+    void enqueue(InputContext& ic, Context& s, HeldKey key, bool first = false);
     void drainKeys(InputContext& ic, Context& s, bool explicitEcho = false);
     void setupModeActions();
     void watchFrontendUpdates();
