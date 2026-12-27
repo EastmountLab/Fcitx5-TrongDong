@@ -146,11 +146,11 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     auto icRef = ic.watch();
     const bool consumed = p.consume != 0;
     const bool started =
-        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId, key, consumed](int result) {
+        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId, key, consumed, focusGeneration](int result) {
             if (shuttingDown_.load(std::memory_order_acquire)) {
                 return;
             }
-            ebpfDispatcher_.schedule([this, icRef, requestId, result, key, consumed] {
+            ebpfDispatcher_.schedule([this, icRef, requestId, result, key, consumed, focusGeneration] {
                 if (!icRef.isValid()) {
                     return;
                 }
@@ -167,7 +167,7 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                     // client socket, focus moved, or it is gone): remember it
                     // and replay the key through the configured fallback lane
                     // instead of dropping the text.
-                    s.ebpfFailedFocusGen = td::EbpfClient::instance().focusGeneration();
+                    s.ebpfFailedFocusGen = focusGeneration;
                     if (!canEdit(*ic, s)) {
                         discardHeld(s);
                         return;
@@ -198,7 +198,7 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                     updateLane(*ic, s);
                 }
             });
-        });
+        }, 0U, focusGeneration);
     if (!started) {
         TD_WARN("delivery: daemon did not accept the edit request");
         s.ebpfRequestId = 0;

@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -35,7 +36,8 @@ class TD_EXPORT EbpfClient final {
     void setActive(bool active);
     [[nodiscard]] uint64_t nextRequestId();
     bool emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
-                   uint32_t keymapMode = 0U);
+                   uint32_t keymapMode = 0U,
+                   std::optional<uint64_t> expectedFocus = std::nullopt);
     void cancel(uint64_t requestId);
     void setRebindPolicy(int preset, const std::vector<std::string>& keys);
     void setKeymapPolicy(uint32_t defaultMode,

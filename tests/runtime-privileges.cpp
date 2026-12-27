@@ -68,6 +68,18 @@ int main() {
     const int epollFd = epoll_create1(EPOLL_CLOEXEC);
     assert(epollFd >= 0);
     const auto before = td::generateDefaultKeymap();
+    constexpr int mapCommands[] = {
+        BPF_MAP_LOOKUP_ELEM, BPF_MAP_UPDATE_ELEM, BPF_MAP_DELETE_ELEM, BPF_MAP_GET_NEXT_KEY,
+    };
+    const auto mapError = [](int command) {
+        union bpf_attr attr{};
+        attr.map_fd = UINT32_MAX;
+        assert(syscall(SYS_bpf, command, &attr, sizeof(attr)) == -1);
+        return errno;
+    };
+    int mapErrors[4]{};
+    for (unsigned i = 0; i < 4; ++i)
+        mapErrors[i] = mapError(mapCommands[i]);
     std::atomic<bool> locked{false};
     std::thread sibling([&] {
         locked.wait(false);
@@ -75,6 +87,8 @@ int main() {
         assert(recv(ipc[1], &value, 1, 0) == 1 && value == 'b');
     });
     assert(td::lockRuntimeSyscalls(child));
+    for (unsigned i = 0; i < 4; ++i)
+        assert(mapError(mapCommands[i]) == mapErrors[i]);
     assert(td::ipc::sendRegion(ipc[0], region));
     const int delivered = td::ipc::receiveRegion(ipc[1]);
     assert(delivered >= 0 && close(delivered) == 0 && close(region) == 0);

@@ -278,6 +278,8 @@ int main(int argc, char** argv) {
             }
             const uint64_t currentFocus = EbpfWaylandObserver::instance().focusGeneration();
             if (requestFocus == 0U || requestFocus != currentFocus) {
+                TD_WARN("ebpf: edit rejected before send: focus generation mismatch (request="
+                        << requestFocus << ", current=" << currentFocus << ")");
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
                 continue;
             }
@@ -294,8 +296,10 @@ int main(int argc, char** argv) {
                     publishCompletion(region, bestIndex, id, seq, generation, result, applied);
                 },
                 requestFocus, keymapMode);
-            if (!started)
+            if (!started) {
+                TD_WARN("ebpf: edit rejected before send: no verified focused target");
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
+            }
         }
 
         if (!served) {

@@ -334,7 +334,7 @@ void EbpfKeyboard::cancelAll() {
     }
 }
 
-bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode) {
+bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode, std::string* reason) {
     // The observer tracks compositor sends, client reads and stream
     // message boundaries in the kernel.  A drained connection is one
     // where the client has read every byte the compositor sent and the
@@ -343,7 +343,7 @@ bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode) {
     // instead of corrupting it.
     constexpr int kDrainBudgetMs = 50;
     for (int waited = 0; waited <= kDrainBudgetMs; ++waited) {
-        if (EbpfWaylandObserver::instance().nativeDrained(clientInode))
+        if (EbpfWaylandObserver::instance().nativeDrained(clientInode, reason))
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -354,16 +354,16 @@ bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode) {
 // its queue most of the time, so a single drain window can miss the gap.
 // Poll for a gap a few times before giving up; no keys are re-sent, so a
 // retry cannot duplicate input.
-bool EbpfKeyboard::waitForNativeDrainRetry(uint64_t clientInode) {
+bool EbpfKeyboard::waitForNativeDrainRetry(uint64_t clientInode, std::string* reason) {
     for (int attempt = 0; attempt < 3; ++attempt) {
-        if (waitForNativeDrain(clientInode))
+        if (waitForNativeDrain(clientInode, reason))
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     return false;
 }
 
-bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied) {
+bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejectedBeforeSend) {
     auto& observer = EbpfWaylandObserver::instance();
     if (cancelled(work) || !observer.stillFocused(work.wl)) {
         return false;
@@ -424,8 +424,10 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied) {
         }
     }
 
-    if (!waitForNativeDrainRetry(work.wl.clientInode)) {
-        TD_WARN("ebpf: client receive queue did not drain; skipping injection");
+    std::string drainReason;
+    if (!waitForNativeDrainRetry(work.wl.clientInode, &drainReason)) {
+        TD_WARN("ebpf: client receive queue did not drain; no keys sent: " + drainReason);
+        rejectedBeforeSend = observer.stillFocused(work.wl);
         return false;
     }
     // The whole burst travels as one skb (chunked only past ~8 KB so a long
@@ -749,11 +751,14 @@ int EbpfKeyboard::execute(const Work& work, size_t& applied) {
     if (cancelled(work))
         return -ECANCELED;
     std::scoped_lock lock(transportMutex_);
-    const bool ok = work.wayland ? emitWayland(work, applied) : emitX11(work, applied);
+    bool rejectedBeforeSend = false;
+    const bool ok = work.wayland ? emitWayland(work, applied, rejectedBeforeSend) : emitX11(work, applied);
     int result = 0;
     if (!ok) {
         if (cancelled(work))
             result = applied != 0U ? -EINPROGRESS : -ECANCELED;
+        else if (rejectedBeforeSend)
+            result = -EAGAIN;
         else
             result = applied != 0U ? -EINPROGRESS : -ENOTCONN;
     }

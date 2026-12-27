@@ -66,7 +66,7 @@ namespace td {
         uint64_t focusGeneration();
         // Kernel-side drain observation: true when the client has read every
         // byte the compositor sent and the stream ends on a message boundary.
-        bool nativeDrained(uint64_t clientInode);
+        bool nativeDrained(uint64_t clientInode, std::string* reason = nullptr);
         // Wayland xdg_toplevel.set_app_id observed on the client socket.
         std::string appIdForClientInode(uint64_t clientInode);
         // app_id of the currently focused Wayland client (empty if unknown).

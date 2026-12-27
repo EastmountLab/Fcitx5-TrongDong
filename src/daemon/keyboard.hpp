@@ -66,12 +66,12 @@ namespace td {
             Completion         done;
         };
         static bool capture(Work& work);
-        bool        emitWayland(const Work& work, size_t& applied);
+        bool        emitWayland(const Work& work, size_t& applied, bool& rejectedBeforeSend);
         bool        emitX11(const Work& work, size_t& applied);
         // True once the client has consumed every native byte the server sent, so a
         // synthetic message cannot land inside a partially read Wayland frame.
-        bool                         waitForNativeDrain(uint64_t clientInode);
-        bool                         waitForNativeDrainRetry(uint64_t clientInode);
+        bool                         waitForNativeDrain(uint64_t clientInode, std::string* reason = nullptr);
+        bool                         waitForNativeDrainRetry(uint64_t clientInode, std::string* reason);
         void                         reportUnavailable(const char* component, int error, const char* requirement);
         bool                         cancelled(const Work& work);
         void                         run();

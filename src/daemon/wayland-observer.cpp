@@ -555,9 +555,10 @@ namespace td {
         if (sentBytesFd_ < 0 || readBytesFd_ < 0)
             return;
         uint64_t sent = 0;
-        (void)bpf_map_lookup_elem(sentBytesFd_, &serverInode, &sent);
-        (void)bpf_map_update_elem(readBytesFd_, &clientInode, &sent, BPF_ANY);
-        baselineSet_.insert(clientInode);
+        if (bpf_map_lookup_elem(sentBytesFd_, &serverInode, &sent) != 0 && errno != ENOENT)
+            return;
+        if (bpf_map_update_elem(readBytesFd_, &clientInode, &sent, BPF_ANY) == 0)
+            baselineSet_.insert(clientInode);
     }
 
     void EbpfWaylandObserver::trackClientInode(uint64_t clientInode, int32_t pid) {
@@ -637,7 +638,12 @@ namespace td {
         }
     }
 
-    bool EbpfWaylandObserver::nativeDrained(uint64_t clientInode) {
+    bool EbpfWaylandObserver::nativeDrained(uint64_t clientInode, std::string* reason) {
+        const auto reject = [reason](std::string text) {
+            if (reason != nullptr)
+                *reason = std::move(text);
+            return false;
+        };
         std::scoped_lock lock(mutex_);
         for (const auto& [serverInode, conn] : connections_) {
             if (conn.clientInode != clientInode)
@@ -654,31 +660,35 @@ namespace td {
                     rxhead = " oid=" + std::to_string(oid) + " sz=" + std::to_string(word >> 16U) + " op=" + std::to_string(word & 0xffffU);
                 }
                 TD_DEBUG("observer: drain fail boundary inode=" + std::to_string(clientInode) + " boundaryKnown=" + std::to_string(conn.boundaryKnown) + " atBoundary=" + std::to_string(conn.atBoundary) + " rx=" + std::to_string(conn.rx.size()) + " injected=" + std::to_string(conn.injectedBytes) + rxhead);
-                return false;
+                return reject(!conn.boundaryKnown ? "unknown message boundary" : "partial Wayland message");
             }
             if (sentBytesFd_ < 0 || readBytesFd_ < 0) {
                 const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-                return conn.lastBytesNs == 0U || now - conn.lastBytesNs > 2000000ULL;
+                if (conn.lastBytesNs == 0U || now - conn.lastBytesNs > 2000000ULL)
+                    return true;
+                return reject("recent compositor traffic");
             }
             uint64_t sent = 0;
             uint64_t read = 0;
-            (void)bpf_map_lookup_elem(sentBytesFd_, &serverInode, &sent);
-            (void)bpf_map_lookup_elem(readBytesFd_, &clientInode, &read);
+            if (bpf_map_lookup_elem(sentBytesFd_, &serverInode, &sent) != 0 && errno != ENOENT)
+                return reject(std::string("server counter lookup: ") + std::strerror(errno));
+            if (bpf_map_lookup_elem(readBytesFd_, &clientInode, &read) != 0 && errno != ENOENT)
+                return reject(std::string("client counter lookup: ") + std::strerror(errno));
             // client_read_bytes counts every byte the client read, including
             // the SOCKMAP-injected bytes.  Require the client to have read all
             // compositor bytes plus all bytes we injected, so the next burst
             // cannot overtake the previous one.
             if (read < sent) {
                 TD_DEBUG("observer: drain fail read<sent inode=" + std::to_string(clientInode) + " sent=" + std::to_string(sent) + " read=" + std::to_string(read) + " injected=" + std::to_string(conn.injectedBytes));
-                return false;
+                return reject("client behind compositor by " + std::to_string(sent - read) + " bytes");
             }
             if ((read - sent) < conn.injectedBytes) {
                 TD_DEBUG("observer: drain fail injected inode=" + std::to_string(clientInode) + " sent=" + std::to_string(sent) + " read=" + std::to_string(read) + " injected=" + std::to_string(conn.injectedBytes));
-                return false;
+                return reject("previous output unread: " + std::to_string(conn.injectedBytes - (read - sent)) + " bytes");
             }
             return true;
         }
-        return false;
+        return reject("no tracked client connection");
     }
 
     void EbpfWaylandObserver::noteInjectedBytes(uint64_t clientInode, size_t bytes) {

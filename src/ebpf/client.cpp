@@ -257,7 +257,7 @@ bool EbpfClient::available() {
 uint64_t EbpfClient::nextRequestId() { return nextId_.fetch_add(1, std::memory_order_relaxed); }
 
 bool EbpfClient::emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
-                           uint32_t keymapMode) {
+                           uint32_t keymapMode, std::optional<uint64_t> expectedFocus) {
     if (requestId == 0U || (count == 0U && text.empty()) || !done)
         return false;
     if (text.size() > TD_EBPF_SHM_TEXT_MAX || count > TD_EBPF_SHM_MAX_BACKSPACES)
@@ -271,6 +271,9 @@ bool EbpfClient::emitAsync(uint64_t requestId, size_t count, std::u32string text
         return false;
     }
     auto* view = region_->view;
+    const uint64_t focus = __atomic_load_n(&view->control.focus_generation, __ATOMIC_ACQUIRE);
+    if (expectedFocus && (*expectedFocus == 0U || *expectedFocus != focus))
+        return false;
     td_ebpf_shm_request* slot = nullptr;
     uint32_t slotIndex = 0;
     for (uint32_t attempt = 0; attempt < TD_EBPF_SHM_SLOTS; ++attempt) {
@@ -289,7 +292,7 @@ bool EbpfClient::emitAsync(uint64_t requestId, size_t count, std::u32string text
         return false;
     slot->id = requestId;
     slot->seq = nextSeq_++;
-    slot->focus_generation = __atomic_load_n(&view->control.focus_generation, __ATOMIC_ACQUIRE);
+    slot->focus_generation = focus;
     slot->generation = region_->generation;
     slot->cancelled = 0U;
     slot->backspace_count = static_cast<uint32_t>(count);

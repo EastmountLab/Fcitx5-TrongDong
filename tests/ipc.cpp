@@ -127,6 +127,8 @@ int main(int argc, char** argv) {
     auto& client = td::EbpfClient::instance();
     client.start();
     waitForDaemon(client);
+    assert(!client.emitAsync(UINT64_MAX, 0, U"x",
+                             [](int) { assert(false); }, 0U, client.focusGeneration() + 1U));
     std::promise<int> old;
     auto oldDone = old.get_future();
     assert(client.emitAsync(client.nextRequestId(), 0, U"x",
