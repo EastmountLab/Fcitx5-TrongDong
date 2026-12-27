@@ -6,6 +6,7 @@
 #pragma once
 #include "wire-observer.h"
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -77,6 +78,15 @@ namespace td {
         // Register/unregister a client socket inode for read-byte accounting.
         void trackClientInode(uint64_t clientInode, int32_t pid = 0);
         void untrackClientInode(uint64_t clientInode);
+        // Remove the capture entry the BPF connect hook created for a peer
+        // that is not a focus target (excluded pid or not the display server).
+        void discardConnect(uint64_t clientInode, int32_t pid);
+        // Record the inode of the display server's accepted socket for this
+        // client (read from the server's fd table by the fd source).  It is
+        // the ground truth when the compositor is not dumpable.
+        void noteAcceptedInode(uint64_t clientInode, uint64_t acceptedInode);
+        // True for pids whose display connections are never focus targets.
+        bool isExcludedClientPid(int32_t pid) const;
         // Exclude the addon host (fcitx5) from focus candidates.  After the
         // daemon migration getpid() is the daemon, not fcitx5.
         void setExcludedPid(pid_t pid);
@@ -100,6 +110,21 @@ namespace td {
       private:
         EbpfWaylandObserver() = default;
         ~EbpfWaylandObserver();
+
+        enum class PeerCheck { Confirmed, Pending, Rejected };
+        // Verify that the peer of `clientInode` is an accepted socket of the
+        // chosen display server.  Pending means "not verifiable yet": the
+        // compositor may not have called accept() (SOCK_DIAG reports no peer
+        // until then) or the non-dumpable server's accepted inode has not
+        // been reported by the fd source yet.
+        PeerCheck checkPeer(uint64_t clientInode, bool isX11, const char** reason = nullptr);
+        void      resolveConnect(uint64_t clientInode, int32_t pid, bool isX11);
+        void      verifyPendingConnects();
+        struct PendingConnect {
+            int32_t                               pid   = 0;
+            bool                                  isX11 = false;
+            std::chrono::steady_clock::time_point since{};
+        };
 
         struct PendingWire {
             uint32_t objectId   = 0;
@@ -171,8 +196,12 @@ namespace td {
         void              processWaylandBytes(uint64_t inode, Connection& conn, int32_t tgid, const unsigned char* data, size_t length);
         bool              tryProtocolResyncLocked(uint64_t inode, Connection& conn);
         void              processClientBytes(uint64_t clientInode, int32_t tgid, const unsigned char* data, size_t length);
+        void              reapTrackedClients();
         void              applyKeyboardMessageLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t opcode, uint32_t serial, uint32_t format, uint32_t keymapSize);
         void              applyPendingWireLocked(uint64_t inode, Connection& conn);
+        // Bytes captured before the connection was identified are fed into the
+        // connection state under mutex_, before the live path can see it.
+        void              replayUnknownBytesLocked(uint64_t serverInode, Connection& conn, int32_t tgid, bool overflow, const std::vector<unsigned char>& data);
         static int        ringCallback(void* context, void* data, size_t size);
 
         std::mutex        mutex_;
@@ -199,6 +228,7 @@ namespace td {
         int                                      trackedTgidsFd_   = -1;
         int                                      trackedServersFd_ = -1;
         int                                      clientCaptureFd_  = -1;
+        int                                      displayPathsFd_   = -1;
         pid_t                                    compositor_       = 0;
         pid_t                                    x11Server_        = 0;
         uint64_t                                 lostCount_        = 0;
@@ -216,6 +246,9 @@ namespace td {
         std::atomic<pid_t>                         excludedPid_{0};
         std::unordered_set<uint64_t>               trackedClientInodes_;
         std::unordered_map<uint64_t, int32_t>      trackedClientPids_;
+        std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> trackedClientLastSeen_;
+        std::unordered_map<uint64_t, PendingConnect> pendingConnects_;
+        std::unordered_map<uint64_t, uint64_t>       acceptedInodes_;
         std::unordered_set<uint64_t>               trackedServerInodes_;
         std::unordered_set<uint64_t>               baselineSet_;
         std::unordered_set<uint64_t>               boundaryLost_;

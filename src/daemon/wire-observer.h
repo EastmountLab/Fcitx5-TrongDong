@@ -24,6 +24,7 @@ enum td_wire_kind {
     TD_WIRE_KEYBOARD_OBJECT = 4,
     TD_WIRE_CLIENT_KEYBOARD = 5,
     TD_WIRE_CLIENT_BYTES    = 6,
+    TD_WIRE_CLIENT_CONNECT  = 7,
 };
 
 struct td_wire_fd_key {

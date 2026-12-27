@@ -6,6 +6,7 @@
 #include "wayland-observer.hpp"
 #include "fcitx/log.hpp"
 #include "object-path.h"
+#include "fd-acquire.hpp"
 #include "fd-source.hpp"
 
 #include <algorithm>
@@ -34,8 +35,10 @@
 #include <linux/rtnetlink.h>
 #include <linux/sock_diag.h>
 #include <linux/unix_diag.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <xcb/xcb.h>
@@ -114,9 +117,17 @@ namespace td {
             std::string name;
         };
 
-        std::unordered_map<uint64_t, UnixEntry> unixPeers() {
+        // Matches struct display_path in wire-observer.bpf.c.
+        struct DisplayPath {
+            uint32_t len = 0;
+            char     path[108]{};
+        };
+
+        std::unordered_map<uint64_t, UnixEntry> unixPeers(bool* completeOut = nullptr) {
             std::unordered_map<uint64_t, UnixEntry> result;
-            const int                               fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+            if (completeOut != nullptr)
+                *completeOut = false;
+            const int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
             if (fd < 0)
                 return result;
             struct Request {
@@ -136,16 +147,34 @@ namespace td {
                 close(fd);
                 return result;
             }
-            bool                    complete = false;
+            bool                    complete    = false;
+            bool                    stop        = false;
+            bool                    interrupted = false;
             std::array<char, 65536> buffer{};
-            while (!complete) {
-                const ssize_t n = recv(fd, buffer.data(), buffer.size(), 0);
+            while (!stop) {
+                const ssize_t n = recv(fd, buffer.data(), buffer.size(), MSG_TRUNC);
                 if (n <= 0)
                     break;
+                if (static_cast<size_t>(n) > buffer.size())
+                    break; // truncated datagram: the dump is incomplete
                 int bytes = static_cast<int>(n);
                 for (auto* nl = reinterpret_cast<nlmsghdr*>(buffer.data()); NLMSG_OK(nl, bytes); nl = NLMSG_NEXT(nl, bytes)) {
-                    if (nl->nlmsg_type == NLMSG_DONE || nl->nlmsg_type == NLMSG_ERROR) {
-                        complete = true;
+                    if ((nl->nlmsg_flags & NLM_F_DUMP_INTR) != 0)
+                        interrupted = true;
+                    if (nl->nlmsg_type == NLMSG_DONE) {
+                        // NLMSG_DONE carries an int status for dumps: only a
+                        // clean termination makes the table complete; a partial
+                        // or interrupted table must not be used to prove
+                        // absence.
+                        int status = 0;
+                        if (nl->nlmsg_len >= NLMSG_LENGTH(sizeof(status)))
+                            std::memcpy(&status, NLMSG_DATA(nl), sizeof(status));
+                        complete = status == 0;
+                        stop     = true;
+                        break;
+                    }
+                    if (nl->nlmsg_type == NLMSG_ERROR) {
+                        stop = true;
                         break;
                     }
                     if (nl->nlmsg_type != SOCK_DIAG_BY_FAMILY || static_cast<size_t>(nl->nlmsg_len) < static_cast<size_t>(NLMSG_LENGTH(sizeof(unix_diag_msg))))
@@ -164,15 +193,32 @@ namespace td {
                             peer = value;
                         } else if (attr->rta_type == UNIX_DIAG_NAME && RTA_PAYLOAD(attr) > 0) {
                             name.assign(static_cast<const char*>(RTA_DATA(attr)), RTA_PAYLOAD(attr));
-                            while (!name.empty() && name.back() == '\0')
-                                name.pop_back();
+                            if (!name.empty() && name[0] == '\0') {
+                                // Abstract socket: the kernel returns the name
+                                // bytes verbatim (leading NUL).  A trailing NUL
+                                // is part of the name, not padding.  Normalise
+                                // the leading NUL to the '@' form used by every
+                                // "@" + path comparison.
+                                name[0] = '@';
+                            } else {
+                                // Pathname socket: sun_path is NUL terminated and
+                                // may carry trailing NUL padding.
+                                while (!name.empty() && name.back() == '\0')
+                                    name.pop_back();
+                            }
                         }
                     }
                     if (peer != 0U || !name.empty())
                         result.emplace(diag->udiag_ino, UnixEntry{.peer = peer, .name = std::move(name)});
                 }
+                // Trailing bytes that do not form a complete nlmsghdr mean
+                // the datagram was cut short: the dump is incomplete.
+                if (!stop && bytes != 0)
+                    break;
             }
             close(fd);
+            if (completeOut != nullptr)
+                *completeOut = complete && !interrupted;
             return result;
         }
 
@@ -380,6 +426,22 @@ namespace td {
         trackedTgidsFd_    = bpf_object__find_map_fd_by_name(object_, "tracked_client_tgids");
         trackedServersFd_  = bpf_object__find_map_fd_by_name(object_, "tracked_server_inodes");
         clientCaptureFd_   = bpf_object__find_map_fd_by_name(object_, "client_request_inodes");
+        displayPathsFd_    = bpf_object__find_map_fd_by_name(object_, "display_paths");
+        if (displayPathsFd_ >= 0) {
+            // The BPF connect() hook matches the client's sun_path against
+            // these paths so a new client is tracked from its very first
+            // request (wl_seat.get_keyboard included).
+            const std::array<std::string, 2> paths{displaySocketName(), x11SocketName()};
+            for (uint32_t i = 0; i < paths.size(); ++i) {
+                DisplayPath value{};
+                const std::string& path = paths[i];
+                if (!path.empty() && path.size() <= sizeof(value.path)) {
+                    value.len = static_cast<uint32_t>(path.size());
+                    std::memcpy(value.path, path.data(), path.size());
+                }
+                (void)bpf_map_update_elem(displayPathsFd_, &i, &value, BPF_ANY);
+            }
+        }
         const int events   = bpf_object__find_map_fd_by_name(object_, "observations");
         const int kbEvents = bpf_object__find_map_fd_by_name(object_, "keyboard_events");
         if (watcherFd_ < 0 || lostFd_ < 0 || lostReasonsFd_ < 0 || events < 0 || kbEvents < 0 || clientCaptureFd_ < 0)
@@ -540,6 +602,14 @@ namespace td {
         }
         if (conn.keyboardObjectId != 0U)
             applyPendingWireLocked(serverInode, conn);
+        // Replay the bytes that were captured before the connection was
+        // identified while still holding the lock: otherwise a chunk arriving
+        // on the live path in onBytes() would be parsed before these older
+        // bytes and the stream order would be broken.
+        if (const auto unknown = unknownBytes_.find(serverInode); unknown != unknownBytes_.end()) {
+            replayUnknownBytesLocked(serverInode, conn, unknown->second.tgid, unknown->second.overflow, unknown->second.data);
+            unknownBytes_.erase(unknown);
+        }
         if (trackedServersFd_ >= 0 && trackedServerInodes_.insert(serverInode).second) {
             const __u64 one = 1;
             (void)bpf_map_update_elem(trackedServersFd_, &serverInode, &one, BPF_ANY);
@@ -567,6 +637,7 @@ namespace td {
         {
             std::scoped_lock lock(trackMutex_);
             trackedClientInodes_.insert(clientInode);
+            trackedClientLastSeen_[clientInode] = std::chrono::steady_clock::now();
             if (trackedInodesFd_ >= 0) {
                 const __u64 one = 1;
                 (void)bpf_map_update_elem(trackedInodesFd_, &clientInode, &one, BPF_ANY);
@@ -603,6 +674,9 @@ namespace td {
         {
             std::scoped_lock lock(trackMutex_);
             trackedClientInodes_.erase(clientInode);
+            trackedClientLastSeen_.erase(clientInode);
+            pendingConnects_.erase(clientInode);
+            acceptedInodes_.erase(clientInode);
             if (trackedInodesFd_ >= 0)
                 (void)bpf_map_delete_elem(trackedInodesFd_, &clientInode);
             if (clientCaptureFd_ >= 0)
@@ -635,6 +709,231 @@ namespace td {
             std::scoped_lock lock(mutex_);
             clientParsers_.erase(clientInode);
             baselineSet_.erase(clientInode);
+        }
+    }
+
+    void EbpfWaylandObserver::discardConnect(uint64_t clientInode, int32_t pid) {
+        if (clientInode == 0U)
+            return;
+        untrackClientInode(clientInode);
+        if (pid > 0 && trackedTgidsFd_ >= 0) {
+            bool used = false;
+            {
+                std::scoped_lock lock(trackMutex_);
+                for (const auto& [inode, otherPid] : trackedClientPids_) {
+                    (void)inode;
+                    if (otherPid == pid) {
+                        used = true;
+                        break;
+                    }
+                }
+            }
+            if (!used) {
+                const uint32_t key = static_cast<uint32_t>(pid);
+                (void)bpf_map_delete_elem(trackedTgidsFd_, &key);
+            }
+        }
+    }
+
+    bool EbpfWaylandObserver::isExcludedClientPid(int32_t pid) const {
+        if (pid <= 0)
+            return false;
+        return pid == getpid() || pid == excludedPid_.load(std::memory_order_acquire) || pid == x11Server_;
+    }
+
+    EbpfWaylandObserver::PeerCheck EbpfWaylandObserver::checkPeer(uint64_t clientInode, bool isX11, const char** reason) {
+        const auto setReason = [reason](const char* text) {
+            if (reason != nullptr)
+                *reason = text;
+        };
+        const std::string path = isX11 ? x11SocketName() : displaySocketName();
+        if (path.empty()) {
+            setReason("no display socket in the environment");
+            return PeerCheck::Rejected;
+        }
+        bool       complete = false;
+        const auto peers    = unixPeers(&complete);
+        if (!complete) {
+            setReason("SOCK_DIAG dump incomplete");
+            return PeerCheck::Pending;
+        }
+        const auto clientIt = peers.find(clientInode);
+        if (clientIt == peers.end()) {
+            setReason("client socket already closed");
+            return PeerCheck::Rejected;
+        }
+        if (clientIt->second.peer == 0U) {
+            setReason("peer not accepted yet");
+            return PeerCheck::Pending;
+        }
+        const uint64_t serverInode = clientIt->second.peer;
+        const auto     serverIt    = peers.find(serverInode);
+        if (serverIt == peers.end()) {
+            setReason("peer socket missing from SOCK_DIAG");
+            return PeerCheck::Pending;
+        }
+        // The accepted socket inherits the listener's bound name: it must be
+        // this display's socket, not some other listener.  unixPeers() reports
+        // abstract sockets as "@/path", matching the "@" + path form.
+        if (serverIt->second.name != path && serverIt->second.name != ("@" + path)) {
+            setReason("peer socket is not bound to the display path");
+            return PeerCheck::Rejected;
+        }
+        const auto owners = listSocketOwners();
+        // Only the display server that was identified for this session counts
+        // as the peer owner: the resolvable X server, or for Wayland the
+        // resolved compositor and the accepter the fd worker pinned.  A
+        // process that merely holds a socket with the same name is not it.
+        std::set<pid_t> serverPids;
+        if (isX11) {
+            if (x11Server_ > 0)
+                serverPids.insert(x11Server_);
+        } else {
+            if (compositor_ > 0)
+                serverPids.insert(compositor_);
+            if (const pid_t accepter = fdAcquireServerPid(); accepter > 0)
+                serverPids.insert(accepter);
+        }
+        const auto ownerIt = owners.find(serverInode);
+        if (ownerIt != owners.end()) {
+            bool otherOwner = false;
+            for (const auto& descriptor : ownerIt->second) {
+                // The daemon itself holds the accepted descriptor the fd
+                // source handed it until the keymap is sent; that reference
+                // is not the server's owner.
+                if (descriptor.pid == getpid())
+                    continue;
+                otherOwner = true;
+                if (serverPids.contains(descriptor.pid))
+                    return PeerCheck::Confirmed;
+            }
+            if (otherOwner) {
+                setReason("peer socket is owned by another process");
+                return PeerCheck::Rejected;
+            }
+        }
+        // The compositor is not dumpable (kwin_wayland): /proc cannot show the
+        // owner.  The accepted socket inode the fd source read out of the
+        // display server's fd table is the ground truth.
+        uint64_t accepted = 0;
+        {
+            std::scoped_lock lock(trackMutex_);
+            const auto       it = acceptedInodes_.find(clientInode);
+            if (it != acceptedInodes_.end())
+                accepted = it->second;
+        }
+        if (accepted != 0U) {
+            if (accepted == serverInode)
+                return PeerCheck::Confirmed;
+            setReason("peer differs from the display server's accepted socket");
+            return PeerCheck::Rejected;
+        }
+        setReason("display server accepted socket not yet known");
+        return PeerCheck::Pending;
+    }
+
+    void EbpfWaylandObserver::noteAcceptedInode(uint64_t clientInode, uint64_t acceptedInode) {
+        if (clientInode == 0U || acceptedInode == 0U)
+            return;
+        PendingConnect pending{};
+        bool           hasPending = false;
+        {
+            std::scoped_lock lock(trackMutex_);
+            acceptedInodes_[clientInode] = acceptedInode;
+            const auto it                = pendingConnects_.find(clientInode);
+            if (it != pendingConnects_.end()) {
+                hasPending = true;
+                pending    = it->second;
+            }
+        }
+        if (hasPending)
+            resolveConnect(clientInode, pending.pid, pending.isX11);
+    }
+
+    void EbpfWaylandObserver::resolveConnect(uint64_t clientInode, int32_t pid, bool isX11) {
+        if (clientInode == 0U)
+            return;
+        if (isExcludedClientPid(pid)) {
+            {
+                std::scoped_lock lock(trackMutex_);
+                pendingConnects_.erase(clientInode);
+            }
+            discardConnect(clientInode, pid);
+            return;
+        }
+        const char* reason = nullptr;
+        switch (checkPeer(clientInode, isX11, &reason)) {
+        case PeerCheck::Confirmed: {
+            {
+                std::scoped_lock lock(trackMutex_);
+                pendingConnects_.erase(clientInode);
+            }
+            trackClientInode(clientInode, pid);
+            noteClientSocket(clientInode, pid, isX11);
+            TD_DEBUG("observer: client connect inode=" + std::to_string(clientInode) + " pid=" + std::to_string(pid) +
+                     " x11=" + std::to_string(isX11 ? 1 : 0));
+            return;
+        }
+        case PeerCheck::Rejected: {
+            {
+                std::scoped_lock lock(trackMutex_);
+                pendingConnects_.erase(clientInode);
+            }
+            discardConnect(clientInode, pid);
+            TD_DEBUG("observer: client connect inode=" + std::to_string(clientInode) + " pid=" + std::to_string(pid) +
+                     " rejected (" + (reason != nullptr ? reason : "peer is not the display server") + ")");
+            return;
+        }
+        case PeerCheck::Pending:
+            break;
+        }
+        bool fresh = false;
+        {
+            std::scoped_lock lock(trackMutex_);
+            auto&            entry = pendingConnects_[clientInode];
+            entry.pid              = pid;
+            entry.isX11            = isX11;
+            if (entry.since == std::chrono::steady_clock::time_point{}) {
+                entry.since = std::chrono::steady_clock::now();
+                fresh       = true;
+            }
+        }
+        if (fresh) {
+            // connect() returned but the peer is not verifiable yet (accept()
+            // has not run, or the non-dumpable compositor's accepted socket
+            // has not been reported by the fd source).  Keep the BPF capture
+            // entry alive so wl_seat.get_keyboard is not missed while waiting;
+            // verifyPendingConnects() decides once the peer is known.
+            trackClientInode(clientInode, pid);
+            refreshRequested_.store(true, std::memory_order_release);
+        }
+    }
+
+    void EbpfWaylandObserver::verifyPendingConnects() {
+        using Clock = std::chrono::steady_clock;
+        struct Pending {
+            uint64_t               inode;
+            PendingConnect         entry;
+        };
+        std::vector<Pending> list;
+        {
+            std::scoped_lock lock(trackMutex_);
+            list.reserve(pendingConnects_.size());
+            for (const auto& [inode, entry] : pendingConnects_)
+                list.push_back({inode, entry});
+        }
+        const auto now = Clock::now();
+        for (const auto& item : list) {
+            if (now - item.entry.since > std::chrono::seconds(5)) {
+                {
+                    std::scoped_lock lock(trackMutex_);
+                    pendingConnects_.erase(item.inode);
+                }
+                discardConnect(item.inode, item.entry.pid);
+                TD_DEBUG("observer: client connect inode=" + std::to_string(item.inode) + " timed out (peer unverified)");
+                continue;
+            }
+            resolveConnect(item.inode, item.entry.pid, item.entry.isX11);
         }
     }
 
@@ -740,6 +1039,9 @@ namespace td {
             std::scoped_lock trackLock(trackMutex_);
             trackedClientInodes_.clear();
             trackedClientPids_.clear();
+            trackedClientLastSeen_.clear();
+            pendingConnects_.clear();
+            acceptedInodes_.clear();
         }
         trackedServerInodes_.clear();
         baselineSet_.clear();
@@ -750,6 +1052,7 @@ namespace td {
         trackedTgidsFd_   = -1;
         trackedServersFd_ = -1;
         clientCaptureFd_  = -1;
+        displayPathsFd_   = -1;
         compositor_       = 0;
         x11Server_        = 0;
     }
@@ -769,21 +1072,61 @@ namespace td {
     }
 
     bool EbpfWaylandObserver::refreshConnections() {
-        auto owners = listSocketOwners();
-        auto peers  = unixPeers();
+        auto       owners         = listSocketOwners();
+        bool       peersComplete  = false;
+        const auto peers          = unixPeers(&peersComplete);
         if (owners.empty() || peers.empty())
             return false;
         std::unordered_set<uint64_t>          trackedInodes;
         std::unordered_map<uint64_t, int32_t> trackedPids;
+        std::unordered_set<uint64_t>          pendingInodes;
         {
             std::scoped_lock lock(trackMutex_);
             trackedInodes = trackedClientInodes_;
             trackedPids   = trackedClientPids_;
+            pendingInodes.reserve(pendingConnects_.size());
+            for (const auto& [inode, entry] : pendingConnects_) {
+                (void)entry;
+                pendingInodes.insert(inode);
+            }
+        }
+        // A client may close its display socket while the process stays
+        // alive.  Drop tracked inodes that have been absent from a complete
+        // netlink SOCK_DIAG dump for a grace period so the BPF maps do not
+        // keep stale entries forever.  The diag dump is not limited by /proc
+        // permissions, so a non-dumpable client is still seen as alive, and a
+        // partial dump is never used to prove absence.
+        if (peersComplete) {
+            const auto            now = std::chrono::steady_clock::now();
+            std::vector<uint64_t> gone;
+            {
+                std::scoped_lock lock(trackMutex_);
+                for (const auto inode : trackedClientInodes_) {
+                    if (peers.contains(inode)) {
+                        trackedClientLastSeen_[inode] = now;
+                        continue;
+                    }
+                    auto it = trackedClientLastSeen_.find(inode);
+                    if (it == trackedClientLastSeen_.end()) {
+                        trackedClientLastSeen_[inode] = now;
+                        continue;
+                    }
+                    if (now - it->second > std::chrono::seconds(2))
+                        gone.push_back(inode);
+                }
+            }
+            for (const auto inode : gone)
+                untrackClientInode(inode);
         }
         std::unordered_map<uint64_t, Connection> next;
         for (const auto& [inode, descriptors] : owners) {
             const auto diag = peers.find(inode);
             if (diag == peers.end() || diag->second.peer == 0)
+                continue;
+            // A connect whose peer is not verified yet keeps capturing bytes
+            // (the BPF maps are already armed) but is not a focus target until
+            // checkPeer() confirms it.
+            if (pendingInodes.contains(inode))
                 continue;
             std::set<pid_t> clientPids;
             Descriptor      target{};
@@ -927,16 +1270,7 @@ namespace td {
                     ++it;
                     continue;
                 }
-                if (it->second.overflow) {
-                    // We dropped bytes before the connection was identified;
-                    // never feed a misaligned suffix to the exact parser.
-                    conn->second.boundaryKnown = false;
-                    conn->second.atBoundary    = false;
-                } else if (conn->second.isX11) {
-                    updateBoundary(conn->second, it->second.data.data(), it->second.data.size());
-                } else {
-                    processWaylandBytes(it->first, conn->second, it->second.tgid, it->second.data.data(), it->second.data.size());
-                }
+                replayUnknownBytesLocked(it->first, conn->second, it->second.tgid, it->second.overflow, it->second.data);
                 it = unknownBytes_.erase(it);
             }
             if ((focused_.socketInode != 0U) && !next.contains(focused_.socketInode)) {
@@ -1037,6 +1371,18 @@ namespace td {
                 it->second.atBoundary    = false;
             }
             boundaryLost_.insert(event.inode);
+            return;
+        }
+        if (event.kind == TD_WIRE_CLIENT_CONNECT) {
+            if (event.inode == 0U)
+                return;
+            const int32_t pid   = static_cast<int32_t>(event.tgid);
+            const bool    isX11 = event.state != 0U;
+            // The BPF connect hook matched the display path.  Exclusions
+            // (fcitx5's own UI, Xwayland's Wayland connection) and the peer
+            // check happen in resolveConnect(); the BPF hook already added
+            // the inode to its maps, so a rejected peer is discarded there.
+            resolveConnect(event.inode, pid, isX11);
             return;
         }
         if (event.kind == TD_WIRE_CLIENT_BYTES) {
@@ -1251,6 +1597,38 @@ namespace td {
             it                        = conn.pendingWire.erase(it);
             applyKeyboardMessageLocked(inode, conn, message.objectId, message.opcode, message.serial, message.format, message.keymapSize);
         }
+    }
+
+    void EbpfWaylandObserver::replayUnknownBytesLocked(uint64_t serverInode, Connection& conn, int32_t tgid, bool overflow,
+                                                       const std::vector<unsigned char>& data) {
+        if (overflow) {
+            // We dropped bytes before the connection was identified; never
+            // feed a misaligned suffix to the exact parser.
+            conn.boundaryKnown = false;
+            conn.atBoundary    = false;
+            return;
+        }
+        if (data.empty())
+            return;
+        if (conn.isX11) {
+            updateBoundary(conn, data.data(), data.size());
+            // Parse the buffered bytes the same way the live path does, so an
+            // X11 focus/key event that arrived before the connection was
+            // identified is not dropped.
+            td_wire_event event{};
+            event.kind         = TD_WIRE_BYTES;
+            event.tgid         = static_cast<__u32>(tgid);
+            event.inode        = serverInode;
+            event.timestamp_ns = static_cast<__u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+            for (size_t offset = 0; offset < data.size(); offset += TD_WIRE_CHUNK) {
+                const size_t take = std::min<size_t>(TD_WIRE_CHUNK, data.size() - offset);
+                event.length      = static_cast<__u32>(take);
+                std::memcpy(event.data, data.data() + offset, take); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                onX11Bytes(conn, event);
+            }
+            return;
+        }
+        processWaylandBytes(serverInode, conn, tgid, data.data(), data.size());
     }
 
     // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic,bugprone-signed-bitwise)
@@ -1571,6 +1949,32 @@ namespace td {
     }
 
     // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic,bugprone-signed-bitwise)
+    void EbpfWaylandObserver::reapTrackedClients() {
+        std::vector<std::pair<uint64_t, int32_t>> entries;
+        {
+            std::scoped_lock lock(trackMutex_);
+            entries.reserve(trackedClientPids_.size());
+            for (const auto& [inode, pid] : trackedClientPids_)
+                entries.emplace_back(inode, pid);
+        }
+        for (const auto& [inode, pid] : entries) {
+            if (pid <= 0)
+                continue;
+            const int pfd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+            bool      dead = false;
+            if (pfd < 0) {
+                dead = errno == ESRCH;
+            } else {
+                struct pollfd probe{.fd = pfd, .events = POLLIN, .revents = 0};
+                const int     rc = poll(&probe, 1, 0);
+                close(pfd);
+                dead = rc > 0 && (probe.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0;
+            }
+            if (dead)
+                untrackClientInode(inode);
+        }
+    }
+
     void EbpfWaylandObserver::refreshLoop() {
         using namespace std::chrono_literals;
         auto refresh = std::chrono::steady_clock::now();
@@ -1580,6 +1984,8 @@ namespace td {
                 refresh = now;
             if (now >= refresh) {
                 try {
+                    verifyPendingConnects();
+                    reapTrackedClients();
                     (void)refreshConnections();
                 } catch (const std::filesystem::filesystem_error&) {
                     std::scoped_lock lock(mutex_);

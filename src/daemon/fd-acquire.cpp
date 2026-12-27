@@ -710,6 +710,13 @@ void scanServerFds(Acquirer* a, int serverFd, std::set<uint64_t>& seen) {
     }
 }
 
+uint64_t steadyMs() {
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return static_cast<uint64_t>(ts.tv_sec) * 1000U + static_cast<uint64_t>(ts.tv_nsec) / 1000000U;
+}
+
 void acquirerScanner(Acquirer* a) {
     std::set<uint64_t> seen;
     while (!a->serverGone.load(std::memory_order_acquire)) {
@@ -729,18 +736,40 @@ void acquirerScanner(Acquirer* a) {
         seen.clear();
         // Scan once: clients that connected before the daemon started.
         scanServerFds(a, serverFd, seen);
+        // A connection makes the listener readable, but the compositor may
+        // accept() it only after our scan: the accepted socket then appears
+        // in its fd table with no further POLLIN.  Keep scanning briefly
+        // after each wakeup so that connection is not missed.
+        uint64_t rescanUntil = 0;
         while (!a->serverGone.load(std::memory_order_acquire) &&
                a->serverPid.load(std::memory_order_acquire) == pid) {
             struct pollfd pfds[2]{};
             pfds[0] = {.fd = serverFd, .events = POLLIN, .revents = 0};
             pfds[1] = {.fd = listener, .events = POLLIN, .revents = 0};
             const int count = listener >= 0 ? 2 : 1;
-            const int rc = poll(pfds, count, listener >= 0 ? -1 : 100);
+            int       timeout = listener >= 0 ? -1 : 100;
+            if (rescanUntil != 0) {
+                const uint64_t now = steadyMs();
+                timeout = rescanUntil > now ? static_cast<int>(rescanUntil - now) : 0;
+                if (timeout > 10)
+                    timeout = 10;
+            }
+            const int rc = poll(pfds, count, timeout);
             if (rc < 0 && errno == EINTR)
                 continue;
             if ((pfds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0)
                 break; // compositor exited: the worker publishes a new pid
-            if (listener < 0 || (pfds[1].revents & POLLIN) != 0)
+            bool scan = false;
+            if (listener < 0 || (pfds[1].revents & POLLIN) != 0) {
+                scan        = true;
+                rescanUntil = steadyMs() + 100;
+            } else if (rescanUntil != 0) {
+                if (steadyMs() >= rescanUntil)
+                    rescanUntil = 0;
+                else
+                    scan = true;
+            }
+            if (scan)
                 scanServerFds(a, serverFd, seen);
         }
         if (listener >= 0)

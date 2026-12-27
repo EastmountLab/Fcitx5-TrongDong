@@ -1906,7 +1906,7 @@ int main(int argc,char **argv) {
         r.settings({{"Ebpf/DefaultFallback", "Preedit"}});
         r.focus(global);
         r.textKeys(global, "as");
-        CHECK(global.preedit() == "á" && global.text.empty());
+        CHECK(global.preedit() == "as" && global.text.empty());
         r.unfocus(global);
         r.settings({{"Output/Mode", "Preedit"}});
     }

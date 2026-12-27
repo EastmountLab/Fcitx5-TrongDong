@@ -194,6 +194,10 @@ namespace td {
         FdGuard acceptedGuard(acceptedFd);
         if (inode == 0U || pid <= 0 || clientFd < 0)
             return false;
+        // fcitx5's own UI and Xwayland's Wayland connection are not focus
+        // targets; never register their sockets or track their inodes.
+        if (EbpfWaylandObserver::instance().isExcludedClientPid(pid))
+            return false;
         uint64_t  cookie = 0;
         socklen_t cookieLen = sizeof(cookie);
         if (getsockopt(clientFd, SOL_SOCKET, SO_COOKIE, &cookie, &cookieLen) != 0 ||
@@ -212,6 +216,14 @@ namespace td {
         }
         // The SOCKHASH map now owns the kernel socket reference; clientGuard
         // closes our descriptor when this function returns.
+        // acceptedFd is the display server's accepted socket (obtained from
+        // its fd table); its inode is the ground truth peer identity for a
+        // non-dumpable compositor.
+        if (acceptedFd >= 0) {
+            struct stat acceptedStat{};
+            if (fstat(acceptedFd, &acceptedStat) == 0 && S_ISSOCK(acceptedStat.st_mode))
+                EbpfWaylandObserver::instance().noteAcceptedInode(inode, static_cast<uint64_t>(acceptedStat.st_ino));
+        }
         EbpfWaylandObserver::instance().trackClientInode(inode, pid);
         EbpfWaylandObserver::instance().noteClientSocket(inode, pid, family == TD_EBPF_FAMILY_X11);
 

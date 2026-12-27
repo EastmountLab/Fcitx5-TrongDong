@@ -10,6 +10,9 @@
  */
 #include "wire-observer.h"
 #include <linux/bpf.h>
+
+#define TD_AF_UNIX          1
+#define TD_DISPLAY_PATH_MAX 108
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
@@ -205,6 +208,34 @@ struct {
     __type(value, __u64);
 } client_read_bytes SEC(".maps");
 
+/* Display socket paths the daemon wants to observe: index 0 = Wayland,
+ * index 1 = X11.  A client's connect() to one of these paths is the earliest
+ * point at which its socket inode is known, so the observer can capture
+ * wl_seat.get_keyboard even when the fd source reports the connection only
+ * after the client already sent its first requests. */
+struct display_path {
+    __u32 len;
+    char  path[TD_DISPLAY_PATH_MAX];
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 2);
+    __type(key, __u32);
+    __type(value, struct display_path);
+} display_paths SEC(".maps");
+
+struct inflight_connect {
+    __s32 fd;
+    __u32 tgid;
+    __u32 is_x11;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 1024);
+    __type(key, __u64);
+    __type(value, struct inflight_connect);
+} inflight_connect SEC(".maps");
+
 struct inflight_read {
     __u64 inode;
 };
@@ -244,6 +275,7 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
 #define TD_NR_WRITE    1
 #define TD_NR_READV    19
 #define TD_NR_WRITEV   20
+#define TD_NR_CONNECT  42
 #define TD_NR_SENDTO   44
 #define TD_NR_RECVFROM 45
 #define TD_NR_SENDMSG  46
@@ -253,6 +285,7 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
 #define TD_NR_WRITE    64
 #define TD_NR_READV    65
 #define TD_NR_WRITEV   66
+#define TD_NR_CONNECT  203
 #define TD_NR_SENDTO   206
 #define TD_NR_RECVFROM 207
 #define TD_NR_SENDMSG  211
@@ -260,6 +293,7 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
 #else
 #error "unsupported architecture"
 #endif
+
 
 struct user_iov {
     void* base;
@@ -462,6 +496,105 @@ static __always_inline int record_read_exit(long ret) {
     return 0;
 }
 
+/* Compare a normalized sun_path with a configured display path.  Both
+ * buffers are zero padded (norm by the memset below, dp->path by the
+ * zero-initialized map value), so comparing all bytes gives an exact match:
+ * a prefix match would let "wayland-01" pass for "wayland-0".  The loop is
+ * unrolled and branchless so the verifier does not explode. */
+static __always_inline int path_matches(const char* norm, const struct display_path* dp) {
+    if (dp->len == 0U || dp->len >= TD_DISPLAY_PATH_MAX)
+        return 0;
+    __u32 diff = 0;
+#pragma unroll
+    for (int i = 0; i < TD_DISPLAY_PATH_MAX; ++i)
+        diff |= (__u32)(norm[i] != dp->path[i]);
+    return diff == 0;
+}
+
+/* Record connect() to the display socket.  The socket inode is only known
+ * after the syscall succeeds, so the fd is remembered here and resolved on
+ * exit. */
+static __always_inline int record_connect_enter(struct pt_regs* regs) {
+    const __s32 fd      = (__s32)PT_REGS_PARM1(regs);
+    const void* addr    = (const void*)PT_REGS_PARM2(regs);
+    const __u32 addrlen = (__u32)PT_REGS_PARM3(regs);
+    if (fd < 0 || !addr || addrlen < 3U)
+        return 0;
+    __u16 family = 0;
+    if (bpf_probe_read_user(&family, sizeof(family), addr))
+        return 0;
+    if (family != TD_AF_UNIX)
+        return 0;
+    char first = 0;
+    if (bpf_probe_read_user(&first, 1, (const char*)addr + 2))
+        return 0;
+    const int   is_abstract = first == '\0';
+    const __u32 skip        = is_abstract ? 3U : 2U;
+    if (addrlen <= skip)
+        return 0;
+    __u32 copy = addrlen - skip;
+    if (copy > TD_DISPLAY_PATH_MAX)
+        copy = TD_DISPLAY_PATH_MAX;
+    char norm[TD_DISPLAY_PATH_MAX];
+    __builtin_memset(norm, 0, sizeof(norm));
+    if (bpf_probe_read_user(norm, copy, (const char*)addr + skip))
+        return 0;
+    __u32                key = 0;
+    __u32                is_x11 = 0;
+    struct display_path* dp = bpf_map_lookup_elem(&display_paths, &key);
+    if (!dp || !path_matches(norm, dp)) {
+        key    = 1;
+        dp     = bpf_map_lookup_elem(&display_paths, &key);
+        if (!dp || !path_matches(norm, dp))
+            return 0;
+        is_x11 = 1;
+    }
+    const __u64              task = bpf_get_current_pid_tgid();
+    struct inflight_connect  item = {
+        .fd     = fd,
+        .tgid   = (__u32)(task >> 32),
+        .is_x11 = is_x11,
+    };
+    bpf_map_update_elem(&inflight_connect, &task, &item, BPF_ANY);
+    return 0;
+}
+
+static __always_inline int record_connect_exit(long ret) {
+    const __u64              task   = bpf_get_current_pid_tgid();
+    struct inflight_connect* active = bpf_map_lookup_elem(&inflight_connect, &task);
+    if (!active)
+        return 0;
+    struct inflight_connect item = *active;
+    bpf_map_delete_elem(&inflight_connect, &task);
+    if (ret != 0)
+        return 0;
+    const __u64 inode = fd_inode(item.fd);
+    if (!inode)
+        return 0;
+    // Reserve the notification first: if the ring is full the observer never
+    // learns about this connection, so leaving the inode in the maps would
+    // only leak an entry that userspace cannot clean up.
+    struct td_wire_event* event = bpf_ringbuf_reserve(&observations, __builtin_offsetof(struct td_wire_event, data), 0);
+    if (!event)
+        return 0;
+    __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
+    event->kind         = TD_WIRE_CLIENT_CONNECT;
+    event->tgid         = item.tgid;
+    event->fd           = item.fd;
+    event->inode        = inode;
+    event->state        = item.is_x11;
+    event->timestamp_ns = bpf_ktime_get_ns();
+    // Track the inode in the kernel before the client's next syscall: the
+    // first request (wl_seat.get_keyboard) must already be captured.
+    const __u64 one = 1;
+    bpf_map_update_elem(&tracked_client_inodes, &inode, &one, BPF_ANY);
+    bpf_map_update_elem(&client_request_inodes, &inode, &one, BPF_ANY);
+    const __u32 tgid = item.tgid;
+    bpf_map_update_elem(&tracked_client_tgids, &tgid, &one, BPF_ANY);
+    bpf_ringbuf_submit(event, 0);
+    return 0;
+}
+
 SEC("raw_tp/sys_enter")
 int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
     struct pt_regs regs;
@@ -476,6 +609,8 @@ int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
         return record_enter(&regs, TD_DIRECT);
     if (syscall_nr == TD_NR_READ || syscall_nr == TD_NR_READV || syscall_nr == TD_NR_RECVFROM || syscall_nr == TD_NR_RECVMSG)
         return record_read_enter(&regs);
+    if (syscall_nr == TD_NR_CONNECT)
+        return record_connect_enter(&regs);
     return 0;
 }
 SEC("raw_tp/sys_exit")
@@ -483,6 +618,7 @@ int td_sys_exit(struct bpf_raw_tracepoint_args* ctx) {
     const long ret = (long)ctx->args[1];
     record_exit(ret);
     record_read_exit(ret);
+    record_connect_exit(ret);
     return 0;
 }
 
