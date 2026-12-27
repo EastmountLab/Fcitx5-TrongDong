@@ -54,6 +54,10 @@ modules:
         # Keep in sync with subprojects/bronzecore.wrap.
         commit: fdd9cb6b6aedeb94953338556fe313793d7d1dc3
         dest: subprojects/bronzecore
+      - type: patch
+        path: subprojects/packagefiles/bronzecore-restore.patch
+        dest: subprojects/bronzecore
+        strip-components: 1
       - type: git
         url: https://github.com/JuliaStrings/utf8proc.git
         commit: 79cdd5ab40c79afa559f689ffc13b76812dee1ac

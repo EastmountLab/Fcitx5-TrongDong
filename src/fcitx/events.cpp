@@ -80,6 +80,8 @@ void Addon::activate(const InputMethodEntry&, InputContextEvent& e) {
 void Addon::deactivate(const InputMethodEntry&, InputContextEvent& e) {
     auto& ic = *e.inputContext();
     auto& s = *ic.propertyFor(&factory_);
+    // Fcitx has already committed the client preedit on focus-out, or
+    // delegated that commit to the frontend via ClientUnfocusCommit.
     if (e.type() != EventType::InputContextFocusOut) {
         settleHeldLiteral(ic, s);
         deliver(ic, s, TD_SETTLE);

@@ -23,7 +23,9 @@ class Lexicon {
     static Lexicon parse(string_view text, bool plainWords = false);
     std::string serialize() const;
     void merge(Lexicon other);
+    bool hasKeepRaw() const { return !keepRawNative_.empty(); }
     std::optional<Word> word(string_view value) const;
+    bool keepRawPrefix(string_view value) const;
     const std::string* automatic(string_view trigger) const;
     const std::string* explicitMacro(string_view trigger) const;
     std::array<string_view, 3> suggestions(string_view word) const;
@@ -42,6 +44,7 @@ class Lexicon {
     std::map<std::string, Word, std::less<>> words_;
     Macros automatic_, explicit_;
     std::vector<const char*> acceptedNative_;
+    std::vector<string_view> keepRawNative_;
     std::vector<BronzeCoreMacro> autoNative_;
     std::array<std::vector<BronzeCoreMacro>, 4> explicitNative_;
 };

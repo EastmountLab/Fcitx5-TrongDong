@@ -135,10 +135,26 @@ void fillSuggestions(const TdEngine& e, const TdContext& c, TdPlan& p) {
 }
 
 namespace {
+string_view restoreBaseline(const TdEngine& e, const TdContext& c, WordBuffer& buffer) {
+    auto trial = c.core;
+    if (bronzecore_restore(&trial, 1)) {
+        auto encoder = BRONZECORE_ENCODER_UTF8;
+        if (outputNfd(c.codec, e.nfd))
+            encoder.options |= BRONZECORE_ENCODER_NFD;
+        const auto result =
+            bronzecore_render(&trial, c.typing.cfg, &encoder, buffer.data(), buffer.size());
+        if (result.status == BRONZECORE_OUTPUT_OK)
+            return {buffer.data(), result.bytes};
+    }
+    return raw(c.core, buffer);
+}
+
 bool finishAction(const TdEngine& e, const TdContext& c, uint32_t key, string_view rawText,
                   TdPlan& final) {
-    if (key == TD_RAW)
-        return append(final, rawText);
+    if (key == TD_RAW) {
+        WordBuffer buffer{};
+        return append(final, restoreBaseline(e, c, buffer));
+    }
     if (key == TD_MACRO)
         return finish(e, c, rawText, false, true, final);
     if (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
@@ -162,7 +178,7 @@ bool restorePreeditStep(const TdEngine& e, TdContext& c, uint32_t key, TdPlan& p
             WordBuffer buffer{};
             const auto rawText = e.autoSegment && !c.outputEdited
                                      ? string_view(c.segment.keys, c.segment.count)
-                                     : raw(c.core, buffer);
+                                     : restoreBaseline(e, c, buffer);
             if (!c.outputEdited && !rawText.empty()) {
                 std::string projected;
                 const std::string shown(projectCodec(c.codec, rawText, projected, sizeof plan.preedit));
@@ -238,6 +254,7 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
         return;
     auto fresh = c.core;
     const bool attempt = key == 8 || printable(key);
+    const bool preserveRendered = key == TD_SETTLE && (lane != Lane::Preedit || c.outputEdited);
     TdPlan final{};
     std::string directCommit;
     auto keepEditedPrefix = c.outputEdited;
@@ -265,7 +282,7 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
         plan.consume = 1;
         fresh = {};
     } else {
-        if (active && (key == TD_SETTLE || c.outputEdited))
+        if (active && (preserveRendered || c.outputEdited))
             append(final, c.owned);
         else if (active)
             finish(e, c, rawText, printable(key) && nonWord(key), false, final,
@@ -280,8 +297,14 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
     const auto renderCfg =
         keepEditedPrefix ? static_cast<BronzeCoreConfig>(c.typing.cfg & ~(3u << BRONZECORE_RESTORE_SHIFT))
                          : c.typing.cfg;
-    auto shown = renderCodec(c.codec, e.nfd, fresh, renderCfg, shownBuffer, shownStorage,
-                             sizeof plan.preedit);
+    const auto nextRaw = lane == Lane::Preedit && !keepEditedPrefix && e.lexicon->hasKeepRaw()
+                             ? raw(fresh, shownBuffer)
+                             : string_view{};
+    const bool keepRaw = e.lexicon->keepRawPrefix(nextRaw);
+    auto shown = keepRaw
+                     ? projectCodec(c.codec, nextRaw, shownStorage, sizeof plan.preedit)
+                     : renderCodec(c.codec, e.nfd, fresh, renderCfg, shownBuffer, shownStorage,
+                                   sizeof plan.preedit);
     std::string withPrefix;
     if (keepEditedPrefix && !c.editedPrefix.empty()) {
         withPrefix = c.editedPrefix;
@@ -294,7 +317,7 @@ void wordStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional<Sn
     const string_view finalWord(final.commit, final.commit_len);
     const size_t limit = sizeof plan.commit - shown.size();
     string_view output = finalWord;
-    if (key != TD_SETTLE) {
+    if (!preserveRendered) {
         if (!directCommit.empty() && directCommit.size() <= limit) {
             std::string suffixStorage;
             const auto suffix = projectCodec(c.codec, finalWord.substr(wordBytes), suffixStorage,

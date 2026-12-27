@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "lexicon.hpp"
+#include <algorithm>
 
 #include <stdexcept>
 #include <utility>
@@ -172,6 +173,12 @@ std::optional<Word> Lexicon::word(string_view value) const {
     }
     return {};
 }
+bool Lexicon::keepRawPrefix(string_view value) const {
+    if (value.empty() || keepRawNative_.empty())
+        return false;
+    const auto it = std::ranges::lower_bound(keepRawNative_, value);
+    return it != keepRawNative_.end() && it->starts_with(value);
+}
 const std::string* Lexicon::automatic(string_view value) const { return lookup(automatic_, value); }
 const std::string* Lexicon::explicitMacro(string_view value) const {
     return lookup(explicit_, value);
@@ -191,9 +198,13 @@ std::array<string_view, 3> Lexicon::suggestions(string_view prefix) const {
 }
 void Lexicon::prepareCore() {
     acceptedNative_.clear();
-    for (const auto& [value, meaning] : words_)
+    keepRawNative_.clear();
+    for (const auto& [value, meaning] : words_) {
         if (meaning == Word::Accept)
             acceptedNative_.push_back(value.c_str());
+        else
+            keepRawNative_.emplace_back(value);
+    }
 
     auto build = [](auto& out, const Macros& source, unsigned flags) {
         out.clear();

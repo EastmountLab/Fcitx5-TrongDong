@@ -59,7 +59,8 @@ void segmentStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional
                 if (lane == Lane::Preedit)
                     preedit(plan, c.owned);
                 return;
-            } else if (key != TD_SETTLE && e.lexicon->word(rawText) == Word::KeepRaw) {
+            } else if ((key != TD_SETTLE || lane == Lane::Preedit) &&
+                       e.lexicon->word(rawText) == Word::KeepRaw) {
                 append(final, rawText);
             } else {
                 const auto* match = c.typing.macrosAuto && printable(key) && nonWord(key)
@@ -78,8 +79,10 @@ void segmentStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional
         }
     }
     std::string shownStorage, finalStorage;
-    const auto shown = projectCodec(c.codec, {next.visible, next.visible_bytes}, shownStorage,
-                                    sizeof plan.preedit);
+    const string_view nextRaw(next.keys, next.count);
+    const bool keepRaw = lane == Lane::Preedit && e.lexicon->keepRawPrefix(nextRaw);
+    const auto visible = keepRaw ? nextRaw : string_view(next.visible, next.visible_bytes);
+    const auto shown = projectCodec(c.codec, visible, shownStorage, sizeof plan.preedit);
     if (!literalCommit(lane, key, final, plan))
         return;
     const auto output = projectCodec(c.codec, {final.commit, final.commit_len}, finalStorage,

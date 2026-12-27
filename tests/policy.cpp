@@ -98,6 +98,51 @@ void mixedTelex() {
     }
 }
 
+void settlePreedit() {
+    Fixture f;
+    f.config.spell = BRONZECORE_RELAXED;
+    f.config.restore = BRONZECORE_IMMEDIATE;
+    f.configure();
+    CHECK(f.feed("boot").empty());
+    const auto settled = f.key(TD_SETTLE);
+    CHECK(committed(settled) == "boot" && shown(settled).empty());
+    CHECK(committed(f.key(TD_SETTLE)).empty());
+    CHECK(f.feed("boot ") == "boot ");
+
+    CHECK(f.feed("roojt").empty());
+    CHECK(committed(f.key(TD_SETTLE)) == "rột");
+
+    CHECK(f.feed("tieengs").empty());
+    CHECK(committed(f.key(TD_DISCARD)).empty());
+    CHECK(committed(f.key(TD_SETTLE)).empty());
+}
+
+void escapedRestoreBaseline() {
+    Fixture f;
+    f.config.spell = BRONZECORE_RELAXED;
+    f.config.restore = BRONZECORE_IMMEDIATE;
+    f.configure();
+    CHECK(f.feed("ass").empty());
+    CHECK(shown(f.key(TD_RAW_ESCAPE)) == "as");
+    CHECK(committed(f.key(TD_SETTLE)) == "as");
+
+    CHECK(f.feed("aass").empty());
+    CHECK(committed(f.key(TD_RAW)) == "âs");
+    td_context_reset(f.context.get());
+    CHECK(f.feed("assistant ") == "assistant ");
+    CHECK(f.feed("asss ") == "ass ");
+    CHECK(f.feed("asssq ") == "assq ");
+    CHECK(f.feed("aasss").empty());
+    CHECK(shown(f.key(TD_RAW_ESCAPE)) == "âss");
+    CHECK(committed(f.key(TD_SETTLE)) == "âss");
+
+    f.config.nfd = 1;
+    f.configure();
+    CHECK(f.feed("aass").empty());
+    CHECK(shown(f.key(TD_RAW_ESCAPE)) == "a\u0302s");
+    CHECK(committed(f.key(TD_SETTLE)) == "a\u0302s");
+}
+
 void singleLettersAndPrefixes() {
     for (const uint8_t spell : {BRONZECORE_STRICT, BRONZECORE_RELAXED}) {
         for (const bool segmented : {false, true}) {
@@ -325,6 +370,23 @@ void parsingAndMacros() {
     f.config.lexicon = bytes("macro|xy|Xin chào\nexplicit|xy|Chào!\nkeep_raw|as\n");
     f.configure();
     CHECK(f.feed("xy as ") == "Xin chào as ");
+    for (const bool segmented : {false, true}) {
+        Fixture keepName;
+        keepName.config.auto_segment = segmented;
+        keepName.configure();
+        CHECK(keepName.key('L').consume && keepName.key('e').consume);
+        CHECK(shown(keepName.key('e')) == "Lê");
+        keepName.key(TD_DISCARD);
+        keepName.config.lexicon = bytes("keep_raw|Lee\nkeep_raw|Sarah\n");
+        keepName.configure();
+        CHECK(keepName.key('L').consume && keepName.key('e').consume);
+        CHECK(shown(keepName.key('e')) == "Lee");
+        CHECK(committed(keepName.key(TD_SETTLE)) == "Lee");
+        CHECK(keepName.feed("Lee tieengs ") == "Lee tiếng ");
+        CHECK(keepName.feed("Sa").empty());
+        CHECK(shown(keepName.key('r')) == "Sar");
+        CHECK(keepName.feed("ah ") == "Sarah ");
+    }
     CHECK(f.feed("xy").empty());
     CHECK(committed(f.key(TD_MACRO)) == "Chào!");
     {
@@ -1039,6 +1101,8 @@ int main(int argc, char** argv) {
     }
     preeditOrder();
     mixedTelex();
+    settlePreedit();
+    escapedRestoreBaseline();
     singleLettersAndPrefixes();
     telexPresets();
     mixedKeymaps();

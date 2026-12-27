@@ -379,7 +379,31 @@ int main(int argc,char **argv) {
         instance.showInputMethodInformation(&iconClient);
         CHECK(modePopup(iconClient.inputPanel()) == "Trống Đồng (VNI)");
         r.settings({{"Typing/InputMethod", "Simple Telex"}});
+        r.textKeys(iconClient, "tieengs");
+        CHECK(iconClient.text.empty() && iconClient.preedit() == "tiếng");
         iconClient.focusOut();
+        CHECK(iconClient.text == "tiếng" && iconClient.commits == 1 && iconClient.preedit().empty());
+
+        Client frontendCommit(instance, false, "frontend-unfocus-commit");
+        frontendCommit.setCapabilityFlags(CapabilityFlags{CapabilityFlag::Preedit} |
+                                           CapabilityFlag::ClientUnfocusCommit);
+        frontendCommit.focusIn();
+        instance.setCurrentInputMethod(&frontendCommit, "trongdong", true);
+        r.textKeys(frontendCommit, "tieengs");
+        CHECK(frontendCommit.preedit() == "tiếng");
+        frontendCommit.simulate(frontendCommit.preedit());
+        frontendCommit.focusOut();
+        CHECK(frontendCommit.text == "tiếng" && frontendCommit.commits == 1);
+
+        Client resetClient(instance, false, "cancelled-preedit");
+        resetClient.focusIn();
+        instance.setCurrentInputMethod(&resetClient, "trongdong", true);
+        r.textKeys(resetClient, "tieengs");
+        CHECK(resetClient.preedit() == "tiếng");
+        resetClient.reset();
+        CHECK(resetClient.preedit().empty() && resetClient.text.empty());
+        resetClient.focusOut();
+        CHECK(resetClient.commits == 0);
         manager.setGroup(std::move(originalGroup));
     }
     if (checkLogging) {
@@ -688,6 +712,18 @@ int main(int argc,char **argv) {
         CHECK(r.key(defaultsClient,FcitxKey_space) && defaultsClient.text=="hoà fcitx5 ");
         r.unfocus(defaultsClient);
     }
+    r.settings({{"Typing/InputMethod","Simple Telex"}});
+    if (!discover) {
+        Client switching(instance, false, "settle-preedit");
+        r.focus(switching);
+        r.textKeys(switching, "boot");
+        CHECK(switching.preedit() == "bôt");
+        InputContextEvent switchingEvent(&switching, EventType::InputContextSwitchInputMethod);
+        engine->deactivate(r.entry, switchingEvent);
+        CHECK(switching.text == "boot" && switching.commits == 1 && switching.preedit().empty());
+        switching.focusOut();
+    }
+
     r.settings({{"Typing/Spelling","Off"},{"Typing/Restore","Off"},{"Typing/ModernTone","False"}});
     {
         Client deletion(instance,true,"visible-backspace");
@@ -1289,7 +1325,7 @@ int main(int argc,char **argv) {
     r.textKeys(editor,"se");
     CHECK(r.key(editor,FcitxKey_M,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
     CHECK(editor.text=="viết luôn chỉ riêng");
-    r.textKeys(editor,"as"); CHECK(editor.preedit()=="á");
+    r.textKeys(editor,"as"); CHECK(editor.preedit()=="as");
     CHECK(r.key(editor,FcitxKey_space)); CHECK(editor.text=="viết luôn chỉ riêngas ");
     r.textKeys(editor,"af"); CHECK(editor.preedit()=="à");
     CHECK(r.key(editor,FcitxKey_R,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
@@ -1300,7 +1336,7 @@ int main(int argc,char **argv) {
     CHECK(r.key(editor,FcitxKey_1,false,KeyState::Alt));
     CHECK(editor.text=="viết luôn chỉ riêngas aftiếng");
     CHECK(editor.inputPanel().auxDown().toString().empty());
-    r.textKeys(editor,"as"); CHECK(editor.preedit()=="á");
+    r.textKeys(editor,"as"); CHECK(editor.preedit()=="as");
     CHECK(!r.key(editor,FcitxKey_T,false,KeyStates{KeyState::Ctrl}|KeyState::Alt));
     r.unfocus(editor);
     editor.setText("",0,0);

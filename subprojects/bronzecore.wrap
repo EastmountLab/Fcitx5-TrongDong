@@ -5,6 +5,7 @@
 directory = bronzecore
 url = https://github.com/EastmountLab/BronzeCore.git
 revision = fdd9cb6b6aedeb94953338556fe313793d7d1dc3
+diff_files = bronzecore-restore.patch
 
 [provide]
 bronzecore = bronzecore_dep
