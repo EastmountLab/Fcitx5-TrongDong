@@ -274,6 +274,11 @@ if fcitx.found()
         dependencies: [fcitx] + td_sys_deps,
         cpp_args: ['-UNDEBUG'])
       test('native-fd-acquire-guard', fd_acquire_test)
+      runtime_privileges_test = executable('td-runtime-privileges-test',
+        ['tests/runtime-privileges.cpp', 'src/daemon/keymap.cpp'],
+        include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
+        dependencies: [bc_dep] + td_sys_deps, cpp_args: ['-UNDEBUG'])
+      test('native-daemon-runtime-privileges', runtime_privileges_test)
   elif ebpf_opt.enabled()
     error('eBPF build requires Linux, libbpf, xcb, xcb-xinput, xcb-xtest and clang')
   endif

@@ -26,7 +26,8 @@ namespace td {
       public:
         using Completion = std::function<void(int, size_t)>;
         static EbpfKeyboard& instance();
-        bool                      available();
+        bool                      start();
+        bool                      available() const;
         [[nodiscard]] uint64_t    nextRequestId();
         // `count` backspaces, then `text` typed through the keymap.
         bool emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
@@ -88,6 +89,7 @@ namespace td {
         std::atomic<uint64_t>        nextId_{1};
         std::atomic<uint64_t>        cancelEpoch_{1};
         std::atomic<bool>            unavailableLogged_{false};
+        std::atomic<bool>            available_{false};
         uint32_t                     keymapDefault_ = 0U;
         std::map<std::string, uint8_t> keymapApps_;
         EbpfSockmapTransport        transport_;

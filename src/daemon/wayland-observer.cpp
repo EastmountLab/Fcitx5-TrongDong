@@ -406,9 +406,9 @@ namespace td {
         return 0;
     }
 
-    int EbpfWaylandObserver::start() {
+    int EbpfWaylandObserver::prepare() {
         std::scoped_lock lock(mutex_);
-        if (worker_.joinable())
+        if (object_ != nullptr)
             return 0;
         const int error = initialize();
         if (error != 0) {
@@ -429,6 +429,15 @@ namespace td {
             }
             return error;
         }
+        return 0;
+    }
+
+    int EbpfWaylandObserver::start() {
+        std::scoped_lock lock(mutex_);
+        if (worker_.joinable())
+            return 0;
+        if (ring_ == nullptr || keyboardRing_ == nullptr)
+            return -ENOTCONN;
         refreshCount_.store(0, std::memory_order_release);
         stop_.store(false, std::memory_order_release);
         worker_         = std::thread(&EbpfWaylandObserver::run, this);

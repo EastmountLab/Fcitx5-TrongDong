@@ -139,16 +139,15 @@ int main(int argc, char** argv) {
     const bool initialActive = activeEnv != nullptr && activeEnv[0] == '1';
     auto& keyboard = EbpfKeyboard::instance();
     keyboard.setActive(initialActive);
-    if (!keyboard.available()) {
+    if (!keyboard.start()) {
         TD_WARN("ebpf-daemon: kernel backend unavailable; exiting");
         munmap(region, sizeof(td_ebpf_shm_region));
         return 1;
     }
     region->control.active = initialActive ? 1U : 0U;
 
-    /* Readiness means the privileged backend initialized successfully.  It is
-     * deliberately separate from observer focus readiness and from whether
-     * eBPF injection is currently active. */
+    /* READY follows BPF setup, verified capability drop and runtime seccomp.
+     * It does not mean a focused client is ready. */
     __atomic_store_n(&region->control.ready, 1U, __ATOMIC_RELEASE);
     if (!ipc::sendRegion(socket.get(), fd.get())) {
         keyboard.shutdown();

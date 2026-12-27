@@ -10,6 +10,8 @@
 #include "fd-acquire.hpp"
 #include "fd-source.hpp"
 #include "keymap.hpp"
+#include "runtime-privileges.hpp"
+#include "runtime-seccomp.hpp"
 #include "wayland-observer.hpp"
 #include "x11-keymap.hpp"
 #include "x11.hpp"
@@ -25,6 +27,7 @@
 #include <linux/input-event-codes.h>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 #include <xcb/xcb.h>
@@ -107,7 +110,7 @@ EbpfKeyboard& EbpfKeyboard::instance() {
     return *backend;
 }
 
-EbpfKeyboard::EbpfKeyboard() : worker_(&EbpfKeyboard::run, this) {}
+EbpfKeyboard::EbpfKeyboard() = default;
 
 EbpfKeyboard::~EbpfKeyboard() { shutdown(); }
 
@@ -132,6 +135,7 @@ void EbpfKeyboard::setActive(bool active) {
 }
 
 void EbpfKeyboard::shutdown() {
+    available_.store(false, std::memory_order_release);
     {
         std::scoped_lock lock(mutex_);
         if (stopped_)
@@ -144,62 +148,72 @@ void EbpfKeyboard::shutdown() {
     cv_.notify_all();
     if (worker_.joinable())
         worker_.join();
-    EbpfWaylandObserver::instance().stop();
     fdAcquireStop();
     EbpfFdSource::instance().stop();
+    EbpfWaylandObserver::instance().stop();
+    transport_.shutdown();
 }
 
-bool EbpfKeyboard::available() {
-    /* The backend runs only inside trongdongd: the addon holds no
-     * capability and never starts the transport, the observer or the fd
-     * source. This process is the daemon (or a test that links the
-     * backend directly). */
-    {
-        std::scoped_lock lock(mutex_);
-        if (stopped_) {
-            cancelled_.clear();
-            stopped_ = false;
-            worker_ = std::thread(&EbpfKeyboard::run, this);
-        }
-    }
-    const int transport = transport_.initialize();
-    if (transport != 0) {
-        reportUnavailable("SOCKMAP transport", -transport,
-                          "needs CAP_BPF, CAP_NET_ADMIN and kernel.unprivileged_bpf_disabled=0");
+bool EbpfKeyboard::available() const {
+    return available_.load(std::memory_order_acquire);
+}
+
+bool EbpfKeyboard::start() {
+    if (available())
+        return true;
+    if (stopped_)
         return false;
-    }
-    EbpfFdSource::instance().setSocketRegistrar(
+
+    const auto fail = [this](const char* component, int error, const char* detail) {
+        reportUnavailable(component, error, detail);
+        shutdown();
+        return false;
+    };
+
+    // No runtime threads exist yet. The FD worker waits behind its startup
+    // gate, so it cannot inherit BPF descriptors or start work before the drop.
+    const bool fdWorker = fdAcquirePrepare();
+    const pid_t fdWorkerPid = fdWorker ? fdAcquireChildPid() : -1;
+    if (!limitSetupCapabilities())
+        return fail("setup capability limit", errno, "refusing to initialize outside the BPF capability set");
+
+    const int transport = transport_.initialize();
+    if (transport != 0)
+        return fail("SOCKMAP transport", -transport, "cannot initialize the transport");
+
+    auto& observer = EbpfWaylandObserver::instance();
+    const int prepared = observer.prepare();
+    if (prepared != 0)
+        return fail("wire observer", -prepared, "cannot initialize the observer");
+
+    if (!dropRuntimePrivileges())
+        return fail("runtime capability drop", errno != 0 ? errno : EPERM,
+                    "refusing to start with capabilities");
+
+    auto& source = EbpfFdSource::instance();
+    source.setSocketRegistrar(
         [this](int fd, uint64_t key) { return transport_.registerSocket(fd, key) == 0; },
         [this](uint64_t key) { transport_.unregisterSocket(key); });
-    /* The fd source prebuilds the keymap variants and starts the worker
-     * that waits for each client's wl_keyboard object id before sending
-     * the extended keymap. */
-    if (!EbpfFdSource::instance().start()) {
-        reportUnavailable("fd source", EINVAL, "cannot initialize the keymap cache");
-        return false;
+    try {
+        if (!source.start() || observer.start() != 0)
+            return fail("backend runtime", EINVAL, "cannot start the observer or FD source");
+
+        if (fdWorker) {
+            if (!fdAcquireStart([](AcquiredClient&& client) {
+                    EbpfFdSource::instance().installAcquiredClient(client.inode, client.pid, client.family,
+                                                                   client.fd, client.acceptedFd);
+                }))
+                return fail("FD worker", EIO, "startup gate failed");
+        } else {
+            TD_INFO("ebpf: fd acquisition unavailable; eBPF mode has no client sockets");
+        }
+        worker_ = std::thread(&EbpfKeyboard::run, this);
+    } catch (const std::system_error& error) {
+        return fail("runtime thread", error.code().value(), "cannot start worker thread");
     }
-    /* Standalone fd acquisition: the daemon's privileged child finds the
-     * display server itself, steals each client's socket and hands it
-     * here.  This needs CAP_SYS_PTRACE; when it is absent fdAcquireStart()
-     * returns false and the daemon keeps running without client sockets
-     * (the addon falls back to its configured fallback mode). */
-    static std::atomic<bool> acquireReported{false};
-    if (fdAcquireStart([](AcquiredClient&& client) {
-            EbpfFdSource::instance().installAcquiredClient(client.inode, client.pid, client.family,
-                                                           client.fd, client.acceptedFd);
-        })) {
-        if (!acquireReported.exchange(true, std::memory_order_acq_rel))
-            TD_INFO("ebpf: standalone fd acquisition active");
-    } else if (!acquireReported.exchange(true, std::memory_order_acq_rel)) {
-        TD_INFO("ebpf: fd acquisition unavailable; eBPF mode has no client sockets");
-    }
-    const int observer = EbpfWaylandObserver::instance().start();
-    if (observer != 0) {
-        EbpfFdSource::instance().stop();
-        reportUnavailable("wire observer", -observer,
-                          "needs CAP_BPF/CAP_PERFMON and kernel.perf_event_paranoid<=1");
-        return false;
-    }
+    if (!lockRuntimeSyscalls(fdWorkerPid))
+        return fail("runtime seccomp", errno, "refusing to serve without the runtime filter");
+    available_.store(true, std::memory_order_release);
     return true;
 }
 

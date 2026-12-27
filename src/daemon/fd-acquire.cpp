@@ -10,7 +10,7 @@
  *   setcap cap_sys_ptrace,cap_bpf,cap_perfmon,cap_net_admin+ep trongdongd
  * (file caps only: CapInh/CapAmb stay 0, so nothing leaks into children).
  *
- * fdAcquireStart() is called by trongdongd's main:
+ * The child is prepared before BPF init and released after the daemon drops caps:
  *   - no CAP_SYS_PTRACE  -> returns false; the caller runs the unprivileged
  *     path only (the daemon keeps working, just without fd acquisition);
  *   - CAP_SYS_PTRACE     -> fork()s a copy of the daemon.  The copy keeps
@@ -30,7 +30,7 @@
  *     and hands every new client to main over SCM_RIGHTS as two descriptors:
  *     the client's socket (SOCKHASH injection target) and the compositor's
  *     accepted socket (used to send wl_keyboard.keymap).
- *   main drops CAP_SYS_PTRACE right after fork() and keeps only the BPF
+ *   main drops CAP_SYS_PTRACE right after fork() and temporarily keeps the BPF
  *   capabilities; it owns the transport, observer, keymap and injection.
  */
 #include "fd-acquire.hpp"
@@ -71,6 +71,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
+#include <system_error>
 
 namespace td {
 namespace {
@@ -173,24 +175,12 @@ uint64_t readCap(const char* field) {
     return value;
 }
 
-// Drop every capability except the listed groups.
-void setCaps(bool keepPtrace, bool keepBpf) {
+bool retainPtraceOnly() {
     struct __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
     struct __user_cap_data_struct data[2]{};
-    auto allow = [&](int bit) {
-        if (bit < 32)
-            data[0].effective = data[0].permitted = (data[0].permitted | (1U << bit));
-        else
-            data[1].effective = data[1].permitted = (data[1].permitted | (1U << (bit - 32)));
-    };
-    if (keepBpf) {
-        allow(CAP_BPF);
-        allow(CAP_NET_ADMIN);
-        allow(CAP_PERFMON);
-    }
-    if (keepPtrace)
-        allow(kCapSysPtrace);
-    (void)syscall(SYS_capset, &header, data);
+    data[kCapSysPtrace / 32].effective = data[kCapSysPtrace / 32].permitted =
+        1U << (kCapSysPtrace % 32);
+    return syscall(SYS_capset, &header, data) == 0;
 }
 
 // pinned == 0: pidfd_open allowed without restriction (factory filter).
@@ -414,6 +404,7 @@ std::atomic<pid_t> g_serverPid{0};
 std::atomic<uint32_t> g_serverFamily{0};
 std::atomic<bool> g_running{false};
 std::thread g_reader;
+int g_preparedIpc = -1;
 std::function<void(AcquiredClient&&)> g_onClient;
 
 int findListener(int serverFd, const std::string& path);
@@ -770,7 +761,16 @@ void acquirerScanner(Acquirer* a) {
         if (fd != ipc)
             close(fd);
     // Keep only CAP_SYS_PTRACE: the BPF capabilities stay in main.
-    setCaps(true, false);
+    if (!retainPtraceOnly())
+        _exit(3);
+
+    unsigned char ready = 0;
+    ssize_t n;
+    do {
+        n = recv(ipc, &ready, sizeof(ready), 0);
+    } while (n < 0 && errno == EINTR);
+    if (n != 1 || ready != 1U)
+        _exit(3);
     Acquirer a;
     a.ipc = ipc;
     a.path = displayPath();
@@ -806,11 +806,8 @@ void acquirerScanner(Acquirer* a) {
 
 } // namespace
 
-bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
-    // available() runs on every request: once the helper is running, report
-    // success without re-checking capabilities (main drops CAP_SYS_PTRACE
-    // right after the fork).
-    if (g_running.load())
+bool fdAcquirePrepare() {
+    if (g_preparedIpc >= 0)
         return true;
     // The capability is dropped from main after the fork, so a helper that
     // exited cannot be restarted from this process.
@@ -827,15 +824,17 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
     // CAP_WAKE_ALARM).  The binary's file capabilities carry inheritable=0,
     // so those bits grant nothing; clear inheritable and ambient instead of
     // refusing, so the helper starts with an empty inheritable/ambient set.
-    (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0L, 0L, 0L) != 0)
+        return false;
     {
         struct __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
         struct __user_cap_data_struct data[2]{};
-        if (syscall(SYS_capget, &header, data) == 0) {
-            data[0].inheritable = 0;
-            data[1].inheritable = 0;
-            (void)syscall(SYS_capset, &header, data);
-        }
+        if (syscall(SYS_capget, &header, data) != 0)
+            return false;
+        data[0].inheritable = 0;
+        data[1].inheritable = 0;
+        if (syscall(SYS_capset, &header, data) != 0)
+            return false;
     }
 
     int sp[2];
@@ -853,76 +852,99 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
         acquirerMain(sp[1], parent);
     }
     close(sp[1]);
-    // main keeps the BPF capabilities and drops CAP_SYS_PTRACE
-    setCaps(false, true);
     g_helperPid.store(child, std::memory_order_release);
+    g_preparedIpc = sp[0];
+    started.store(true, std::memory_order_release);
+    return true;
+}
+
+int32_t fdAcquireChildPid() { return g_helperPid.load(std::memory_order_acquire); }
+
+bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
+    const int ipc = std::exchange(g_preparedIpc, -1);
+    if (ipc < 0)
+        return false;
+    const unsigned char ready = 1;
+    ssize_t n;
+    do {
+        n = send(ipc, &ready, sizeof(ready), MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n != 1) {
+        close(ipc);
+        fdAcquireStop();
+        return false;
+    }
     g_onClient = std::move(onClient);
     g_running.store(true, std::memory_order_release);
-    started.store(true, std::memory_order_release);
-
-    if (g_reader.joinable())
-        g_reader.join();
-    g_reader = std::thread([ipc = sp[0]] {
-        for (;;) {
-            AcquireMsg m{};
-            int fd1 = -1;
-            int fd2 = -1;
-            const int r = recvMsg(ipc, m, fd1, fd2);
-            if (r <= 0) {
-                if (fd1 >= 0)
-                    close(fd1);
-                if (fd2 >= 0)
-                    close(fd2);
-                // The helper exited (display server gone or startup failure):
-                // reap it and allow a later restart.
-                const pid_t child = g_helperPid.exchange(-1);
-                if (child > 0)
-                    (void)waitpid(child, nullptr, 0);
-                g_running.store(false, std::memory_order_release);
-                g_serverPid.store(0, std::memory_order_release);
-                break;
-            }
-            if (m.type == kMsgServer) {
-                g_serverPid.store(m.pid, std::memory_order_release);
-                g_serverFamily.store(m.family, std::memory_order_release);
-                TD_INFO("fd-acquire: server pid=" + std::to_string(m.pid));
-            } else if (m.type == kMsgClient) {
-                AcquiredClient client;
-                client.fd = fd1;
-                client.acceptedFd = fd2;
-                client.inode = m.inode;
-                client.pid = m.pid;
-                client.cookie = m.cookie;
-                client.family = m.family;
-                if (g_onClient) {
-                    g_onClient(std::move(client));
+    try {
+        g_reader = std::thread([ipc] {
+            for (;;) {
+                AcquireMsg m{};
+                int fd1 = -1;
+                int fd2 = -1;
+                const int r = recvMsg(ipc, m, fd1, fd2);
+                if (r <= 0) {
+                    if (fd1 >= 0)
+                        close(fd1);
+                    if (fd2 >= 0)
+                        close(fd2);
+                    // The helper exited (display server gone or startup failure):
+                    // reap it and allow a later restart.
+                    const pid_t child = g_helperPid.exchange(-1);
+                    if (child > 0)
+                        (void)waitpid(child, nullptr, 0);
+                    g_running.store(false, std::memory_order_release);
+                    g_serverPid.store(0, std::memory_order_release);
+                    break;
+                }
+                if (m.type == kMsgServer) {
+                    g_serverPid.store(m.pid, std::memory_order_release);
+                    g_serverFamily.store(m.family, std::memory_order_release);
+                    TD_INFO("fd-acquire: server pid=" + std::to_string(m.pid));
+                } else if (m.type == kMsgClient) {
+                    AcquiredClient client;
+                    client.fd = fd1;
+                    client.acceptedFd = fd2;
+                    client.inode = m.inode;
+                    client.pid = m.pid;
+                    client.cookie = m.cookie;
+                    client.family = m.family;
+                    if (g_onClient) {
+                        g_onClient(std::move(client));
+                    } else {
+                        if (fd1 >= 0)
+                            close(fd1);
+                        if (fd2 >= 0)
+                            close(fd2);
+                    }
+                } else if (m.type == kMsgGone) {
+                    TD_INFO("fd-acquire: display server " + std::to_string(m.pid) + " exited");
+                    g_serverPid.store(0, std::memory_order_release);
+                    if (fd1 >= 0)
+                        close(fd1);
+                    if (fd2 >= 0)
+                        close(fd2);
                 } else {
                     if (fd1 >= 0)
                         close(fd1);
                     if (fd2 >= 0)
                         close(fd2);
                 }
-            } else if (m.type == kMsgGone) {
-                TD_INFO("fd-acquire: display server " + std::to_string(m.pid) + " exited");
-                g_serverPid.store(0, std::memory_order_release);
-                if (fd1 >= 0)
-                    close(fd1);
-                if (fd2 >= 0)
-                    close(fd2);
-            } else {
-                if (fd1 >= 0)
-                    close(fd1);
-                if (fd2 >= 0)
-                    close(fd2);
             }
-        }
+            close(ipc);
+        });
+    } catch (const std::system_error&) {
         close(ipc);
-    });
+        fdAcquireStop();
+        return false;
+    }
     return true;
 }
 
 void fdAcquireStop() {
     g_running.store(false, std::memory_order_release);
+    if (g_preparedIpc >= 0)
+        close(std::exchange(g_preparedIpc, -1));
     // Kill the helper first: its death closes the IPC socket and wakes the
     // reader thread.
     const pid_t child = g_helperPid.exchange(-1);

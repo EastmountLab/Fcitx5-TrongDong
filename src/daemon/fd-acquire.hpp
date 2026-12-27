@@ -21,8 +21,8 @@
  *     For every new client it sends two descriptors to main with SCM_RIGHTS:
  *     the client's socket (SOCKHASH injection target) and the compositor's
  *     accepted socket (used to send wl_keyboard.keymap).
- *   - MAIN drops CAP_SYS_PTRACE and keeps the BPF capabilities; it owns the
- *     SOCKMAP transport, the wire observer, the keymap builder and injection.
+ *   - MAIN drops CAP_SYS_PTRACE, initializes the BPF objects, then drops
+ *     its remaining capabilities before starting runtime threads.
  *
  * The addon sees no new channel: active/inactive is the existing
  * control.active field of the shared-memory region (ebpf/shm.h).
@@ -42,9 +42,11 @@ namespace td {
         uint32_t family = 0;      // TD_EBPF_FAMILY_WAYLAND or TD_EBPF_FAMILY_X11
     };
 
-    // Fork the privileged acquirer when this process holds CAP_SYS_PTRACE.
-    // Returns false when the capability is absent (the caller then runs the
-    // unprivileged path only) or when the helper cannot be started.
+    // Prepare while still single-threaded. The child waits for start.
+    bool fdAcquirePrepare();
+    // PID of the direct child, only needed to authorize shutdown.
+    int32_t fdAcquireChildPid();
+    // Release the startup gate and start receiving after daemon setup.
     // The callback receives ownership of both descriptors.
     bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient);
     void fdAcquireStop();

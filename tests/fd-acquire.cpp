@@ -40,7 +40,9 @@ int main() {
     (void)unsetenv("WAYLAND_DISPLAY");
     (void)unsetenv("DISPLAY");
     int callbacks = 0;
-    const bool started = td::fdAcquireStart([&](td::AcquiredClient&& client) {
+    const bool prepared = td::fdAcquirePrepare();
+    assert(td::fdAcquireServerPid() == 0);
+    const bool started = prepared && td::fdAcquireStart([&](td::AcquiredClient&& client) {
         ++callbacks;
         if (client.fd >= 0)
             close(client.fd);

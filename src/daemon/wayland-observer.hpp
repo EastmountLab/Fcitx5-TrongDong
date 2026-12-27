@@ -47,6 +47,7 @@ namespace td {
     class EbpfWaylandObserver final {
       public:
         static EbpfWaylandObserver& instance();
+        int                          prepare();
         int                          start();
         bool                         focused(EbpfWaylandTarget& result);
         bool                         stillFocused(const EbpfWaylandTarget& expected);

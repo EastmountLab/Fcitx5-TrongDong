@@ -203,7 +203,9 @@ namespace td {
         // NOLINTEND(cppcoreguidelines-pro-type-union-access)
     } // namespace
 
-    EbpfSockmapTransport::~EbpfSockmapTransport() {
+    EbpfSockmapTransport::~EbpfSockmapTransport() { shutdown(); }
+
+    void EbpfSockmapTransport::shutdown() {
         std::scoped_lock lock(mutex_);
         resetLocked();
     }

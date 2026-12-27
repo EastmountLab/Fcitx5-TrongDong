@@ -52,6 +52,7 @@ namespace td {
         // Creates the source SOCKMAP, target SOCKHASH, active-target map and
         // SK_SKB verdict program.
         [[nodiscard]] int initialize();
+        void shutdown();
 
         // Registers a connected AF_UNIX stream socket under its stable socket
         // cookie.  The map takes its own reference; the caller must close the
