@@ -159,12 +159,6 @@ const Configuration* Addon::getSubConfig(const std::string& path) const {
         const auto end = std::min(*offset + dictionaryPageSize, words.size());
         dialog->words.setValue(std::vector<std::string>(words.begin() + *offset, words.begin() + end));
         displayDialog_ = std::move(dialog);
-#if TD_WITH_EBPF
-    } else if (path == dedicatedKeysPath) {
-        auto dialog = std::make_unique<DedicatedKeysSettings>();
-        dialog->entries.setValue(dedicatedKeyRows(*settings_.ebpf->ebpfRebindKeys));
-        displayDialog_ = std::move(dialog);
-#endif
     } else {
         return nullptr;
     }
@@ -258,13 +252,6 @@ void Addon::setSubConfig(const std::string& path, const RawConfig& raw) {
             savedWords = dictionaryChange(change, *settings_.lexicon, original, words);
             if (!savedWords)
                 return;
-#if TD_WITH_EBPF
-        } else if (path == dedicatedKeysPath) {
-            DedicatedKeysSettings popup;
-            popup.load(raw);
-            fcitx::marshallOption(*change.get("Ebpf/EbpfRebindKeys", true),
-                                  dedicatedKeyNames(*popup.entries));
-#endif
         } else {
             return;
         }

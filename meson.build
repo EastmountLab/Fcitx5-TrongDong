@@ -73,7 +73,6 @@ if fcitx.found()
     'src/config/app_profiles.cpp',
     'src/config/settings.cpp',
     'src/config/custom_keymap.cpp',
-    'src/config/dedicated_keys.cpp',
     'src/config/lexicon_editor.cpp',
     'src/config/dictionary_editor.cpp',
     'src/android/editors.cpp',
@@ -198,7 +197,7 @@ if fcitx.found()
         args: [smoke, trongdong, '--check-fallback-busy'], depends: [trongdong])
       config_ui_test = executable('td-config-ui-test',
         ['tests/config_ui.cpp', 'src/config/settings.cpp', 'src/config/app_profiles.cpp',
-         'src/config/custom_keymap.cpp', 'src/config/dedicated_keys.cpp',
+         'src/config/custom_keymap.cpp',
          'src/config/lexicon_editor.cpp', 'src/ui/language.cpp', 'src/fcitx/log.cpp'],
         include_directories: td_includes,
         dependencies: [fcitx, bc_dep, unicode], link_with: td_policy, cpp_args: td_config_args)
@@ -246,6 +245,13 @@ if fcitx.found()
       object_path = join_paths(get_option('prefix'), observer_dir, observer_name)
       configure_file(input: 'src/daemon/object-path.h.in', output: 'object-path.h',
         configuration: {'TD_EBPF_OBJECT_PATH': object_path})
+      keymap_preset_file = files('data/keymaps.conf')
+      keymap_preset_dir = get_option('datadir') / 'trongdong'
+      install_data(keymap_preset_file, install_dir: keymap_preset_dir)
+      keymap_paths = configuration_data()
+      keymap_paths.set_quoted('TD_KEYMAP_PRESET_PATH',
+        get_option('prefix') / keymap_preset_dir / 'keymaps.conf')
+      configure_file(output: 'keymap-preset-path.h', configuration: keymap_paths)
       daemon_sources = files(
         'src/daemon/daemon.cpp',
         'src/daemon/fd-acquire.cpp',
@@ -279,6 +285,15 @@ if fcitx.found()
         include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
         dependencies: [bc_dep] + td_sys_deps, cpp_args: ['-UNDEBUG'])
       test('native-daemon-runtime-privileges', runtime_privileges_test)
+      ansi_xkb = dependency('xkbcommon', required: false)
+      if ansi_xkb.found()
+        ansi_keymap_test = executable('td-ansi-keymap-test',
+          ['tests/ansi-keymap.cpp', 'src/daemon/keymap.cpp', 'src/ebpf/keymap-c.c'],
+          include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
+          dependencies: [bc_dep, ansi_xkb] + td_sys_deps)
+        test('native-ansi-keymaps', ansi_keymap_test, args: keymap_preset_file)
+      endif
+
   elif ebpf_opt.enabled()
     error('eBPF build requires Linux, libbpf, xcb, xcb-xinput, xcb-xtest and clang')
   endif

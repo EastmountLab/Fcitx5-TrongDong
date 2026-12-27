@@ -6,6 +6,7 @@ Bản build có eBPF gồm các target sau:
 |---|---|
 | `trongdongd` | `bindir` |
 | `trongdong-observer.bpf.o` | `libdir/trongdong/` |
+| `keymaps.conf` | `datadir/trongdong/` |
 
 Addon quản lý vòng đời daemon. Hai bên dùng socket riêng để mở phiên IPC
 và nhận biết mất kết nối. Điều khiển, trạng thái và yêu cầu đi qua vùng nhớ

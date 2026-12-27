@@ -86,6 +86,10 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
 #endif
         }
     }
+#if TD_WITH_EBPF
+    if (const auto* value = config.valueByPath("Ebpf/EbpfKeymap"); value && *value == "Rebound keys")
+        config.setValueByPath("Ebpf/EbpfKeymap", "ANSI24");
+#endif
     next.load(config, true);
 #if TD_ANDROID_CONFIG
     next.appearance.mutableValue()->language.setValue(ui::Language::System);

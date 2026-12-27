@@ -202,16 +202,6 @@ void Addon::setupPreferenceActions() {
         _EbpfKeymap_Names, true);
     addScoped("trongdong-nfd-erase", "eBPF NFD erase unit", "edit-clear", td::eraseUnits, &AppPreference::erase,
               nullptr, [] { return size_t{1}; }, {}, true);
-    add(
-        "trongdong-keymap-layout", "Ebpf/KeymapLayout", "Keymap layout",
-        "view-list-details",
-        [this] { return static_cast<size_t>(*settings_.ebpf->keymapLayout); }, _KeymapLayout_Names,
-        true);
-    add(
-        "trongdong-rebind-preset", "Ebpf/EbpfRebindPreset", "eBPF sacrificed keys",
-        "edit-clear",
-        [this] { return static_cast<size_t>(*settings_.ebpf->ebpfRebindPreset); },
-        _EbpfRebindPreset_Names, true);
 #endif
 }
 

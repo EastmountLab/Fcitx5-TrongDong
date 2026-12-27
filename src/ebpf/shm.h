@@ -61,20 +61,20 @@ struct td_ebpf_shm_control {
 };
 
 struct td_ebpf_shm_policy {
-    uint32_t preset;
-    uint32_t key_count;
-    uint32_t keymap_default;  /* 0 = extended keycodes, 1 = rebound keys, 2 = compose */
+    uint32_t reserved_preset;
+    uint32_t reserved_key_count;
+    uint32_t keymap_default;  /* 0 = Extended, 1 = ANSI24, 2 = Dead8, 3 = Compact */
     uint32_t keymap_app_count;
-    uint32_t keymap_layout;   /* 0 = separate, 1 = hybrid */
+    uint32_t reserved_keymap_layout;
     uint32_t reserved;
-    char keys[TD_EBPF_SHM_POLICY_KEYS_MAX][TD_EBPF_SHM_POLICY_KEY_LEN];
+    char reserved_keys[TD_EBPF_SHM_POLICY_KEYS_MAX][TD_EBPF_SHM_POLICY_KEY_LEN];
     char keymap_apps[TD_EBPF_SHM_KEYMAP_APPS_MAX][TD_EBPF_SHM_KEYMAP_APP_LEN];
     uint8_t keymap_modes[TD_EBPF_SHM_KEYMAP_APPS_MAX];
 };
 
 /* Keymap selection for a Wayland eBPF request (stored in reserved[0]). */
 #define TD_EBPF_KEYMAP_EXTENDED 0U
-#define TD_EBPF_KEYMAP_REBIND 1U
+#define TD_EBPF_KEYMAP_ANSI24 1U
 
 struct td_ebpf_shm_request {
     uint64_t id;  /* request id, unique per addon */

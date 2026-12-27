@@ -141,12 +141,11 @@ bool EbpfClient::daemonAliveLocked() const {
 }
 
 void EbpfClient::setKeymapPolicy(uint32_t defaultMode,
-                                  const std::vector<std::pair<std::string, uint8_t>>& apps,
-                                  uint32_t layout) {
+                                  const std::vector<std::pair<std::string, uint8_t>>& apps) {
     {
         std::scoped_lock lock(mutex_);
         keymapDefault_ = defaultMode;
-        keymapLayout_ = layout;
+
         keymapApps_ = apps;
         publishPolicyLocked();
     }
@@ -162,9 +161,10 @@ void EbpfClient::publishPolicyLocked() {
     if ((seq & 1U) != 0U)
         ++seq;
     __atomic_store_n(&ctl->policy_seq, seq + 1U, __ATOMIC_RELEASE);
-    pol->preset = static_cast<uint32_t>(policyPreset_);
+    pol->reserved_preset = 0;
+    pol->reserved_key_count = 0;
     pol->keymap_default = keymapDefault_;
-    pol->keymap_layout = keymapLayout_;
+    pol->reserved_keymap_layout = 0;
     const uint32_t appCount =
         static_cast<uint32_t>(std::min<size_t>(keymapApps_.size(), TD_EBPF_SHM_KEYMAP_APPS_MAX));
     pol->keymap_app_count = appCount;
@@ -176,16 +176,6 @@ void EbpfClient::publishPolicyLocked() {
         std::memcpy(pol->keymap_apps[i], app.data(), n);
         pol->keymap_apps[i][n] = '\0';
         pol->keymap_modes[i] = keymapApps_[i].second;
-    }
-    const uint32_t count =
-        static_cast<uint32_t>(std::min<size_t>(policyKeys_.size(), TD_EBPF_SHM_POLICY_KEYS_MAX));
-    pol->key_count = count;
-    std::memset(pol->keys, 0, sizeof(pol->keys));
-    for (uint32_t i = 0; i < count; ++i) {
-        const std::string& key = policyKeys_[i];
-        const size_t n = std::min<size_t>(key.size(), TD_EBPF_SHM_POLICY_KEY_LEN - 1U);
-        std::memcpy(pol->keys[i], key.data(), n);
-        pol->keys[i][n] = '\0';
     }
     __atomic_store_n(&ctl->policy_seq, seq + 2U, __ATOMIC_RELEASE);
     __atomic_add_fetch(&ctl->wake, 1U, __ATOMIC_RELEASE);
@@ -348,13 +338,6 @@ void EbpfClient::cancel(uint64_t requestId) {
             futexWake(&view->control.wake);
         }
     }
-}
-
-void EbpfClient::setRebindPolicy(int preset, const std::vector<std::string>& keys) {
-    std::scoped_lock lock(mutex_);
-    policyPreset_ = preset;
-    policyKeys_ = keys;
-    publishPolicyLocked();
 }
 
 void EbpfClient::invokeCallbacks(std::vector<std::pair<Completion, int>>& callbacks) {

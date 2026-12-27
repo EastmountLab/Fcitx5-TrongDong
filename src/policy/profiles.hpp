@@ -19,7 +19,7 @@ namespace td {
 inline constexpr std::array<std::string_view, 3> modes = {"Preedit", "Surrounding", "eBPF"};
 inline constexpr std::array<std::string_view, 3> fallbacks = {"Passthrough", "Preedit",
                                                               "Surrounding"};
-inline constexpr std::array<std::string_view, 3> keymaps = {"Extended", "Rebind", "Compose"};
+inline constexpr std::array<std::string_view, 4> keymaps = {"Extended", "ANSI24", "Dead8", "Compact"};
 inline constexpr std::array<std::string_view, 2> eraseUnits = {"Scalar", "Grapheme"};
 #else
 inline constexpr std::array<std::string_view, 2> modes = {"Preedit", "Surrounding"};

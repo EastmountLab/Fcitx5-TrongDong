@@ -5,6 +5,7 @@
  */
 #pragma once
 #include "export.h"
+#include "shm.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -39,10 +40,8 @@ class TD_EXPORT EbpfClient final {
                    uint32_t keymapMode = 0U,
                    std::optional<uint64_t> expectedFocus = std::nullopt);
     void cancel(uint64_t requestId);
-    void setRebindPolicy(int preset, const std::vector<std::string>& keys);
     void setKeymapPolicy(uint32_t defaultMode,
-                         const std::vector<std::pair<std::string, uint8_t>>& apps,
-                         uint32_t layout = 0U);
+                         const std::vector<std::pair<std::string, uint8_t>>& apps);
     void shutdown();
 
     EbpfClient(const EbpfClient&) = delete;
@@ -89,10 +88,7 @@ class TD_EXPORT EbpfClient final {
     std::atomic<uint64_t> nextId_{1};
     uint64_t nextSeq_ = 1;
     uint32_t nextSlot_ = 0;
-    int policyPreset_ = 0;
-    std::vector<std::string> policyKeys_;
-    uint32_t keymapDefault_ = 0U;
-    uint32_t keymapLayout_ = 0U;
+    uint32_t keymapDefault_ = TD_EBPF_KEYMAP_ANSI24;
     std::vector<std::pair<std::string, uint8_t>> keymapApps_;
     std::atomic<pid_t> spawnedPid_{0};
 };

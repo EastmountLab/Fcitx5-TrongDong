@@ -106,10 +106,6 @@ void Addon::setConfig(const RawConfig& conf) {
         lexicon->remove("EditedDictionaryFor");
         lexicon->remove("EditedDictionaryWords");
     }
-#if TD_WITH_EBPF
-    if (const auto ebpf = main.get("Ebpf"))
-        ebpf->remove("EbpfRebindKeys");
-#endif
 #if TD_ANDROID_CONFIG
     if (!loadAndroidEditors(main))
         return;
@@ -139,16 +135,13 @@ bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
         return false;
 #if TD_WITH_EBPF
     auto& client = td::EbpfClient::instance();
-    client.setRebindPolicy(static_cast<int>(*settings_.ebpf->ebpfRebindPreset),
-                           *settings_.ebpf->ebpfRebindKeys);
     std::vector<std::pair<std::string, uint8_t>> keymapApps;
     for (const auto& [id, pref] : td::appProfiles(*engine_)) {
         if (pref.keymap)
             keymapApps.emplace_back(id, *pref.keymap);
     }
     const auto configured = *settings_.ebpf->ebpfKeymap;
-    const uint32_t layout = *settings_.ebpf->keymapLayout == config::KeymapLayout::Hybrid ? 1U : 0U;
-    client.setKeymapPolicy(static_cast<uint32_t>(configured), keymapApps, layout);
+    client.setKeymapPolicy(static_cast<uint32_t>(configured), keymapApps);
     syncEbpf();
 #endif
     updateAllModeActions();
@@ -170,13 +163,6 @@ bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
 }
 
 #if TD_WITH_EBPF
-config::EbpfKeymap Addon::requestedKeymap(std::string_view app) const {
-    const auto& profiles = td::appProfiles(*engine_);
-    if (const auto it = profiles.find(app); it != profiles.end() && it->second.keymap)
-        return static_cast<config::EbpfKeymap>(*it->second.keymap);
-    return *settings_.ebpf->ebpfKeymap;
-}
-
 void Addon::syncEbpf() {
     const bool active = td::ebpfConfigured(*engine_);
     if (active == ebpfActive_)

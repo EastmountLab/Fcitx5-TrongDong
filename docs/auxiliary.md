@@ -18,8 +18,16 @@ Fcitx configtool hiển thị các nhóm **Typing**, **Output**, **Shortcuts**,
 **Dictionary and macros** và **Appearance**. Bản đầy đủ có thêm
 nhóm **eBPF**, kể cả trong từng hồ sơ ứng dụng.
 Trong `trongdong.conf`, các khóa nằm dưới nhóm tương ứng, như `Typing/InputMethod`,
-`Output/Mode`, `Lexicon/DictionaryPath` và `Ebpf/KeymapLayout`.
-`KeymapLayout` chọn **Separate** (mỗi ứng dụng chỉ nhận đúng keymap Extended hoặc Rebind) hoặc **Hybrid** (keymap có cả hai). Khi chưa xác định được app id, daemon dùng keymap Hybrid làm mặc định.
+`Output/Mode`, `Lexicon/DictionaryPath` và `Ebpf/EbpfKeymap`.
+Mỗi ứng dụng nhận một sơ đồ phím theo hồ sơ của nó. ANSI24 là mặc định. Mở lại ứng dụng sau khi đổi sơ đồ phím.
+
+Bản eBPF cài `datadir/trongdong/keymaps.conf` từ `data/keymaps.conf`. Mỗi
+section là một preset. Dòng `key <evdev> <kiểu> <các mức>` khai báo theo thứ
+tự mức XKB; `-` là ô trống. `letter8` giữ nguyên hai mức US thường/Shift,
+`four` là bốn mức trực tiếp, `dead4` có luật Caps Lock phù hợp với phím dấu,
+`level3` đặt phím chuyển lớp. `append unicode` nối bộ ký tự Unicode chung
+sau mã XKB lớn nhất của keymap nền. Daemon đọc file một lần lúc khởi động.
+
 
 ## Ngôn ngữ giao diện
 
@@ -50,7 +58,7 @@ mặc định. Bản có eBPF thêm `fallback`, `keymap` và `erase`. Cột lạ
 khi đọc và không được giữ khi lưu lại.
 
 - **Keymap**: mặc định toàn cục ở `Ebpf/EbpfKeymap` (**Extended**). Có thể chọn
-  **Rebind** hoặc **Compose** (dùng keymap `vn(us)` và chuỗi XKB Compose).
+  **ANSI24**, **Compact** hoặc **Dead8**. ANSI24 dùng các lớp phụ trên US QWERTY; Dead8 dùng phím dấu.
   **Sửa phím dành riêng…** mở danh sách phím dựng sẵn; chọn **Nhập tên XKB**
   nếu phím cần dùng không có trong danh sách.
 - **Erase**: **Scalar** tính theo Unicode scalar, **Grapheme** tính theo cụm chữ

@@ -114,14 +114,9 @@ EbpfKeyboard::EbpfKeyboard() = default;
 
 EbpfKeyboard::~EbpfKeyboard() { shutdown(); }
 
-void EbpfKeyboard::setRebindPolicy(int preset, const std::vector<std::string>& keys) {
-    EbpfFdSource::instance().setRebindPolicy(preset, keys);
-}
-
 void EbpfKeyboard::setKeymapPolicy(uint32_t defaultMode,
-                                   const std::vector<std::pair<std::string, uint8_t>>& apps,
-                                   uint32_t layout) {
-    EbpfFdSource::instance().setKeymapPolicy(defaultMode, apps, layout);
+                                   const std::vector<std::pair<std::string, uint8_t>>& apps) {
+    EbpfFdSource::instance().setKeymapPolicy(defaultMode, apps);
 }
 
 uint8_t EbpfKeyboard::keymapModeFor(uint64_t clientInode) {
@@ -288,7 +283,7 @@ bool EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string te
     if (!capture(work))
         return false;
     work.keymapMode =
-        keymapMode == 2U ? 2U : (keymapMode == 1U ? 1U : keymapModeFor(work.wl.clientInode));
+        static_cast<uint8_t>(keymapMode >= 1U && keymapMode <= 3U ? keymapMode : keymapModeFor(work.wl.clientInode));
     {
         std::scoped_lock lock(mutex_);
         if (stopped_)
@@ -398,29 +393,48 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
     // keycodes dynamically) would need a fresh wl_keyboard.keymap event
     // per new codepoint, which cannot be delivered reliably (the client's
     // control buffer has no room for another SCM_RIGHTS fd).
-    if (!work.text.empty() && !keymapReady) {
-        TD_WARN("ebpf: keymap was not installed; cannot type text");
+    auto rejectMapping = [&] {
+        rejectedBeforeSend = observer.stillFocused(work.wl);
+        TD_WARN("ebpf: installed keymap cannot represent requested edit; no keys sent");
         return false;
-    }
-    std::vector<uint32_t> composeKeys;
-    if (work.keymapMode == 2U) {
-        if (!composeKeysyms(work.text, composeKeys) || composeKeys.empty()) {
-            TD_WARN("ebpf: compose cannot represent requested text");
-            return false;
+    };
+    if (!work.text.empty() && (!keymapReady || fdSource.keymapMode(work.wl.clientInode) != work.keymapMode))
+        return rejectMapping();
+
+    std::vector<ComposeKey> textKeys;
+    const auto lookup = [&](uint32_t cp, bool preferExtended) {
+        uint32_t evdev = 0;
+        int mods = 0;
+        fdSource.asciiLookup(work.wl.clientInode, cp, evdev, mods);
+        if (evdev != 0U)
+            return ComposeKey{evdev, static_cast<uint32_t>(mods)};
+        const int index = td_ebpf_unicode_index(cp);
+        if (preferExtended && keymapBase != 0U && index >= 0)
+            return ComposeKey{keymapBase - 8U + static_cast<uint32_t>(index), 0};
+        evdev = fdSource.rebindLookup(work.wl.clientInode, cp, &mods);
+        if (evdev != 0U)
+            return ComposeKey{evdev, static_cast<uint32_t>(mods)};
+        if (keymapBase != 0U && index >= 0)
+            return ComposeKey{keymapBase - 8U + static_cast<uint32_t>(index), 0};
+        return ComposeKey{};
+    };
+    for (const uint32_t cp : work.text) {
+        const auto direct = lookup(cp, work.keymapMode == 0U);
+        if (direct.keycode != 0U) {
+            textKeys.push_back(direct);
+            continue;
         }
-        const auto& compose = composeKeymap();
-        for (const uint32_t sym : composeKeys) {
-            if (!compose.keys.contains(sym)) {
-                TD_WARN("ebpf: compose keymap lacks keysym " + std::to_string(sym));
-                return false;
-            }
-        }
-    } else {
-        for (const char32_t codepoint : work.text) {
-            if (td_ebpf_unicode_index(static_cast<uint32_t>(codepoint)) < 0) {
-                TD_WARN("ebpf: keymap cannot represent requested character");
-                return false;
-            }
+        if (work.keymapMode != 2U)
+            return rejectMapping();
+        const char32_t letter = static_cast<char32_t>(cp);
+        std::vector<uint32_t> symbols;
+        if (!composeKeysyms(std::u32string_view(&letter, 1), symbols) || symbols.empty())
+            return rejectMapping();
+        for (const auto symbol : symbols) {
+            const auto key = lookup(composeSymbolScalar(symbol), false);
+            if (key.keycode == 0U)
+                return rejectMapping();
+            textKeys.push_back(key);
         }
     }
 
@@ -439,7 +453,7 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
     // before its modifier state.
     std::vector<unsigned char> burst;
     std::vector<size_t> keyEnds;
-    const size_t keyCount = work.keymapMode == 2U ? composeKeys.size() : work.text.size();
+    const size_t keyCount = textKeys.size();
     burst.reserve((work.count + keyCount) * (2 * kWaylandKeyEventBytes) + 28U + keyCount * 28U +
                   64U);
     keyEnds.reserve(work.count + keyCount);
@@ -471,72 +485,8 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
     };
     for (size_t i = 0; i < work.count; ++i)
         appendKey(KEY_BACKSPACE, 0U);
-    if (work.keymapMode == 2U) {
-        const auto& compose = composeKeymap();
-        for (const uint32_t sym : composeKeys) {
-            const auto it = compose.keys.find(sym);
-            if (it == compose.keys.end()) {
-                TD_WARN("ebpf: compose keymap lacks keysym " + std::to_string(sym));
-                return false;
-            }
-            TD_DEBUG("ebpf: compose keysym=" + std::to_string(sym) +
-                     " evdev=" + std::to_string(it->second.keycode) +
-                     " mods=" + std::to_string(it->second.mods));
-            appendKey(it->second.keycode, it->second.mods);
-        }
-    } else
-        for (const char32_t codepoint : work.text) {
-            // ASCII is typable through the stock keymap: clients that ignore
-            // keycodes outside their built-in evdev table (Chromium) still
-            // accept these. The keycode and shift level come from the active
-            // keymap (recorded when the daemon extended it), not a fixed table.
-            uint32_t asciiEvdev = 0;
-            int asciiShift = 0;
-            fdSource.asciiLookup(work.wl.clientInode, static_cast<uint32_t>(codepoint), asciiEvdev,
-                                 asciiShift);
-            if (asciiEvdev != 0U) {
-                TD_DEBUG("ebpf: key U+" + std::to_string(static_cast<uint32_t>(codepoint)) +
-                         " ascii evdev=" + std::to_string(asciiEvdev) +
-                         " shift=" + std::to_string(asciiShift));
-                appendKey(asciiEvdev, asciiShift != 0 ? 1U : 0U);
-                continue;
-            }
-            const int index = td_ebpf_unicode_index(static_cast<uint32_t>(codepoint));
-            if (index < 0) {
-                TD_WARN("ebpf: keymap cannot represent requested character");
-                return false;
-            }
-            // Clients that ignore keycodes beyond their built-in evdev table
-            // (Chromium) accept the rebound in-range codes instead; the
-            // rebound key's level-2 (Shift) carries the uppercase form.
-            int rebindShift = 0;
-            const uint32_t rebindEvdev = fdSource.rebindLookup(
-                work.wl.clientInode, static_cast<uint32_t>(codepoint), &rebindShift);
-            // Extended keycodes work for most Wayland clients.  Clients that
-            // ignore keycodes outside their own table (Chromium/Electron) can
-            // opt into the rebind keymap per application.
-            if (work.keymapMode != 1U && keymapBase != 0U && index >= 0) {
-                TD_DEBUG("ebpf: key U+" + std::to_string(static_cast<uint32_t>(codepoint)) +
-                         " extended evdev=" +
-                         std::to_string(keymapBase - 8U + static_cast<uint32_t>(index)));
-                appendKey(keymapBase - 8U + static_cast<uint32_t>(index), 0U);
-                continue;
-            }
-            if (rebindEvdev != 0U) {
-                TD_DEBUG("ebpf: key U+" + std::to_string(static_cast<uint32_t>(codepoint)) +
-                         " rebind evdev=" + std::to_string(rebindEvdev) +
-                         " shift=" + std::to_string(rebindShift));
-                appendKey(rebindEvdev, rebindShift != 0 ? 1U : 0U);
-                continue;
-            }
-            if (keymapBase != 0U && index >= 0) {
-                TD_DEBUG("ebpf: key U+" + std::to_string(static_cast<uint32_t>(codepoint)) +
-                         " extended evdev=" +
-                         std::to_string(keymapBase - 8U + static_cast<uint32_t>(index)));
-                appendKey(keymapBase - 8U + static_cast<uint32_t>(index), 0U);
-                continue;
-            }
-        }
+    for (const auto& key : textKeys)
+        appendKey(key.keycode, key.mods);
     // Send in bounded chunks: one verdict per chunk, retried only when the
     // kernel counter shows the chunk was not delivered.
     auto partialApplied = [&keyEnds](size_t bytes) {

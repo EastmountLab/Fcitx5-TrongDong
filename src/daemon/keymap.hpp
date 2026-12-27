@@ -60,9 +60,21 @@ namespace td {
         std::string text;
         std::unordered_map<uint32_t, ComposeKey> keys;
     };
-    // Builds the vn(us) keymap used by Compose mode and a keysym -> keycode
-    // lookup for injecting XKB Compose sequences.
-    const ComposeKeymap& composeKeymap();
+    enum class KeyType { Two, Four, DeadFour, LetterEight, Level3 };
+    struct KeymapSlot {
+        uint32_t evdev = 0;
+        KeyType type = KeyType::Two;
+        std::vector<std::string> levels;
+    };
+    struct KeymapPreset {
+        std::string name;
+        std::vector<KeymapSlot> slots;
+        bool appendUnicode = false;
+    };
+    std::optional<std::vector<KeymapPreset>> parseKeymapPresets(std::string_view text);
+    // keys is indexed by Unicode scalar, or by the XKB keysym for a dead key.
+    ComposeKeymap buildKeymapOverlay(std::string_view stock, std::span<const KeymapPreset* const> presets);
+    uint32_t composeSymbolScalar(uint32_t symbol);
     // Converts committed UTF-8 text into XKB Compose keysyms (BronzeCore
     // XKB_COMPOSE encoder). Returns false when a character cannot be encoded.
     bool composeKeysyms(std::u32string_view text, std::vector<uint32_t>& keysyms);

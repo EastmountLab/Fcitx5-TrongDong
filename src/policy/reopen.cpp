@@ -174,7 +174,6 @@ bool transformWord(const TdEngine& e, const TdContext& c, const std::string& old
             (next.tone == previous.tone && !std::memcmp(next.c, previous.c, next.n)))
             return false; // This sequence isn't an in-place edit of this word.
     }
-    const bool nfd = outputNfd(c.codec, e.nfd);
     WordBuffer buffer{};
     std::string storage;
     const auto shown = renderCodec(c.codec, e.nfd, next, cfg, buffer, storage, buffer.size());

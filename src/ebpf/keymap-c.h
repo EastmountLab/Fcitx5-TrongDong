@@ -25,34 +25,11 @@ extern "C" {
 struct td_rebind_table {
     uint32_t codepoints[TD_EBPF_REBIND_COUNT];
     uint32_t evdevs[TD_EBPF_REBIND_COUNT];
-    /* 0 = the key's unshifted level, 1 = Shift. Uppercase codepoints share
-     * the key with their lowercase form and are produced with Shift. */
-    unsigned char shifts[TD_EBPF_REBIND_COUNT];
+    /* XKB depressed modifier mask; direct layouts can also use Level3. */
+    unsigned char mods[TD_EBPF_REBIND_COUNT];
 };
 
 int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base);
-
-/* Keymap-text helpers shared with the addon: locate a section's end and map
- * an xkb key name to its evdev code. */
-size_t td_keymap_section_end(const char* text, size_t len, const char* name);
-
-/* Builds the extended keymap with non-ASCII codepoints rebound onto in-range
- * keycodes and fills the rebind table. Same contract as add_unicode plus the
- * table. */
-#define TD_KEYMAP_MODE_HYBRID 0
-#define TD_KEYMAP_MODE_EXTENDED 1
-#define TD_KEYMAP_MODE_REBIND 2
-
-int td_keymap_build(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base, struct td_rebind_table* rebinds);
-int td_keymap_build_mode(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base, struct td_rebind_table* rebinds, int mode);
-
-/* Same as td_keymap_build but the sacrificed keys come from the user's
- * list of xkb key names (for example "I147"). NULL keys or a zero count
- * selects the automatic set. */
-int td_keymap_build_user(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base, struct td_rebind_table* rebinds, const char* const* keys,
-                            size_t keys_count);
-int td_keymap_build_user_mode(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base, struct td_rebind_table* rebinds, const char* const* keys,
-                            size_t keys_count, int mode);
 
 /* Looks up a rebound evdev keycode, 0 when the codepoint is not rebound. */
 uint32_t td_keymap_rebind_find(const struct td_rebind_table* table, uint32_t codepoint);

@@ -59,14 +59,12 @@ namespace td {
 
         // Rebound keycode for a non-ASCII codepoint (in-range, from the
         // client's extended keymap), 0 when the client has no rebind table.
-        uint32_t rebindLookup(uint64_t inode, uint32_t codepoint, int* shift = nullptr);
+        uint32_t rebindLookup(uint64_t inode, uint32_t codepoint, int* mods = nullptr);
         // Sacrifice policy: 0 = auto (media keys), 1 = media keys, 2 = function
         // keys, 3 = the custom list. The list names xkb keys ("I147").
-        void                  setRebindPolicy(int preset, const std::vector<std::string>& keys);
         void                  setKeymapPolicy(uint32_t                                            defaultMode,
-                                              const std::vector<std::pair<std::string, uint8_t>>& apps, uint32_t layout);
+                                              const std::vector<std::pair<std::string, uint8_t>>& apps);
         [[nodiscard]] uint8_t keymapModeForInode(uint64_t inode);
-        [[nodiscard]] uint8_t keymapVariantForInode(uint64_t inode);
         [[nodiscard]] bool    keymapReady(uint64_t inode);
         [[nodiscard]] uint8_t keymapMode(uint64_t inode);
         // Keymap extension is only performed while eBPF mode is active.
@@ -133,7 +131,6 @@ namespace td {
 
         void            run();
         void            initializeKeymapCache();
-        void            rebuildKeymapCacheLocked();
         bool            installKeymapForInode(uint64_t inode);
         bool            sendKeymapEvent(int fd, uint32_t objectId, const std::string& text);
         void            reapDeadTargets();
@@ -150,18 +147,13 @@ namespace td {
         std::unordered_map<uint64_t, td_rebind_table>  rebindTables_;
         std::unordered_map<uint64_t, KeymapConnection> keymapConnections_;
         std::unordered_map<uint64_t, PendingSend>      pendingSends_;
-        int                                            rebindPreset_ = 0;
-        std::vector<std::string>                       userRebindKeys_;
-        uint32_t                                       keymapDefault_ = 0;
-        uint32_t                                       keymapLayout_ = 0;
+        uint32_t                                       keymapDefault_ = TD_EBPF_KEYMAP_VARIANT_ANSI24;
         std::unordered_map<std::string, uint8_t>       keymapApps_;
         std::atomic<bool>                              active_{false};
         SocketRegistrar                                registrar_;
         SocketUnregistrar                              unregistrar_;
         uint64_t                                       clock_ = 0;
-        std::string                                    defaultStockKeymap_;
-        uint32_t                                       policyGeneration_ = 1;
-        std::array<CachedKeymap, 4>                    cachedKeymaps_{};
+        std::array<CachedKeymap, TD_EBPF_KEYMAP_VARIANT_COUNT>                    cachedKeymaps_{};
         bool                                           cacheReady_ = false;
     };
 

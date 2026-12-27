@@ -57,7 +57,6 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     Mode requestedMode(InputContext* ic);
     Lane effectiveLane(InputContext* ic);
 #if TD_WITH_EBPF
-    config::EbpfKeymap requestedKeymap(std::string_view app) const;
     void markDaemonAvailability(TdFrame&, const Context&);
 #endif
     void updateLane(InputContext& ic, Context& s, bool force = false);

@@ -40,8 +40,6 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     markDaemonAvailability(f, s);
     if (fallbackOnly)
         f.flags |= TD_DAEMON_UNAVAILABLE;
-    if (requestedKeymap(td::application(f)) == config::EbpfKeymap::Compose)
-        f.flags |= TD_COMPOSE_REPERTOIRE;
     const auto origin = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
 #endif
     TdPlan p;

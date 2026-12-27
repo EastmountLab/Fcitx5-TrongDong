@@ -36,10 +36,8 @@ namespace td {
         void cancelAll();
         // Sacrifice policy for non-ASCII typing: preset 0=auto, 1=media,
         // 2=function keys, 3=custom list of xkb key names.
-        void setRebindPolicy(int preset, const std::vector<std::string>& keys);
         void setKeymapPolicy(uint32_t defaultMode,
-                             const std::vector<std::pair<std::string, uint8_t>>& apps,
-                             uint32_t layout = 0U);
+                             const std::vector<std::pair<std::string, uint8_t>>& apps);
         void setActive(bool active);
         void shutdown();
 

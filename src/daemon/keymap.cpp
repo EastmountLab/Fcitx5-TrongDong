@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "keymap.hpp"
+#include <charconv>
+#include <sstream>
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <map>
+#include <cstring>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -294,16 +298,13 @@ struct XkbComposeApi {
     void* library = nullptr;
     void* (*contextNew)(int) = nullptr;
     void (*contextUnref)(void*) = nullptr;
-    void* (*keymapNewFromNames)(void*, const void*, int) = nullptr;
     void* (*keymapNewFromString)(void*, const char*, int, int) = nullptr;
     void (*keymapUnref)(void*) = nullptr;
-    char* (*getString)(void*, int) = nullptr;
-    uint32_t (*minKeycode)(void*) = nullptr;
-    uint32_t (*maxKeycode)(void*) = nullptr;
+    uint32_t (*toScalar)(uint32_t) = nullptr;
     uint32_t (*numLayouts)(void*, uint32_t) = nullptr;
     uint32_t (*numLevels)(void*, uint32_t, uint32_t) = nullptr;
     int (*getSyms)(void*, uint32_t, uint32_t, uint32_t, const uint32_t**) = nullptr;
-    int (*getMods)(void*, uint32_t, uint32_t, uint32_t, uint32_t*, size_t) = nullptr;
+    size_t (*getMods)(void*, uint32_t, uint32_t, uint32_t, uint32_t*, size_t) = nullptr;
     ~XkbComposeApi() { if (library) dlclose(library); }
 };
 const XkbComposeApi& xkbComposeApi() {
@@ -313,17 +314,14 @@ const XkbComposeApi& xkbComposeApi() {
         if (!a.library) return a;
         a.contextNew = reinterpret_cast<void* (*)(int)>(dlsym(a.library, "xkb_context_new"));
         a.contextUnref = reinterpret_cast<void (*)(void*)>(dlsym(a.library, "xkb_context_unref"));
-        a.keymapNewFromNames = reinterpret_cast<void* (*)(void*, const void*, int)>(dlsym(a.library, "xkb_keymap_new_from_names"));
         a.keymapNewFromString = reinterpret_cast<void* (*)(void*, const char*, int, int)>(dlsym(a.library, "xkb_keymap_new_from_string"));
         a.keymapUnref = reinterpret_cast<void (*)(void*)>(dlsym(a.library, "xkb_keymap_unref"));
-        a.getString = reinterpret_cast<char* (*)(void*, int)>(dlsym(a.library, "xkb_keymap_get_as_string"));
-        a.minKeycode = reinterpret_cast<uint32_t (*)(void*)>(dlsym(a.library, "xkb_keymap_min_keycode"));
-        a.maxKeycode = reinterpret_cast<uint32_t (*)(void*)>(dlsym(a.library, "xkb_keymap_max_keycode"));
+        a.toScalar = reinterpret_cast<uint32_t (*)(uint32_t)>(dlsym(a.library, "xkb_keysym_to_utf32"));
         a.numLayouts = reinterpret_cast<uint32_t (*)(void*, uint32_t)>(dlsym(a.library, "xkb_keymap_num_layouts_for_key"));
         a.numLevels = reinterpret_cast<uint32_t (*)(void*, uint32_t, uint32_t)>(dlsym(a.library, "xkb_keymap_num_levels_for_key"));
         a.getSyms = reinterpret_cast<int (*)(void*, uint32_t, uint32_t, uint32_t, const uint32_t**)>(dlsym(a.library, "xkb_keymap_key_get_syms_by_level"));
-        a.getMods = reinterpret_cast<int (*)(void*, uint32_t, uint32_t, uint32_t, uint32_t*, size_t)>(dlsym(a.library, "xkb_keymap_key_get_mods_for_level"));
-        if (!a.contextNew || !a.contextUnref || !a.keymapNewFromNames || !a.keymapUnref || !a.getString || !a.minKeycode || !a.maxKeycode || !a.numLayouts || !a.numLevels || !a.getSyms || !a.getMods) {
+        a.getMods = reinterpret_cast<size_t (*)(void*, uint32_t, uint32_t, uint32_t, uint32_t*, size_t)>(dlsym(a.library, "xkb_keymap_key_get_mods_for_level"));
+        if (!a.contextNew || !a.contextUnref || !a.keymapNewFromString || !a.toScalar || !a.keymapUnref || !a.numLayouts || !a.numLevels || !a.getSyms || !a.getMods) {
             dlclose(a.library);
             a.library = nullptr;
         }
@@ -346,47 +344,331 @@ bool isCombining(uint32_t cp) { return cp >= 0x0300U && cp <= 0x036FU; }
 bool isAsciiLetter(uint32_t cp) { return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z'); }
 } // namespace
 
-const ComposeKeymap& composeKeymap() {
-    static ComposeKeymap map = [] {
-        ComposeKeymap result;
-        const auto& api = xkbComposeApi();
-        if (!api.library) return result;
+uint32_t composeSymbolScalar(uint32_t symbol) {
+    const auto& api = xkbComposeApi();
+    const auto cp = api.library ? api.toScalar(symbol) : 0U;
+    return cp != 0U ? cp : symbol;
+}
+
+std::optional<std::vector<KeymapPreset>> parseKeymapPresets(std::string_view text) {
+    if (text.empty() || text.size() > 65536U)
+        return std::nullopt;
+    constexpr std::array<std::string_view, 4> presetNames{"extended", "ansi24", "compact", "dead8"};
+    constexpr std::array<std::string_view, 19> namedSymbols{
+        "abreve", "Abreve", "acircumflex", "Acircumflex", "ecircumflex", "Ecircumflex",
+        "ocircumflex", "Ocircumflex", "ohorn", "Ohorn", "uhorn", "Uhorn", "dstroke", "Dstroke",
+        "dead_grave", "dead_acute", "dead_hook", "dead_tilde", "dead_belowdot"
+    };
+    std::istringstream input{std::string(text)};
+    std::vector<KeymapPreset> result;
+    for (std::string line; std::getline(input, line);) {
+        if (const auto comment = line.find('#'); comment != line.npos)
+            line.resize(comment);
+        std::istringstream words(line);
+        std::string word, extra;
+        if (!(words >> word))
+            continue;
+        if (word.starts_with('[') && word.ends_with(']')) {
+            const auto name = word.substr(1, word.size() - 2);
+            if ((words >> extra) || std::ranges::find(presetNames, name) == presetNames.end() ||
+                std::ranges::any_of(result, [&](const auto& p) { return p.name == name; }))
+                return std::nullopt;
+            result.push_back({.name = name, .slots = {}, .appendUnicode = false});
+            continue;
+        }
+        if (result.empty())
+            return std::nullopt;
+        auto& preset = result.back();
+        if (word == "append") {
+            if (!(words >> word) || word != "unicode" || (words >> extra) ||
+                preset.appendUnicode || preset.name != "extended" || !preset.slots.empty())
+                return std::nullopt;
+            preset.appendUnicode = true;
+            continue;
+        }
+        std::string code, type;
+        if (word != "key" || preset.name == "extended" || !(words >> code >> type))
+            return std::nullopt;
+        KeymapSlot slot;
+        const auto [end, err] = std::from_chars(code.data(), code.data() + code.size(), slot.evdev);
+        if (err != std::errc{} || end != code.data() + code.size() || slot.evdev == 0U ||
+            slot.evdev > 767U ||
+            std::ranges::any_of(preset.slots, [&](const auto& s) { return s.evdev == slot.evdev; }))
+            return std::nullopt;
+        size_t count = 0;
+        if (type == "two") { slot.type = KeyType::Two; count = 2; }
+        else if (type == "four") { slot.type = KeyType::Four; count = 4; }
+        else if (type == "dead4") { slot.type = KeyType::DeadFour; count = 4; }
+        else if (type == "letter8") { slot.type = KeyType::LetterEight; count = 8; }
+        else if (type == "level3") { slot.type = KeyType::Level3; }
+        else return std::nullopt;
+        for (size_t i = 0; i < count; ++i) {
+            if (!(words >> word))
+                return std::nullopt;
+            if (word == "-") {
+                slot.levels.emplace_back();
+                continue;
+            }
+            const bool ascii = word.size() == 1U && isAsciiLetter(static_cast<unsigned char>(word[0]));
+            const bool unicode = word.size() >= 5U && word.size() <= 7U && word[0] == 'U' &&
+                std::ranges::all_of(std::string_view(word).substr(1), [](char ch) {
+                    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F');
+                });
+            if (!ascii && !unicode && std::ranges::find(namedSymbols, word) == namedSymbols.end())
+                return std::nullopt;
+            slot.levels.push_back(word);
+        }
+        if (words >> extra)
+            return std::nullopt;
+        if (slot.type == KeyType::LetterEight &&
+            (slot.levels[0].size() != 1 || slot.levels[1].size() != 1 ||
+             slot.levels[0][0] < 'a' || slot.levels[0][0] > 'z' ||
+             slot.levels[1][0] != slot.levels[0][0] - ('a' - 'A')))
+            return std::nullopt;
+        preset.slots.push_back(std::move(slot));
+    }
+    if (result.size() != presetNames.size() ||
+        std::ranges::any_of(result, [](const auto& p) { return p.slots.empty() && !p.appendUnicode; }))
+        return std::nullopt;
+    return result;
+}
+
+ComposeKeymap buildKeymapOverlay(std::string_view stock, std::span<const KeymapPreset* const> presets) {
+    constexpr std::array<uint32_t, 21> extraAnsi{
+        87, 88, 96, 97, 98, 99, 100, 102, 103, 104, 105, 106, 107, 108, 109,
+        110, 111, 119, 125, 126, 127
+    };
+    std::map<uint32_t, KeymapSlot> slots;
+    std::map<uint32_t, char> letters;
+    bool level3 = false;
+    for (const auto* preset : presets) {
+        for (const auto& slot : preset->slots) {
+            const bool ansi = slot.evdev <= 83 || std::ranges::find(extraAnsi, slot.evdev) != extraAnsi.end();
+            if ((slot.type == KeyType::LetterEight) != ansi || (slot.evdev >= 113 && slot.evdev <= 115))
+                return {};
+            if (slot.type == KeyType::LetterEight)
+                letters.emplace(slot.evdev, slot.levels[0][0]);
+            if (slot.type == KeyType::Four || slot.type == KeyType::DeadFour || slot.type == KeyType::Level3)
+                level3 = true;
+            auto [it, fresh] = slots.try_emplace(slot.evdev, slot);
+            if (!fresh && (it->second.type != slot.type || it->second.levels != slot.levels))
+                return {};
+        }
+    }
+    const auto syms = findSection(stock, kSymbolsSection);
+    const auto codes = findSection(stock, kKeycodesSection);
+    const auto& api = xkbComposeApi();
+    if (!syms.valid() || !codes.valid() || !api.library || slots.empty())
+        return {};
+    const auto declared = keycodeDeclarations(stock, codes);
+    if (!letters.empty()) {
+        const auto bindings = stock.substr(syms.begin, syms.end - syms.begin);
+        // The US map can reserve Mod3/5 for its virtual selector slots. Do
+        // not reuse either bit if the user assigned it to another key.
+        for (const auto& [modifier, allowed] :
+             {std::pair{"modifier_map Mod3 ", "<LVL5>"}, std::pair{"modifier_map Mod5 ", "<LVL3>"}}) {
+            for (size_t pos = 0; (pos = bindings.find(modifier, pos)) != std::string_view::npos;) {
+                const auto start = bindings.find('{', pos);
+                const auto end = bindings.find('}', pos);
+                if (start == std::string_view::npos || end == std::string_view::npos || end <= start)
+                    return {};
+                const auto content = bindings.substr(start + 1, end - start - 1);
+                const auto first = content.find_first_not_of(" \t\r\n");
+                const auto last = content.find_last_not_of(" \t\r\n");
+                if (first != std::string_view::npos && content.substr(first, last - first + 1) != allowed)
+                    return {};
+                pos = end + 1;
+            }
+        }
+        // This overlay reserves the ordinary US letter levels. Do not
+        // replace higher layers or non-QWERTY symbols on another layout.
         void* context = api.contextNew(0);
-        if (!context) return result;
-        struct RuleNames { const char* rules; const char* model; const char* layout; const char* variant; const char* options; };
-        const RuleNames names{nullptr, nullptr, "vn", "us", nullptr};
-        void* keymap = api.keymapNewFromNames(context, &names, 0);
-        if (!keymap) { api.contextUnref(context); return result; }
-        char* text = api.getString(keymap, 1);
-        if (text) { result.text.assign(text); std::free(text); }
-        const uint32_t min = api.minKeycode(keymap);
-        const uint32_t max = api.maxKeycode(keymap);
-        for (uint32_t code = min; code <= max; ++code) {
-            const uint32_t layouts = api.numLayouts(keymap, code);
-            for (uint32_t layout = 0; layout < layouts; ++layout) {
-                const uint32_t levels = api.numLevels(keymap, code, layout);
-                for (uint32_t level = 0; level < levels; ++level) {
-                    const uint32_t* syms = nullptr;
-                    const int count = api.getSyms(keymap, code, layout, level, &syms);
-                    if (count <= 0 || !syms) continue;
-                    uint32_t masks[8] = {0};
-                    const int maskCount = api.getMods(keymap, code, layout, level, masks, 8);
-                    const uint32_t mods = maskCount > 0 ? masks[0] : 0U;
-                    for (int i = 0; i < count; ++i) {
-                        const uint32_t sym = syms[i];
-                        if (sym == 0U) continue;
-                        auto it = result.keys.find(sym);
-                        if (it == result.keys.end() || popcount32(mods) < popcount32(it->second.mods))
-                            result.keys[sym] = ComposeKey{code >= 8U ? code - 8U : code, mods};
-                    }
+        if (!context)
+            return {};
+        const std::string original(stock);
+        void* map = api.keymapNewFromString(context, original.c_str(), 1, 0);
+        bool compatible = map != nullptr;
+        for (const auto& [evdev, lower] : letters) {
+            const uint32_t code = evdev + 8U;
+            if (!compatible || api.numLayouts(map, code) != 1U || api.numLevels(map, code, 0) != 2U) {
+                compatible = false;
+                break;
+            }
+            for (uint32_t level = 0; level < 2U; ++level) {
+                const uint32_t* syms = nullptr;
+                const auto expected = static_cast<uint32_t>(lower - (level == 1U ? 'a' - 'A' : 0));
+                if (api.getSyms(map, code, 0, level, &syms) != 1 || syms[0] != expected) {
+                    compatible = false;
+                    break;
                 }
             }
         }
-        api.keymapUnref(keymap);
+        // A physical AltGr/Level5 may be supplied by a compat action rather
+        // than listed in modifier_map. Reject those selectors on ANSI keys.
+        for (uint32_t evdev = 1; compatible && evdev <= 127; ++evdev) {
+            if (evdev > 83 && std::ranges::find(extraAnsi, evdev) == extraAnsi.end())
+                continue;
+            const uint32_t code = evdev + 8U;
+            const auto groups = api.numLayouts(map, code);
+            for (uint32_t group = 0; compatible && group < groups; ++group) {
+                const auto levels = api.numLevels(map, code, group);
+                for (uint32_t level = 0; level < levels; ++level) {
+                    const uint32_t* base = nullptr;
+                    const int count = api.getSyms(map, code, group, level, &base);
+                    for (int i = 0; i < count; ++i)
+                        if ((base[i] >= 0xfe03U && base[i] <= 0xfe05U) ||
+                            (base[i] >= 0xfe11U && base[i] <= 0xfe13U))
+                            compatible = false;
+                }
+            }
+        }
+        if (map)
+            api.keymapUnref(map);
         api.contextUnref(context);
-        return result;
-    }();
-    return map;
+        if (!compatible)
+            return {};
+    }
+
+    std::string symbols(stock.substr(syms.begin, syms.end - syms.begin));
+    std::string additions;
+    for (const auto& [evdev, slot] : slots) {
+        const auto it = std::ranges::find_if(declared, [evdev](const auto& entry) {
+            return entry.second == evdev + 8U;
+        });
+        if (it == declared.end())
+            return {};
+        const std::string name = "<" + std::string(it->first) + ">";
+        for (size_t pos = 0; pos < symbols.size();) {
+            const auto end = symbols.find('\n', pos);
+            const auto length = (end == std::string::npos ? symbols.size() : end) - pos;
+            const auto line = std::string_view(symbols).substr(pos, length);
+            const auto first = line.find_first_not_of(" \t");
+            const auto content = first == std::string_view::npos ? std::string_view{} : line.substr(first);
+            if (content.starts_with("modifier_map") && content.find(name) != std::string_view::npos)
+                return {};
+            if (content.starts_with("key ") && content.find(name) != std::string_view::npos && content.find(name) == content.find('<')) {
+                const auto open = symbols.find('{', pos + first);
+                if (open == std::string::npos)
+                    return {};
+                size_t close = open + 1;
+                unsigned depth = 1;
+                for (; close < symbols.size() && depth != 0; ++close) {
+                    if (symbols[close] == '{') ++depth;
+                    if (symbols[close] == '}') --depth;
+                }
+                const auto semi = symbols.find_first_not_of(" \t\r\n", close);
+                if (semi == std::string::npos || symbols[semi] != ';')
+                    return {};
+                symbols.erase(pos, semi + 1 - pos);
+                continue;
+            }
+            pos = end == std::string::npos ? symbols.size() : end + 1;
+        }
+        const bool selector = slot.type == KeyType::Level3;
+        const char* type = slot.type == KeyType::LetterEight ? "TD_ANSI24"
+                         : slot.type == KeyType::DeadFour ? "TD_DEAD8"
+                         : slot.type == KeyType::Four ? "TD_COMPACT"
+                         : selector ? "ONE_LEVEL" : "TWO_LEVEL";
+        additions += "\tkey " + name + " { type=\"" + type + "\", [ ";
+        if (selector) {
+            additions += "ISO_Level3_Shift ], actions[Group1]=[ SetMods(modifiers=Mod5) ] };\n";
+            additions += "\tmodifier_map Mod5 { " + name + " };\n";
+        } else {
+            for (size_t i = 0; i < slot.levels.size(); ++i) {
+                if (i != 0) additions += ", ";
+                additions += slot.levels[i].empty() ? "NoSymbol" : slot.levels[i];
+            }
+            additions += " ] };\n";
+        }
+    }
+    ComposeKeymap result;
+    result.text = std::string(stock.substr(0, syms.begin)) + symbols + additions + std::string(stock.substr(syms.end));
+    if (level3) {
+        const auto types = findSection(result.text, "xkb_types");
+        if (!types.valid())
+            return {};
+        result.text.insert(types.end, R"XKB(
+    type "TD_COMPACT" {
+        modifiers=Shift+Mod5;
+        map[Shift]=2;
+        map[Mod5]=3;
+        map[Shift+Mod5]=4;
+    };
+    type "TD_DEAD8" {
+        modifiers=Shift+Lock+Mod5;
+        map[Shift]=2;
+        map[Lock]=2;
+        map[Mod5]=3;
+        map[Shift+Mod5]=4;
+        map[Lock+Mod5]=3;
+        map[Shift+Lock+Mod5]=4;
+    };
+)XKB");
+    }
+    if (!letters.empty()) {
+        const auto types = findSection(result.text, "xkb_types");
+        if (!types.valid())
+            return {};
+        result.text.insert(types.end, R"XKB(
+    type "TD_ANSI24" {
+        modifiers=Shift+Lock+Mod3+Mod5;
+        map[Shift]=2;
+        map[Lock]=2;
+        map[Shift+Lock]=1;
+        map[Mod5]=3;
+        map[Lock+Mod5]=3;
+        map[Shift+Mod5]=4;
+        map[Shift+Lock+Mod5]=4;
+        map[Mod3]=5;
+        map[Lock+Mod3]=5;
+        map[Shift+Mod3]=6;
+        map[Shift+Lock+Mod3]=6;
+        map[Mod3+Mod5]=7;
+        map[Lock+Mod3+Mod5]=7;
+        map[Shift+Mod3+Mod5]=8;
+        map[Shift+Lock+Mod3+Mod5]=8;
+    };
+)XKB");
+    }
+    void* context = api.contextNew(0);
+    if (!context)
+        return {};
+    void* map = api.keymapNewFromString(context, result.text.c_str(), 1, 0);
+    if (!map) {
+        api.contextUnref(context);
+        return {};
+    }
+    auto insert = [&](uint32_t code, uint32_t level, bool slot) {
+        const uint32_t* values = nullptr;
+        if (api.getSyms(map, code, 0, level, &values) != 1 || values[0] == 0)
+            return;
+        const auto symbol = values[0];
+        const auto cp = api.toScalar(symbol);
+        const auto scalar = cp != 0 ? cp : symbol;
+        if (!slot && (cp < 32 || cp > 126))
+            return;
+        uint32_t masks[8]{};
+        if (api.getMods(map, code, 0, level, masks, 8) == 0)
+            return;
+        auto it = result.keys.find(scalar);
+        if (it == result.keys.end() || popcount32(masks[0]) < popcount32(it->second.mods))
+            result.keys[scalar] = {code - 8U, masks[0]};
+    };
+    for (const auto& [name, code] : declared) {
+        (void)name;
+        if (code < 8)
+            continue;
+        const auto it = slots.find(code - 8U);
+        if (it != slots.end() && it->second.type == KeyType::Level3)
+            continue;
+        const bool slot = it != slots.end();
+        const auto levels = api.numLevels(map, code, 0);
+        for (uint32_t level = 0; level < levels && (slot || level < 2U); ++level)
+            insert(code, level, slot);
+    }
+    api.keymapUnref(map);
+    api.contextUnref(context);
+    return result;
 }
 
 bool composeKeysyms(std::u32string_view text, std::vector<uint32_t>& keysyms) {

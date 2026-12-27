@@ -1001,8 +1001,10 @@ void appProfileCsv() {
         td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Rebind\n");
     CHECK(withKeymap.at("a").keymap == 1);
     CHECK(td::readAppProfiles(td::writeAppProfiles(withKeymap)) == withKeymap);
-    const auto compose = td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Compose\n");
+    const auto compose = td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Dead8\n");
     CHECK(compose.at("a").keymap == 2);
+    const auto compact = td::readAppProfiles("app_id,mode,encoding,fallback,keymap\na,,,,Compact\n");
+    CHECK(compact.at("a").keymap == 3);
     CHECK(td::readAppProfiles(td::writeAppProfiles(compose)) == compose);
     const auto withErase =
         td::readAppProfiles("app_id,mode,encoding,fallback,keymap,erase\na,,,,,Scalar\n");

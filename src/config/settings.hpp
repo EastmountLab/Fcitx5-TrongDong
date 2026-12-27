@@ -7,7 +7,6 @@
 #include "app_profile.hpp"
 #include "android/editors.hpp"
 #include "custom_keymap.hpp"
-#include "dedicated_keys.hpp"
 #include "dictionary_editor.hpp"
 #include "lexicon_editor.hpp"
 #include "localized_option.hpp"
@@ -73,11 +72,8 @@ FCITX_CONFIG_ENUM_NAME(Restore, "Off", "OnCommit", "Immediate")
 enum class SyllableHandling { Off, FreeMarking, AutoSegment };
 FCITX_CONFIG_ENUM_NAME(SyllableHandling, "Off", "Free Marking", "Auto Segment")
 #if TD_WITH_EBPF
-enum class EbpfRebindPreset { Auto, MediaKeys, FunctionKeys, Custom };
-FCITX_CONFIG_ENUM_NAME(EbpfRebindPreset, "Auto (media keys)", "Media keys", "Function keys",
-                       "Custom list")
-enum class EbpfKeymap { Extended, Rebind, Compose };
-FCITX_CONFIG_ENUM_NAME(EbpfKeymap, "Extended keycodes", "Rebound keys", "Compose")
+enum class EbpfKeymap { Extended, Ansi24, Dead8, Compact };
+FCITX_CONFIG_ENUM_NAME(EbpfKeymap, "Extended keycodes", "ANSI24", "Dead8", "Compact")
 #endif
 
 using ui::Language;
@@ -209,37 +205,13 @@ FCITX_CONFIGURATION(
 #undef TD_LEXICON_DESKTOP_FIELDS
 
 #if TD_WITH_EBPF
-enum class KeymapLayout { Separate, Hybrid };
-FCITX_CONFIG_ENUM_NAME(KeymapLayout, "Separate", "Hybrid")
-
-struct KeymapLayoutAnnotation : EnumAnnotation {
-    void dumpDescription(fcitx::RawConfig& config) const {
-        EnumAnnotation::dumpDescription(config);
-        fcitx::ToolTipAnnotation{
-            "Saved preference. Separate: choose the right keymap per application. Restart the app after "
-            "changing its keymap to make sure it picks up the new one. "
-            "Hybrid: switching between Extended and Rebind needs no app restart, "
-            "but some special-function keys not found on standard keyboards stay rebound."}
-            .dumpDescription(config);
-    }
-};
-
 FCITX_CONFIGURATION(
     EbpfSettings,
     KeyListOption ebpfKey{this, "EbpfKey", "Select eBPF preference", {}, KeyListConstrain()};
-    OptionWithAnnotation<EbpfRebindPreset, EnumAnnotation> ebpfRebindPreset{
-        this, "EbpfRebindPreset", "eBPF sacrificed keys", EbpfRebindPreset::Auto};
     OptionWithAnnotation<EbpfKeymap, EnumAnnotation> ebpfKeymap{
-        this, "EbpfKeymap", "eBPF Wayland keymap", EbpfKeymap::Extended};
-    fcitx::HiddenOption<std::vector<std::string>> ebpfRebindKeys{
-        this, "EbpfRebindKeys", "", {}};
-    fcitx::SubConfigOption editDedicatedKeys{
-        this, "EditDedicatedKeys", ui::translate(ui::schemaLanguage(), "Edit dedicated keys…"),
-        dedicatedKeysUri};
+        this, "EbpfKeymap", "eBPF Wayland keymap", EbpfKeymap::Ansi24};
     OptionWithAnnotation<Fallback, EnumAnnotation> fallback{
-        this, "DefaultFallback", "Default fallback when eBPF is unavailable", Fallback::Preedit};
-    OptionWithAnnotation<KeymapLayout, KeymapLayoutAnnotation> keymapLayout{
-        this, "KeymapLayout", "Keymap layout", KeymapLayout::Separate};);
+        this, "DefaultFallback", "Default fallback when eBPF is unavailable", Fallback::Preedit};);
 #define TD_OPTIONAL_GROUP Option<EbpfSettings> ebpf{this, "Ebpf", "eBPF"};
 #else
 #define TD_OPTIONAL_GROUP

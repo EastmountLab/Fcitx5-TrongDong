@@ -193,18 +193,6 @@ int main(int argc, char** argv) {
             std::memcpy(&snapshot, &region->policy, sizeof(snapshot));
             const uint32_t verify = __atomic_load_n(&region->control.policy_seq, __ATOMIC_ACQUIRE);
             if (verify == policySeq) {
-                const uint32_t count =
-                    std::min<uint32_t>(snapshot.key_count, TD_EBPF_SHM_POLICY_KEYS_MAX);
-                std::vector<std::string> keys;
-                keys.reserve(count);
-                for (uint32_t i = 0; i < count; ++i) {
-                    char key[TD_EBPF_SHM_POLICY_KEY_LEN];
-                    std::memcpy(key, snapshot.keys[i], sizeof(key));
-                    key[sizeof(key) - 1] = '\0';
-                    if (key[0] != '\0')
-                        keys.emplace_back(key);
-                }
-                keyboard.setRebindPolicy(static_cast<int>(snapshot.preset), keys);
                 const uint32_t appCount = std::min<uint32_t>(snapshot.keymap_app_count, TD_EBPF_SHM_KEYMAP_APPS_MAX);
                 std::vector<std::pair<std::string, uint8_t>> keymapApps;
                 keymapApps.reserve(appCount);
@@ -215,7 +203,7 @@ int main(int argc, char** argv) {
                     if (app[0] != '\0')
                         keymapApps.emplace_back(app, snapshot.keymap_modes[i]);
                 }
-                keyboard.setKeymapPolicy(snapshot.keymap_default, keymapApps, snapshot.keymap_layout);
+                keyboard.setKeymapPolicy(snapshot.keymap_default, keymapApps);
                 lastPolicySeq = policySeq;
             }
         }

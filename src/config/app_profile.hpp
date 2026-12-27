@@ -49,8 +49,8 @@ FCITX_CONFIG_ENUM_NAME(ProfileEncoding, "Default", "Unicode", "TCVN3", "VNI Wind
 enum class ProfileFallback : uint8_t { Default, Passthrough, Preedit, Surrounding };
 FCITX_CONFIG_ENUM_NAME(ProfileFallback, "Default", "Passthrough", "Preedit", "Surrounding")
 
-enum class ProfileKeymap : uint8_t { Default, Extended, Rebind, Compose };
-FCITX_CONFIG_ENUM_NAME(ProfileKeymap, "Default", "Extended", "Rebind", "Compose")
+enum class ProfileKeymap : uint8_t { Default, Extended, Ansi24, Dead8, Compact };
+FCITX_CONFIG_ENUM_NAME(ProfileKeymap, "Default", "Extended", "ANSI24", "Dead8", "Compact")
 
 enum class ProfileErase : uint8_t { Default, Scalar, Grapheme };
 FCITX_CONFIG_ENUM_NAME(ProfileErase, "Default", "Scalar", "Grapheme")

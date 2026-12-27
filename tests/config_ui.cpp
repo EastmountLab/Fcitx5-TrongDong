@@ -20,7 +20,7 @@
     } while (false)
 
 using fcitx::RawConfig;
-using td::config::KeymapLayout;
+using td::config::EbpfKeymap;
 using td::config::Settings;
 
 static bool valueIs(const RawConfig& config, const std::string& path, std::string_view expected) {
@@ -30,7 +30,7 @@ static bool valueIs(const RawConfig& config, const std::string& path, std::strin
 
 int main() {
     Settings settings;
-    CHECK(*settings.ebpf->keymapLayout == KeymapLayout::Separate);
+    CHECK(*settings.ebpf->ebpfKeymap == EbpfKeymap::Ansi24);
     RawConfig description;
     settings.dumpDescription(description);
     CHECK(valueIs(description, "Settings/Ebpf/Type", "Ebpf$EbpfSettings"));
@@ -47,39 +47,26 @@ int main() {
     CHECK(valueIs(profilesSchema, "AppProfiles$AppProfile/Ebpf/Type", "AppProfiles$Ebpf$EbpfProfile"));
     CHECK(valueIs(profilesSchema, "AppProfiles$AppProfile/Typing/Type", "AppProfiles$Typing$AppTypingProfile"));
     CHECK(valueIs(profilesSchema, "AppProfiles$Typing$AppTypingProfile/Restore/Enum/0", "Default"));
-    CHECK(valueIs(description, "Ebpf$EbpfSettings/KeymapLayout/Enum/0", "Separate"));
-    CHECK(valueIs(description, "Ebpf$EbpfSettings/KeymapLayout/Enum/1", "Hybrid"));
-    const auto* tooltip = description.valueByPath("Ebpf$EbpfSettings/KeymapLayout/Tooltip");
-    CHECK(tooltip && tooltip->find("Restart the app") != tooltip->npos &&
-          tooltip->find("no app restart") != tooltip->npos &&
-          tooltip->find("stay rebound") != tooltip->npos);
+    CHECK(!description.get("Ebpf$EbpfSettings/KeymapLayout"));
+    CHECK(valueIs(description, "Ebpf$EbpfSettings/EbpfKeymap/Enum/3", "Compact"));
 
     {
         const td::ui::SchemaLanguageScope scope(td::ui::Language::Vi);
         Settings vietnamese;
         RawConfig schema;
         vietnamese.dumpDescription(schema);
-        CHECK(valueIs(schema, "Ebpf$EbpfSettings/KeymapLayout/Enum/0", "Separate"));
-        CHECK(valueIs(schema, "Ebpf$EbpfSettings/KeymapLayout/EnumI18n/0", "Tách riêng"));
         RawConfig viProfiles;
         td::config::AppProfilesSettings().dumpDescription(viProfiles);
         CHECK(valueIs(viProfiles, "AppProfiles$Ebpf$EbpfProfile/Erase/EnumI18n/2", "Cả cụm chữ"));
-        RawConfig dedicated;
-        td::config::DedicatedKeysSettings().dumpDescription(dedicated);
-        CHECK(valueIs(dedicated, "Entries$DedicatedKeyRow/Key/EnumI18n/13", "Tắt tiếng"));
-        const auto* viTooltip = schema.valueByPath("Ebpf$EbpfSettings/KeymapLayout/Tooltip");
-        CHECK(viTooltip && viTooltip->starts_with("Tách riêng:"));
+        CHECK(!schema.get("Ebpf$EbpfSettings/KeymapLayout"));
     }
-
-    const std::vector<std::string> keys{"FK01", "MUTE", "OTHER"};
-    CHECK(td::config::dedicatedKeyNames(td::config::dedicatedKeyRows(keys)) == keys);
 
     const auto newEngine = [] {
         return std::unique_ptr<TdEngine, decltype(&td_engine_free)>(td_engine_new(), td_engine_free);
     };
     auto engine = newEngine();
     RawConfig change;
-    change.setValueByPath("Ebpf/KeymapLayout", "Hybrid");
+    change.setValueByPath("Ebpf/EbpfKeymap", "Compact");
     change.setValueByPath("Typing/InputMethod", "VNI");
     change.setValueByPath("AppProfiles/0/AppId", "fixture");
     change.setValueByPath("AppProfiles/0/Ebpf/Fallback", "Surrounding");
@@ -87,12 +74,12 @@ int main() {
     change.setValueByPath("AppProfiles/0/Typing/Suggestions", "On");
     change.setValueByPath("AppProfiles/0/Typing/Restore", "OnCommit");
     CHECK(td::config::applySettings(settings, engine.get(), change, true));
-    CHECK(*settings.ebpf->keymapLayout == KeymapLayout::Hybrid);
     CHECK(td::config::saveSettings(settings, td::appProfiles(*engine)));
 
     RawConfig ini;
     fcitx::readAsIni(ini, td::config::configPath);
-    CHECK(valueIs(ini, "Ebpf/KeymapLayout", "Hybrid"));
+    CHECK(valueIs(ini, "Ebpf/EbpfKeymap", "Compact"));
+    CHECK(!ini.get("Ebpf/KeymapLayout"));
     CHECK(!ini.get("AppProfiles"));
     CHECK(td::config::restoreProfiles(ini));
     Settings restored;
@@ -101,7 +88,6 @@ int main() {
 
     RawConfig current;
     restored.save(current);
-    CHECK(valueIs(current, "Ebpf/KeymapLayout", "Hybrid"));
     CHECK(valueIs(current, "Typing/InputMethod", "VNI"));
     CHECK(valueIs(current, "AppProfiles/0/Ebpf/Fallback", "Surrounding"));
     CHECK(valueIs(current, "AppProfiles/0/Typing/MacrosAuto", "Off"));
@@ -109,15 +95,14 @@ int main() {
     CHECK(valueIs(current, "AppProfiles/0/Typing/Restore", "OnCommit"));
 
     RawConfig partial;
-    partial.setValueByPath("Ebpf/KeymapLayout", "Separate");
+    partial.setValueByPath("Ebpf/EbpfKeymap", "Rebound keys");
     CHECK(td::config::applySettings(restored, restoredEngine.get(), partial, true));
-    CHECK(*restored.ebpf->keymapLayout == KeymapLayout::Separate);
     CHECK(td::config::saveSettings(restored, td::appProfiles(*restoredEngine)));
     RawConfig saved;
     fcitx::readAsIni(saved, td::config::configPath);
     CHECK(*restored.typing->map == td::config::Map::VNI);
     Settings defaults;
     defaults.load(saved, true);
-    CHECK(*defaults.ebpf->keymapLayout == KeymapLayout::Separate);
+    CHECK(*defaults.ebpf->ebpfKeymap == EbpfKeymap::Ansi24);
     CHECK(*defaults.typing->map == td::config::Map::VNI);
 }
