@@ -118,6 +118,11 @@ private:
     const char* frontend_;
 };
 
+template <typename T>
+constexpr bool hasCustomModePopup = requires(T& instance, InputContext* context, const std::string& message) {
+    instance.showCustomInputMethodInformation(context, message);
+};
+
 template <typename Panel> std::string modePopup(const Panel& panel) {
     if constexpr (requires { panel.overlayMessage(); })
         return panel.overlayMessage().toString();
@@ -1158,7 +1163,8 @@ int main(int argc,char **argv) {
     CHECK(std::find(unidentified.begin(), unidentified.end(), fallback) == unidentified.end());
     CHECK(globalFallback->menu()->actions().size() == 3 && fallback->menu()->actions().size() == 4);
     CHECK(mode->shortText(&noSur)=="Mode: eBPF → Preedit");
-    CHECK(modePopup(noSur.inputPanel())=="Mode: eBPF → Preedit");
+    if constexpr (hasCustomModePopup<Instance>)
+        CHECK(modePopup(noSur.inputPanel())=="Mode: eBPF → Preedit");
     CHECK(mode->longText(&noSur).find("eBPF")!=std::string::npos);
     preedit->activate(&a); // stale menu activation must not change preference
     CHECK(ebpf->isChecked(&noSur));
@@ -1288,7 +1294,8 @@ int main(int argc,char **argv) {
     r.unfocus(verified);
 #else
     CHECK(preedit->isChecked(&noSur));
-    CHECK(modePopup(noSur.inputPanel())=="Mode: Preedit");
+    if constexpr (hasCustomModePopup<Instance>)
+        CHECK(modePopup(noSur.inputPanel())=="Mode: Preedit");
     CHECK(r.key(noSur,FcitxKey_a) && r.key(noSur,FcitxKey_s) && noSur.preedit()=="á");
     r.unfocus(noSur);
     Client appA(instance,true,"mode-a"), appB(instance,true,"mode-b");

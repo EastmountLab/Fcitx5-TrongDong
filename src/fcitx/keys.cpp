@@ -16,6 +16,14 @@ using namespace fcitx;
 
 void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
     auto& ic = *e.inputContext();
+namespace {
+template <typename T>
+void showStatus(T& instance, InputContext& context, const std::string& message) {
+    if constexpr (requires { instance.showCustomInputMethodInformation(&context, message); })
+        instance.showCustomInputMethodInformation(&context, message);
+}
+} // namespace
+
     const auto key = e.key();
     if (!ic.hasFocus() || e.isRelease() || key.isModifier()) {
         return;
@@ -59,7 +67,7 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
         clear(ic, s);
         updateLane(ic, s, true);
         if (canEdit(ic, s) && requestedMode(&ic) == Mode::Ebpf)
-            instance_->showCustomInputMethodInformation(&ic, label("Trống Đồng: daemon disconnected"));
+            showStatus(*instance_, ic, label("Trống Đồng: daemon disconnected"));
     }
 #endif
     const auto k = translateKey(key, s.hasSuggestions);
@@ -112,7 +120,7 @@ bool Addon::handleShortcut(KeyEvent& e, Context& s) {
     }
     if (mode) {
         if (!repeat && setMode(&ic, *mode) && *mode == TD_MODE_CYCLE && ic.hasFocus()) {
-            instance_->showCustomInputMethodInformation(&ic, modeAction_.shortText(&ic));
+            showStatus(*instance_, ic, modeAction_.shortText(&ic));
         }
         e.filterAndAccept();
         return true;

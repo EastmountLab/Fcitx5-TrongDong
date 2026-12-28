@@ -7,7 +7,7 @@ is_android = host_machine.system() == 'android'
 if is_android
   subdir('android')
 else
-  fcitx = dependency('Fcitx5Core', version: '>=5.1.11', required: get_option('fcitx5'))
+  fcitx = dependency('Fcitx5Core', version: '>=5.1.2', required: get_option('fcitx5'))
 endif
 if fcitx.found()
   bc = subproject('bronzecore', default_options: ['default_library=static', 'b_staticpic=true'])
