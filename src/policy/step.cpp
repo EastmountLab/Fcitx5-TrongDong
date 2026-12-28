@@ -127,11 +127,20 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
         key = c.reopened.empty() ? TD_RAW : TD_ESCAPE;
     if (key == 8 && planOutputBackspace(e, c, lane, snap, plan))
         return;
-    if (e.autoSegment && !c.outputEdited) {
+    if (e.autoSegment && !c.outputEdited)
         segmentStep(e, c, lane, snap, key, plan);
-        return;
+    else
+        wordStep(e, c, lane, snap, key, plan);
+
+#if TD_WITH_EBPF
+    // An unchanged delimiter can remain a physical key, preserving modifiers
+    // held by the user. Keep replacements (including macro expansions) ordered.
+    if (lane == Lane::Ebpf && printable(key) && nonWord(key) && plan.consume &&
+        !plan.erase && plan.commit_len == 1 && plan.commit[0] == static_cast<char>(key)) {
+        plan.commit_len = 0;
+        plan.consume = 0;
     }
-    wordStep(e, c, lane, snap, key, plan);
+#endif
 }
 
 } // namespace td

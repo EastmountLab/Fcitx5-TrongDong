@@ -211,7 +211,7 @@ static int fallbackDaemon() {
     return 0;
 }
 
-static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy) {
+static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy, bool shift) {
     using namespace std::chrono_literals;
     Client client(instance, false, "fallback-ipc", "wayland_v2");
     r.settings({{"Output/Mode", "eBPF"}, {"Ebpf/DefaultFallback", busy ? "Preedit" : "Passthrough"}});
@@ -234,6 +234,18 @@ static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy) 
         [&](EventSourceTime* timer, uint64_t) {
             CHECK(std::chrono::steady_clock::now() - start < 4s);
             if (!sent && mode->shortText(&client) == "Mode: eBPF") {
+                if (shift) {
+                    CHECK(!r.key(client, FcitxKey_Shift_L));
+                    CHECK(!r.key(client, FcitxKey_colon, false, KeyState::Shift));
+                    for (int i = 0; i < 3; ++i)
+                        CHECK(!r.key(client, FcitxKey_parenright, false, KeyState::Shift));
+                    CHECK(!r.key(client, FcitxKey_Shift_L, true));
+                    CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
+                    CHECK(client.text.empty() && client.forwarded.empty());
+                    sent = true;
+                    instance.eventLoop().exit();
+                    return false;
+                }
                 if (busy) {
                     key(Key(FcitxKey_a), 20);
                     key(Key(FcitxKey_s), 21);
@@ -265,7 +277,8 @@ static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy) 
     instance.eventLoop().exec();
     CHECK(sent);
     r.unfocus(client);
-    std::cout << (busy ? "Full request queue: configured Preedit handled the same key\n" :
+    std::cout << (shift ? "Shifted punctuation passed through without an edit\n" :
+                  busy ? "Full request queue: configured Preedit handled the same key\n" :
                   ambiguous ? "Ambiguous edit: kept queued keys, did not replay the original\n"
                             : "Unstarted queued edit: returned its own original key in order\n");
     return 0;
@@ -279,7 +292,8 @@ int main(int argc,char **argv) {
     const bool checkFallbackMode = argc == 3 && std::string_view(argv[2]) == "--check-fallback";
     const bool ambiguous = argc == 3 && std::string_view(argv[2]) == "--check-ambiguous";
     const bool busy = argc == 3 && std::string_view(argv[2]) == "--check-fallback-busy";
-    if (checkFallbackMode || ambiguous || busy) {
+    const bool shift = argc == 3 && std::string_view(argv[2]) == "--check-shift-passthrough";
+    if (checkFallbackMode || ambiguous || busy || shift) {
         if (busy)
             CHECK(setenv("TD_TEST_SLOTS_BUSY", "1", 1) == 0);
         else
@@ -291,7 +305,7 @@ int main(int argc,char **argv) {
             CHECK(unsetenv("TD_TEST_AMBIGUOUS") == 0);
     }
     CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging") ||
-          checkFallbackMode || ambiguous || busy);
+          checkFallbackMode || ambiguous || busy || shift);
 #else
     CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging"));
 #endif
@@ -322,8 +336,8 @@ int main(int argc,char **argv) {
     CHECK(engine);
     Run r{*engine};
 #if TD_WITH_EBPF
-    if (checkFallbackMode || ambiguous || busy)
-        return checkFallback(instance, r, ambiguous, busy);
+    if (checkFallbackMode || ambiguous || busy || shift)
+        return checkFallback(instance, r, ambiguous, busy, shift);
 #endif
     if (discover) {
         const auto* entry = instance.inputMethodManager().entry("trongdong");

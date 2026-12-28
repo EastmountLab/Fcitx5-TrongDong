@@ -1029,6 +1029,31 @@ void appProfileCsv() {
 }
 
 #if TD_WITH_EBPF
+void ebpfLiteralBoundaries() {
+    Fixture f;
+    f.config.mode = 2;
+    f.config.lexicon = bytes("macro|xy|Xin chào\n");
+    for (const bool segmented : {false, true}) {
+        f.config.auto_segment = segmented;
+        f.configure();
+        td_context_reset(f.context.get());
+        for (const auto key : ":))"sv) {
+            const auto p = f.key(key, {}, 0, 0, TD_FOCUS);
+            CHECK(!p.consume && !p.erase && committed(p).empty());
+        }
+
+        CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS)) == "a");
+        const auto tone = f.key('s', {}, 0, 0, TD_FOCUS);
+        CHECK(tone.consume && tone.erase == 1 && committed(tone) == "á");
+        const auto boundary = f.key(')', {}, 0, 0, TD_FOCUS);
+        CHECK(!boundary.consume && !boundary.erase && committed(boundary).empty());
+
+        CHECK(f.key('x', {}, 0, 0, TD_FOCUS).consume);
+        CHECK(f.key('y', {}, 0, 0, TD_FOCUS).consume);
+        const auto macro = f.key(' ', {}, 0, 0, TD_FOCUS);
+        CHECK(macro.consume && macro.erase && committed(macro) == "Xin chào ");
+    }
+}
 void daemonStartupPolicy() {
     Fixture f;
     f.config.app_profiles = bytes("app_id,mode,encoding,fallback,keymap\n"
@@ -1087,6 +1112,7 @@ int main(int argc, char** argv) {
     appTypingOptions();
 #if TD_WITH_EBPF
     daemonStartupPolicy();
+    ebpfLiteralBoundaries();
 #endif
     strictModesAndNfdEdits();
     inlineCompletion();
