@@ -5,8 +5,17 @@ name: Build and test
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      package_version:
+        type: string
+        default: 0.1.0-dev
 
 permissions:
   contents: read
@@ -29,6 +38,16 @@ jobs:
             runner: ubuntu-24.04-arm
             image: debian:trixie
             artifact_baseline: debian13
+          - libc: glibc
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: fedora:43
+            artifact_baseline: fedora43
+          - libc: glibc
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: fedora:43
+            artifact_baseline: fedora43
           - libc: musl
             arch: x86_64
             runner: ubuntu-24.04
@@ -43,63 +62,108 @@ jobs:
       TARGET_LIBC: ${{ matrix.libc }}
       TARGET_ARCH: ${{ matrix.arch }}
       BUILD_IMAGE: ${{ matrix.image }}
+      DISTRO: ${{ matrix.artifact_baseline }}
+      PACKAGE_VERSION: ${{ inputs.package_version || '0.1.0-dev' }}
       DESKTOP_ARTIFACT: TrongDong-desktop-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.artifact_baseline }}
     steps:
       # Run Node-based actions on the glibc host, not inside Alpine.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Cache desktop compiler output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/trongdong-ccache
-          key: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-${{ github.sha }}
+          key: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-${{ inputs.source_sha || github.sha }}
           restore-keys: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-
       - name: Build, test and package desktop addon
         run: |
           mkdir -p "$RUNNER_TEMP/trongdong-ccache"
           docker run --rm --volume "$PWD:/src" --workdir /src \
             --volume "$RUNNER_TEMP/trongdong-ccache:/ccache" \
-            --env TARGET_LIBC --env TARGET_ARCH --env DESKTOP_ARTIFACT \
+            --env TARGET_LIBC --env TARGET_ARCH --env DESKTOP_ARTIFACT --env DISTRO --env PACKAGE_VERSION \
             "$BUILD_IMAGE" sh -eu -c '
               test "$(uname -m)" = "$TARGET_ARCH"
-              case "$TARGET_LIBC" in
-                glibc)
+              libdir=lib
+              case "$DISTRO" in
+                debian13)
                   apt-get update
                   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                     ca-certificates build-essential ccache git meson ninja-build cmake pkgconf \
                     fcitx5 libfcitx5core-dev libfcitx5-qt6-dev qt6-base-dev \
-                    libutf8proc-dev libxkbcommon-dev
+                    libutf8proc-dev libxkbcommon-dev libwayland-dev \
+                    clang libbpf-dev libxcb1-dev libxcb-xinput-dev libxcb-xtest0-dev dpkg-dev libcap2-bin
+                  multiarch=$(cc -print-multiarch)
+                  export C_INCLUDE_PATH="/usr/include/$multiarch"
+                  addon_dir="/usr/lib/$multiarch/fcitx5"
+                  package=deb
                   ;;
-                musl)
+                fedora43)
+                  dnf -y install gcc gcc-c++ ccache git meson ninja-build cmake pkgconf-pkg-config \
+                    fcitx5 fcitx5-devel fcitx5-qt-devel qt6-qtbase-devel utf8proc-devel \
+                    libxkbcommon-devel wayland-devel clang libbpf-devel libxcb-devel \
+                    kernel-headers rpm-build findutils tar gzip binutils
+                  libdir=$(rpm --eval "%{_lib}")
+                  addon_dir="/usr/$libdir/fcitx5"
+                  package=rpm
+                  ;;
+                alpine3.23)
+                  addon_dir=/usr/lib/fcitx5
+                  package=tar.gz
                   apk add --no-cache build-base ccache git meson ninja cmake pkgconf \
-                    fcitx5 fcitx5-dev fcitx5-qt-dev qt6-qtbase-dev utf8proc-dev libxkbcommon-dev
+                    fcitx5 fcitx5-dev fcitx5-qt-dev qt6-qtbase-dev utf8proc-dev libxkbcommon-dev \
+                    clang linux-headers libbpf-dev libxcb-dev wayland-dev
                   ;;
               esac
               export CC="ccache cc" CXX="ccache c++"
               export CCACHE_DIR=/ccache CCACHE_BASEDIR=/src CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
-              meson setup build --prefix=/usr --libdir=lib \
-                -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
+              meson setup build --prefix=/usr --libdir="$libdir" -Dfcitx_addon_dir="$addon_dir" \
+                -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=enabled
               meson compile -C build
               meson test -C build --print-errorlogs
-              if [ "$TARGET_LIBC" = glibc ] && [ "$TARGET_ARCH" = x86_64 ]; then
+              if [ "$DISTRO" = debian13 ] && [ "$TARGET_ARCH" = x86_64 ]; then
                 meson setup build-android-test -Dfcitx5=enabled \
                   -Ddictionary_gui=disabled -Debpf=disabled -Dcpp_args=-DTD_ANDROID_CONFIG=1
                 meson test -C build-android-test --print-errorlogs fcitx5-addon-smoke
               fi
               meson install -C build --no-rebuild --destdir "$PWD/stage"
-              addon="$PWD/stage/usr/lib/fcitx5/libtrongdong.so"
+              addon="$PWD/stage/$addon_dir/libtrongdong.so"
+              daemon="$PWD/stage/usr/bin/trongdongd"
+              observer="$PWD/stage/usr/$libdir/trongdong/trongdong-observer.bpf.o"
+              test -x "$daemon"
+              test -s "$observer"
+              readelf -h "$observer" | grep -F "BPF"
+              readelf -d "$daemon" | grep -F "libwayland-client.so"
               case "$TARGET_LIBC" in
                 glibc) readelf -d "$addon" | grep -F "libc.so.6" ;;
                 musl) readelf -d "$addon" | grep -F "libc.musl-$TARGET_ARCH.so.1" ;;
               esac
-              FCITX_ADDON_DIRS="$PWD/stage/usr/lib/fcitx5" \
-                FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
+              license_dir="stage/usr/share/licenses/fcitx5-trongdong"
+              install -Dm644 LICENSE "$license_dir/LICENSE"
+              install -m644 subprojects/bronzecore/LICENSE-APACHE subprojects/bronzecore/LICENSE-MIT "$license_dir/"
+              if [ "$package" = tar.gz ]; then
+                FCITX_ADDON_DIRS="$PWD/stage/$addon_dir" \
+                  FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
+                  tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+              else
+                sh packaging/linux/package.sh "$package" stage "build/$DESKTOP_ARTIFACT.$package" "$PACKAGE_VERSION" "$addon_dir"
+                if [ "$package" = deb ]; then
+                  dpkg -i "build/$DESKTOP_ARTIFACT.deb"
+                else
+                  dnf -y install "build/$DESKTOP_ARTIFACT.rpm"
+                fi
+                caps=$(getcap /usr/bin/trongdongd)
+                for cap in cap_sys_ptrace cap_bpf cap_perfmon cap_net_admin; do
+                  printf "%s\n" "$caps" | grep -F "$cap"
+                done
+                printf "%s\n" "$caps" | grep -E "=ep$"
                 tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
-              if [ "$TARGET_LIBC" = glibc ] && [ "$TARGET_ARCH" = x86_64 ]; then
+              fi
+              if [ "$DISTRO" = debian13 ] && [ "$TARGET_ARCH" = x86_64 ]; then
                 FCITX_OVERRIDE_FLATPAK=1 TD_EXPECT_EXPORTED_ICON=1 \
                   XDG_DATA_DIRS="$PWD/stage/usr/share:/usr/share" \
-                  FCITX_ADDON_DIRS="$PWD/stage/usr/lib/fcitx5" \
+                  FCITX_ADDON_DIRS="$PWD/stage/$addon_dir" \
                   FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
                   tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
               fi
@@ -107,7 +171,9 @@ jobs:
                 test -f "stage/usr/share/icons/$theme/status/24/fcitx-trongdong.svg"
               done
               test -f stage/usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
-              tar -C stage -czf "build/$DESKTOP_ARTIFACT.tar.gz" usr
+              if [ "$DISTRO" != fedora43 ]; then
+                tar -C stage -czf "build/$DESKTOP_ARTIFACT.tar.gz" usr
+              fi
               ccache --show-stats
             '
       - name: Make desktop cache readable by the runner
@@ -118,8 +184,22 @@ jobs:
             sudo chown -R -- "$(id -u):$(id -g)" "$cache_dir"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.artifact_baseline != 'fedora43'
         with:
           path: build/${{ env.DESKTOP_ARTIFACT }}.tar.gz
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.artifact_baseline == 'debian13'
+        with:
+          path: build/${{ env.DESKTOP_ARTIFACT }}.deb
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.artifact_baseline == 'fedora43'
+        with:
+          path: build/${{ env.DESKTOP_ARTIFACT }}.rpm
           archive: false
           if-no-files-found: error
 
@@ -130,12 +210,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Cache FreeBSD compiler output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache-freebsd
-          key: td-ccache-v1-freebsd15.1-x86_64-${{ github.sha }}
+          key: td-ccache-v1-freebsd15.1-x86_64-${{ inputs.source_sha || github.sha }}
           restore-keys: td-ccache-v1-freebsd15.1-x86_64-
       - name: Build and test in FreeBSD
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
@@ -181,6 +262,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,6 +323,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Install Flatpak SDK
         run: |
