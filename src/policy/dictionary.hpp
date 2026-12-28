@@ -27,6 +27,7 @@ class SuggestionIndex {
 public:
     explicit SuggestionIndex(const TdEngine&);
     std::array<std::string_view, 3> match(std::string_view prefix) const;
+    std::vector<std::string> alternatives(std::string_view prefix, BronzeCoreConfig config) const;
 
 private:
     struct Key {

@@ -145,7 +145,7 @@ bool continueColdStart(const TdEngine& e, TdContext& c, const TdFrame& f,
             c.literal = true;
         return true;
     }
-    if (c.cold && key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
+    if (c.cold && key >= TD_SUGGEST_1 && key < TD_SUGGEST_END) {
         plan.wait_snapshot = 1;
         return true;
     }

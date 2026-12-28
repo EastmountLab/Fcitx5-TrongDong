@@ -45,64 +45,42 @@ private:
 } // namespace
 
 void Addon::setSuggestions(InputContext& ic, Context& s, std::string_view shown) {
-    if (ic.frontendName() == "androidfrontend") {
-        auto& panel = ic.inputPanel();
-        if (s.candidateSuggestions == shown && (shown.empty() || panel.candidateList()))
-            return;
-        s.candidateSuggestions = shown;
-        s.hasSuggestions = !shown.empty();
-        const auto revision = ++s.suggestionRevision;
-        if (shown.empty()) {
-            panel.setCandidateList(nullptr);
-        } else {
-            auto list = std::make_unique<CommonCandidateList>();
-            list->setPageSize(3);
-            list->setLayoutHint(CandidateLayoutHint::Horizontal);
-            uint32_t index = 0;
-            while (!shown.empty() && index < 3) {
-                const auto end = shown.find('\n');
-                const auto token = TD_SUGGEST_1 + index++;
-                list->append<SuggestionCandidate>(shown.substr(0, end),
-                    [this, owner = ic.watch(), revision, token](InputContext* target) {
-                        if (!target || !owner.isValid() || owner.get() != target)
-                            return;
-                        auto& state = *target->propertyFor(&factory_);
-                        if (!canEdit(*target, state) || !state.hasSuggestions ||
-                            state.suggestionRevision != revision || !state.heldKeys.empty())
-                            return;
-                        deliver(*target, state, token);
-                        updateLane(*target, state);
-                    });
-                if (end == std::string_view::npos)
-                    break;
-                shown.remove_prefix(end + 1);
-            }
-            panel.setCandidateList(std::move(list));
-        }
-        ic.updateUserInterface(UserInterfaceComponent::InputPanel);
+    auto& panel = ic.inputPanel();
+    if (s.candidateSuggestions == shown && (shown.empty() || panel.candidateList()))
         return;
-    }
-    std::string formatted;
-    unsigned i = 0;
-    while (!shown.empty() && i < 3) {
-        const auto end = shown.find('\n');
-        if (i) {
-            formatted += "   ";
+    s.candidateSuggestions = shown;
+    s.hasSuggestions = !shown.empty();
+    const auto revision = ++s.suggestionRevision;
+    if (shown.empty()) {
+        panel.setCandidateList(nullptr);
+    } else {
+        auto list = std::make_unique<CommonCandidateList>();
+        list->setPageSize(3);
+        list->setLayoutHint(CandidateLayoutHint::Horizontal);
+        if (ic.frontendName() != "androidfrontend")
+            list->setLabels({"1. ", "2. ", "3. "});
+        uint32_t token = TD_SUGGEST_1;
+        while (!shown.empty() && token < TD_SUGGEST_END) {
+            const auto end = shown.find('\n');
+            const auto item = token++;
+            list->append<SuggestionCandidate>(shown.substr(0, end),
+                [this, owner = ic.watch(), revision, item](InputContext* target) {
+                    if (!target || !owner.isValid() || owner.get() != target)
+                        return;
+                    auto& state = *target->propertyFor(&factory_);
+                    if (!canEdit(*target, state) || !state.hasSuggestions ||
+                        state.suggestionRevision != revision || !state.heldKeys.empty())
+                        return;
+                    deliver(*target, state, item);
+                    updateLane(*target, state);
+                });
+            if (end == std::string_view::npos)
+                break;
+            shown.remove_prefix(end + 1);
         }
-        formatted += std::to_string(++i) + ". ";
-        formatted += shown.substr(0, end);
-        if (end == std::string_view::npos) {
-            break;
-        }
-        shown.remove_prefix(end + 1);
+        panel.setCandidateList(std::move(list));
     }
-    if (ic.inputPanel().auxDown().toString() != formatted) {
-        Text t;
-        t.append(formatted);
-        ic.inputPanel().setAuxDown(t);
-        ic.updateUserInterface(UserInterfaceComponent::InputPanel);
-    }
-    s.hasSuggestions = !formatted.empty();
+    ic.updateUserInterface(UserInterfaceComponent::InputPanel);
 }
 
 void Addon::clear(InputContext& ic, Context& s) {

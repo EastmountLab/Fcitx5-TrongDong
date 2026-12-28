@@ -10,6 +10,7 @@
 #include "profiles.hpp"
 #include "runtime.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -910,6 +911,65 @@ void outputBackspace() {
     }
 }
 
+void suggestVowelVariants() {
+    Fixture f;
+    f.config.suggestions = 1;
+    f.config.spell = BRONZECORE_STRICT;
+    f.configure();
+    const auto hints = [](const TdPlan& plan) {
+        return std::string(plan.suggestions, plan.suggestions_len);
+    };
+    auto choices = hints(f.key('a'));
+    for (const auto* word : {"á", "à", "ả", "ã", "ạ", "ă", "ắ", "ằ", "ẳ", "ẵ", "ặ",
+                              "â", "ấ", "ầ", "ẩ", "ẫ", "ậ"})
+        CHECK(choices.find(std::string(word) + "\n") != std::string::npos);
+    CHECK(std::count(choices.begin(), choices.end(), '\n') == 71);
+    CHECK(shown(f.key('s')) == "á");
+    choices = hints(f.key(8));
+    CHECK(choices.find("ậ\n") != std::string::npos);
+    const auto index = std::count(choices.begin(), choices.begin() + choices.find("ậ\n"), '\n');
+    CHECK(committed(f.key(TD_SUGGEST_1 + index)) == "ậ");
+
+    td_context_reset(f.context.get());
+    f.key('b');
+    f.key('a');
+    choices = hints(f.key('c'));
+    for (const auto* word : {"bác", "bạc", "bắc", "bặc", "bấc", "bậc"})
+        CHECK(choices.find(std::string(word) + "\n") != std::string::npos);
+    CHECK(choices.find("bàc\n") == std::string::npos);
+    CHECK(choices.find("bâc\n") == std::string::npos);
+
+    td_context_reset(f.context.get());
+    f.key('b');
+    choices = hints(f.key('n'));
+    CHECK(choices.find("bạn\n") != std::string::npos);
+    CHECK(choices.find("bến\n") != std::string::npos);
+    CHECK(choices.find("bún\n") != std::string::npos);
+    td_context_reset(f.context.get());
+    f.key('b');
+    f.key('a');
+    choices = hints(f.key('n'));
+    CHECK(choices.find("bạn\n") != std::string::npos);
+    CHECK(choices.find("bến\n") != std::string::npos);
+    CHECK(choices.find("bún\n") != std::string::npos);
+
+    td_context_reset(f.context.get());
+    choices = hints(f.key('o'));
+    for (const auto* word : {"ô", "ơ", "ổ", "ỡ", "ợ"})
+        CHECK(choices.find(std::string(word) + "\n") != std::string::npos);
+    td_context_reset(f.context.get());
+    choices = hints(f.key('U'));
+    CHECK(choices.find("Ữ\n") != std::string::npos);
+    CHECK(choices.find("ữ\n") == std::string::npos);
+    td_context_reset(f.context.get());
+    f.key('h');
+    f.key('u');
+    choices = hints(f.key('m'));
+    CHECK(choices.find("hừm\n") != std::string::npos);
+    CHECK(choices.find("hưm\n") == std::string::npos);
+    CHECK(choices.find("hứm\n") == std::string::npos);
+}
+
 void appTypingOptions() {
     Fixture f;
     f.config.spell = BRONZECORE_RELAXED;
@@ -1110,6 +1170,7 @@ int main(int argc, char** argv) {
     modesAndNormalization();
     appProfileCsv();
     appTypingOptions();
+    suggestVowelVariants();
 #if TD_WITH_EBPF
     daemonStartupPolicy();
     ebpfLiteralBoundaries();

@@ -55,7 +55,7 @@ void segmentStep(const TdEngine& e, TdContext& c, Lane lane, const std::optional
                     return;
                 }
                 plan.consume = 1;
-            } else if (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
+            } else if (key >= TD_SUGGEST_1 && key < TD_SUGGEST_END) {
                 if (lane == Lane::Preedit)
                     preedit(plan, c.owned);
                 return;

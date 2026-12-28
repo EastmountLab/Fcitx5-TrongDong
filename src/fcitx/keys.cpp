@@ -10,12 +10,12 @@
 #include "log.hpp"
 #include <fcitx-utils/key.h>
 #include <fcitx/inputcontext.h>
+#include <fcitx/candidatelist.h>
+#include <fcitx/inputpanel.h>
 
 namespace td::frontend {
 using namespace fcitx;
 
-void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
-    auto& ic = *e.inputContext();
 namespace {
 template <typename T>
 void showStatus(T& instance, InputContext& context, const std::string& message) {
@@ -24,6 +24,8 @@ void showStatus(T& instance, InputContext& context, const std::string& message) 
 }
 } // namespace
 
+void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
+    auto& ic = *e.inputContext();
     const auto key = e.key();
     if (!ic.hasFocus() || e.isRelease() || key.isModifier()) {
         return;
@@ -89,6 +91,31 @@ void showStatus(T& instance, InputContext& context, const std::string& message) 
         return;
     }
 #endif
+    if (s.hasSuggestions) {
+        const auto list = ic.inputPanel().candidateList();
+        if (list) {
+            if (auto* pages = list->toPageable()) {
+                if ((key.check(FcitxKey_Page_Down) && pages->hasNext()) ||
+                    (key.check(FcitxKey_Page_Up) && pages->hasPrev())) {
+                    if (key.sym() == FcitxKey_Page_Down)
+                        pages->next();
+                    else
+                        pages->prev();
+                    ic.updateUserInterface(UserInterfaceComponent::InputPanel);
+                    e.filterAndAccept();
+                    return;
+                }
+            }
+            if (k >= TD_SUGGEST_1 && k <= TD_SUGGEST_3) {
+                const auto index = static_cast<int>(k - TD_SUGGEST_1);
+                if (index < list->size()) {
+                    list->candidate(index).select(&ic);
+                    e.filterAndAccept();
+                }
+                return;
+            }
+        }
+    }
     if (k == TD_RAW_ESCAPE && e.rawKey().states().test(KeyState::Repeat)) {
         if (s.consumedRestoreEscape)
             e.filterAndAccept();

@@ -118,14 +118,14 @@ bool finish(const TdEngine& e, const TdContext& c, string_view rawText,
     return append(p, text);
 }
 
-static std::array<string_view, 3> suggestions(const TdEngine& e, const TdContext& c) {
+static std::vector<std::string> suggestions(const TdEngine& e, const TdContext& c) {
     if (!c.typing.suggestions || !e.suggestionIndex)
         return {};
     WordBuffer nfc{};
-    return e.suggestionIndex->match(nfcCandidate(c.core, c.typing.cfg, nfc));
+    return e.suggestionIndex->alternatives(nfcCandidate(c.core, c.typing.cfg, nfc), c.typing.cfg);
 }
 void fillSuggestions(const TdEngine& e, const TdContext& c, TdPlan& p) {
-    for (const auto s : suggestions(e, c)) {
+    for (const auto& s : suggestions(e, c)) {
         if (s.empty() || s.size() + 1 > sizeof p.suggestions - p.suggestions_len)
             break;
         std::memcpy(p.suggestions + p.suggestions_len, s.data(), s.size());
@@ -157,9 +157,10 @@ bool finishAction(const TdEngine& e, const TdContext& c, uint32_t key, string_vi
     }
     if (key == TD_MACRO)
         return finish(e, c, rawText, false, true, final);
-    if (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3) {
-        const auto value = suggestions(e, c)[key - TD_SUGGEST_1];
-        return !value.empty() && append(final, value);
+    if (key >= TD_SUGGEST_1 && key < TD_SUGGEST_END) {
+        const auto candidates = suggestions(e, c);
+        const auto index = key - TD_SUGGEST_1;
+        return index < candidates.size() && append(final, candidates[index]);
     }
     return false;
 }
@@ -197,7 +198,7 @@ bool restorePreeditStep(const TdEngine& e, TdContext& c, uint32_t key, TdPlan& p
         cancelWord(c, Lane::Preedit, std::nullopt, plan);
         return true;
     }
-    if (key == TD_MACRO || (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3)) {
+    if (key == TD_MACRO || (key >= TD_SUGGEST_1 && key < TD_SUGGEST_END)) {
         preedit(plan, c.owned);
         return true;
     }

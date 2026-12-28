@@ -132,4 +132,117 @@ std::array<std::string_view, 3> SuggestionIndex::match(std::string_view prefix) 
     }
     return out;
 }
+std::vector<std::string> SuggestionIndex::alternatives(std::string_view prefix,
+                                                        BronzeCoreConfig config) const {
+    auto key = keyFor(prefix);
+    std::vector<std::string> out;
+    for (auto word : match(prefix)) {
+        if (!word.empty() && std::ranges::find(out, word) == out.end())
+            out.emplace_back(word);
+    }
+    if (key.letters.empty() || key.letters.size() > 8)
+        return out;
+
+    constexpr std::string_view baseVowels = "aeiouy";
+    const auto vowel = [&](char32_t c) {
+        return c <= 127 && baseVowels.find(static_cast<char>(c | 32)) != baseVowels.npos;
+    };
+    const auto vowelCount = std::ranges::count_if(key.letters, vowel);
+    if (vowelCount > 3)
+        return out;
+    constexpr std::array<std::string_view, 6> tones{"", "́", "̀", "̉", "̃", "̣"};
+    constexpr std::array<std::string_view, 3> a{"", "̂", "̆"};
+    constexpr std::array<std::string_view, 2> e{"", "̂"};
+    constexpr std::array<std::string_view, 3> o{"", "̂", "̛"};
+    constexpr std::array<std::string_view, 2> u{"", "̛"};
+    constexpr std::array<std::string_view, 1> plain{""};
+
+    std::string trial;
+    const auto emitTones = [&](size_t position) {
+        for (auto tone : tones) {
+            BronzeCore state{};
+            if (!tone.empty())
+                trial.insert(position, tone);
+            const bool imported = bronzecore_import(&state, config, trial.c_str()) != 0;
+            if (!tone.empty())
+                trial.erase(position, tone.size());
+            if (!imported || !bronzecore_valid(&state, config))
+                continue;
+            char buffer[BRONZECORE_OUTPUT_CAPACITY]{};
+            const auto rendered = bronzecore_render(&state, config, nullptr, buffer, sizeof buffer);
+            if (rendered.status != BRONZECORE_OUTPUT_OK || !rendered.bytes)
+                continue;
+            const std::string_view word(buffer, rendered.bytes);
+            if (word != prefix && std::ranges::find(out, word) == out.end())
+                out.emplace_back(word);
+        }
+    };
+    // Keep the written consonants. Enumerate diacritic shapes together,
+    // and allow replacing one written vowel with any fitting vowel.
+    const auto visit = [&](auto&& recurse, size_t i, size_t tonePosition, size_t substitute) -> void {
+        if (i == key.letters.size()) {
+            emitTones(tonePosition);
+            return;
+        }
+        const char32_t c = key.letters[i], lower = c | 32;
+        if (lower < U'a' || lower > U'z')
+            return;
+        const auto saved = trial.size();
+        if (!vowel(c)) {
+            if (key.marks[i] == stroke)
+                trial += c == U'D' ? "Đ" : "đ";
+            else
+                trial += static_cast<char>(c);
+            recurse(recurse, i + 1, tonePosition, substitute);
+        } else {
+            const auto addVowel = [&](char base) {
+                std::span<const std::string_view> choices = plain;
+                switch (base) {
+                case 'a': choices = a; break;
+                case 'e': choices = e; break;
+                case 'o': choices = o; break;
+                case 'u': choices = u; break;
+                }
+                for (auto shape : choices) {
+                    trial += static_cast<char>(c == lower ? base : base - 'a' + 'A');
+                    trial += shape;
+                    recurse(recurse, i + 1,
+                            tonePosition == std::string::npos ? trial.size() : tonePosition,
+                            substitute);
+                    trial.resize(saved);
+                }
+            };
+            if (i == substitute) {
+                for (char base : baseVowels) {
+                    if (static_cast<char32_t>(base) != lower)
+                        addVowel(base);
+                }
+            } else
+                addVowel(static_cast<char>(lower));
+        }
+        trial.resize(saved);
+    };
+    const auto none = std::string::npos;
+    if (vowelCount) {
+        visit(visit, 0, none, none);
+        for (size_t i = 0; i < key.letters.size(); ++i) {
+            if (vowel(key.letters[i]))
+                visit(visit, 0, none, i);
+        }
+    } else if (key.letters.size() < 8) {
+        // Without a written vowel, suggest a single nucleus between the
+        // existing consonants rather than guessing extra consonants.
+        const bool allCaps = key.letters.size() > 1 &&
+            std::ranges::all_of(key.letters, [](char32_t c) { return c >= U'A' && c <= U'Z'; });
+        for (size_t i = 0; i <= key.letters.size(); ++i) {
+            key.letters.insert(i, 1, allCaps ? U'A' : U'a');
+            key.marks.insert(key.marks.begin() + i, 0);
+            visit(visit, 0, none, none);
+            visit(visit, 0, none, i);
+            key.marks.erase(key.marks.begin() + i);
+            key.letters.erase(i, 1);
+        }
+    }
+    return out;
+}
 } // namespace td

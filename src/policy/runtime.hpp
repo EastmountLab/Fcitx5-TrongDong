@@ -49,10 +49,11 @@ enum {
     TD_MACRO = 258,
     TD_SETTLE = 259,
     TD_DISCARD = 260,
-    TD_SUGGEST_1 = 261,
-    TD_SUGGEST_2 = 262,
-    TD_SUGGEST_3 = 263,
-    TD_RAW_ESCAPE = 264
+    TD_RAW_ESCAPE = 264,
+    TD_SUGGEST_1 = 512,
+    TD_SUGGEST_2,
+    TD_SUGGEST_3,
+    TD_SUGGEST_END = 768
 };
 typedef struct {
     uint32_t erase, commit_len, preedit_len, suggestions_len;
@@ -61,7 +62,7 @@ typedef struct {
     uint8_t from_ebpf;
 #endif
     uint32_t erase_after, commit_cursor;
-    char commit[4097], preedit[1537], suggestions[1024];
+    char commit[4097], preedit[1537], suggestions[8192];
 } TdPlan;
 TdEngine* td_engine_new(void);
 void td_engine_free(TdEngine*);

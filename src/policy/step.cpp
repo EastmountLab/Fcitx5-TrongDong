@@ -27,7 +27,7 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
         // A queued boundary must not slip past a word whose replacement is
         // still in flight. Modifier/navigation commands remain immediate.
         if (waiting && (printable(key) || key == 8 || key == TD_ESCAPE || key == TD_RAW_ESCAPE ||
-                        (key >= TD_SUGGEST_1 && key <= TD_SUGGEST_3))) {
+                        (key >= TD_SUGGEST_1 && key < TD_SUGGEST_END))) {
             if (!c.lane)
                 c.codec = e.outputCodec(f);
             // Some frontends do not publish a new snapshot after a bare
