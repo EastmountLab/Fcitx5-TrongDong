@@ -5,6 +5,7 @@
  */
 #pragma once
 #include "wire-observer.h"
+#include "x11-frames.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -45,6 +46,18 @@ namespace td {
         std::vector<unsigned char> xiEvent;
     };
 
+    struct FocusGenerationCounts {
+        uint64_t waylandEnter = 0;
+        uint64_t waylandLeave = 0;
+        uint64_t x11FocusIn = 0;
+        uint64_t x11FocusOut = 0;
+        uint64_t x11KeyTarget = 0;
+        uint64_t connectionLost = 0;
+        uint64_t refreshError = 0;
+        uint64_t keyboardPollError = 0;
+        uint64_t wirePollError = 0;
+    };
+
     class EbpfWaylandObserver final {
       public:
         static EbpfWaylandObserver& instance();
@@ -64,7 +77,7 @@ namespace td {
         // Monotonic epoch bumped whenever the focused Wayland or X11 target
         // changes.  The daemon publishes it to the addon so a request can be
         // rejected if focus moved between submission and execution.
-        uint64_t focusGeneration();
+        uint64_t focusGeneration(FocusGenerationCounts* counts = nullptr);
         // Kernel-side drain observation: true when the client has read every
         // byte the compositor sent and the stream ends on a message boundary.
         bool nativeDrained(uint64_t clientInode, std::string* reason = nullptr);
@@ -145,13 +158,10 @@ namespace td {
             uint64_t                   lastX11Generation = 0;
             bool                       boundaryKnown     = true;
             bool                       atBoundary        = true;
-            size_t                     boundaryRemaining = 0;
-            size_t                     boundaryHeaderLen = 0;
-            unsigned char              boundaryHeader[8] = {};
             uint64_t                   lastBytesNs       = 0;
             uint64_t                   injectedBytes     = 0;
             uint64_t                   clientInode       = 0;
-            std::vector<unsigned char> tail;
+            X11Frames                  x11Frames;
             std::vector<unsigned char> rx;
             std::vector<unsigned char> resync;
             std::deque<PendingWire>    pendingWire;
@@ -189,7 +199,6 @@ namespace td {
         void              onObservation(const td_wire_event& event);
         void              onBytes(const td_wire_event& event);
         void              onX11Bytes(Connection& conn, const td_wire_event& event);
-        void              updateBoundary(Connection& conn, const unsigned char* data, size_t length);
         void              setBaselineLocked(uint64_t serverInode, uint64_t clientInode);
         void              watchPid(pid_t pid);
         void              watchDescendants(pid_t root);
@@ -203,6 +212,8 @@ namespace td {
         // connection state under mutex_, before the live path can see it.
         void              replayUnknownBytesLocked(uint64_t serverInode, Connection& conn, int32_t tgid, bool overflow, const std::vector<unsigned char>& data);
         static int        ringCallback(void* context, void* data, size_t size);
+
+        uint64_t bumpFocusLocked(uint64_t FocusGenerationCounts::*reason);
 
         std::mutex        mutex_;
         std::mutex        trackMutex_;
@@ -233,6 +244,7 @@ namespace td {
         pid_t                                    x11Server_        = 0;
         uint64_t                                 lostCount_        = 0;
         uint64_t                                 focusGeneration_  = 0;
+        FocusGenerationCounts                    focusCounts_;
         EbpfWaylandTarget                       focused_;
         std::unordered_map<uint64_t, Connection> connections_;
         struct UnknownBytes {

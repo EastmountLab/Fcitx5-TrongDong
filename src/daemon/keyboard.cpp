@@ -227,16 +227,16 @@ void EbpfKeyboard::reportUnavailable(const char* component, int error, const cha
 
 uint64_t EbpfKeyboard::nextRequestId() { return nextId_.fetch_add(1, std::memory_order_relaxed); }
 
-bool EbpfKeyboard::capture(Work& work) {
+const char* EbpfKeyboard::capture(Work& work) {
     if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
         if (!EbpfWaylandObserver::instance().focused(work.wl))
-            return false;
+            return "wayland-target-unverified";
         if (!isXwayland(work.wl.pid)) {
             if (work.expectedFocusGeneration != 0U &&
                 EbpfWaylandObserver::instance().focusGeneration() != work.expectedFocusGeneration)
-                return false;
+                return "focus-generation-changed-during-capture";
             work.wayland = true;
-            return true;
+            return nullptr;
         }
         // XWayland is only the Wayland-side relay; resolve the recipient
         // X11 connection and its application PID through AF_UNIX peer inodes.
@@ -245,10 +245,10 @@ bool EbpfKeyboard::capture(Work& work) {
     const std::unique_ptr<xcb_connection_t, decltype(&xcb_disconnect)> conn(
         xcb_connect(nullptr, nullptr), &xcb_disconnect);
     if (!conn || (xcb_connection_has_error(conn.get()) != 0))
-        return false;
+        return "x11-connection-unavailable";
     FocusTarget target{};
     if (!targetForX11(conn.get(), target))
-        return false;
+        return "x11-focus-unavailable";
     work.x11FocusWindow = target.window;
     xcb_window_t window = target.window;
     for (unsigned depth = 0; depth < 64 && window != XCB_WINDOW_NONE; ++depth) {
@@ -256,8 +256,8 @@ bool EbpfKeyboard::capture(Work& work) {
                                                        work.x11)) {
             if (work.expectedFocusGeneration != 0U &&
                 EbpfWaylandObserver::instance().focusGeneration() != work.expectedFocusGeneration)
-                return false;
-            return true;
+                return "focus-generation-changed-during-capture";
+            return nullptr;
         }
         if (window == target.root)
             break;
@@ -266,13 +266,15 @@ bool EbpfKeyboard::capture(Work& work) {
             break;
         window = parent;
     }
-    return false;
+    return "x11-target-unverified";
 }
 
-bool EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
+const char* EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
                              uint64_t expectedFocusGeneration, uint32_t keymapMode) {
-    if ((requestId == 0U) || (count == 0U && text.empty()) || !done || !available())
-        return false;
+    if ((requestId == 0U) || (count == 0U && text.empty()) || !done)
+        return "invalid-edit";
+    if (!available())
+        return "backend-unavailable";
     Work work{};
     work.id = requestId;
     work.epoch = cancelEpoch_.load(std::memory_order_acquire);
@@ -280,18 +282,18 @@ bool EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string te
     work.text = std::move(text);
     work.expectedFocusGeneration = expectedFocusGeneration;
     work.done = std::move(done);
-    if (!capture(work))
-        return false;
+    if (const auto* reason = capture(work))
+        return reason;
     work.keymapMode =
         static_cast<uint8_t>(keymapMode >= 1U && keymapMode < TD_EBPF_KEYMAP_VARIANT_COUNT ? keymapMode : keymapModeFor(work.wl.clientInode));
     {
         std::scoped_lock lock(mutex_);
         if (stopped_)
-            return false;
+            return "worker-stopping";
         jobs_.push_back(std::move(work));
     }
     cv_.notify_one();
-    return true;
+    return nullptr;
 }
 
 void EbpfKeyboard::cancel(uint64_t requestId) {
@@ -393,13 +395,17 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
     // keycodes dynamically) would need a fresh wl_keyboard.keymap event
     // per new codepoint, which cannot be delivered reliably (the client's
     // control buffer has no room for another SCM_RIGHTS fd).
-    auto rejectMapping = [&] {
+    auto rejectMapping = [&](const char* reason) {
         rejectedBeforeSend = observer.stillFocused(work.wl);
-        TD_WARN("ebpf: installed keymap cannot represent requested edit; no keys sent");
+        TD_WARN("ebpf: edit rejected before send (id=" << work.id << ", reason=" << reason << ")");
         return false;
     };
-    if (!work.text.empty() && (!keymapReady || fdSource.keymapMode(work.wl.clientInode) != work.keymapMode))
-        return rejectMapping();
+    if (!work.text.empty()) {
+        if (!keymapReady)
+            return rejectMapping("keymap-not-ready");
+        if (fdSource.keymapMode(work.wl.clientInode) != work.keymapMode)
+            return rejectMapping("keymap-mode-mismatch");
+    }
 
     std::vector<KeymapRoute> textKeys;
     const auto lookup = [&](uint32_t cp, bool preferExtended) {
@@ -424,12 +430,13 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
             textKeys.push_back(direct);
             continue;
         }
-        return rejectMapping();
+        return rejectMapping("keymap-cannot-represent-edit");
     }
 
     std::string drainReason;
     if (!waitForNativeDrainRetry(work.wl.clientInode, &drainReason)) {
-        TD_WARN("ebpf: client receive queue did not drain; no keys sent: " + drainReason);
+        TD_WARN("ebpf: edit rejected before send (id=" << work.id
+                << ", reason=native-drain-timeout): " << drainReason);
         rejectedBeforeSend = observer.stillFocused(work.wl);
         return false;
     }

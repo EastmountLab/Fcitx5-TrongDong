@@ -281,6 +281,9 @@ if fcitx.found()
         dependencies: [fcitx] + td_sys_deps,
         cpp_args: ['-UNDEBUG'])
       test('native-fd-acquire-guard', fd_acquire_test)
+      x11_frames_test = executable('td-x11-frames-test', 'tests/x11-frames.cpp',
+        include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
+      test('native-x11-frame-boundaries', x11_frames_test)
       runtime_privileges_test = executable('td-runtime-privileges-test',
         ['tests/runtime-privileges.cpp', 'src/daemon/keymap.cpp'],
         include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),

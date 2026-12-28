@@ -160,7 +160,7 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                 s.ebpfRequestId = 0;
                 if (result != 0) {
                     s.ebpfEcho.clear();
-                    TD_WARN("delivery: daemon edit failed (status=" << result << "); using the fallback lane");
+                    TD_WARN("delivery: daemon edit failed (id=" << requestId << ", status=" << result << "); using the fallback lane");
                     // The daemon cannot edit this focus epoch (no acquired
                     // client socket, focus moved, or it is gone): remember it
                     // and replay the key through the configured fallback lane

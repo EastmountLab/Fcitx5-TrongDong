@@ -516,9 +516,16 @@ namespace td {
         return it->second.isX11 ? TD_EBPF_FAMILY_X11 : TD_EBPF_FAMILY_WAYLAND;
     }
 
-    uint64_t EbpfWaylandObserver::focusGeneration() {
+    uint64_t EbpfWaylandObserver::focusGeneration(FocusGenerationCounts* counts) {
         std::scoped_lock lock(mutex_);
+        if (counts)
+            *counts = focusCounts_;
         return focusGeneration_;
+    }
+
+    uint64_t EbpfWaylandObserver::bumpFocusLocked(uint64_t FocusGenerationCounts::*reason) {
+        ++(focusCounts_.*reason);
+        return ++focusGeneration_;
     }
 
     void EbpfWaylandObserver::setExcludedPid(pid_t pid) {
@@ -590,7 +597,7 @@ namespace td {
         if (pid > 0)
             conn.pid = static_cast<uint32_t>(pid);
         conn.isX11 = isX11;
-        if (conn.boundaryKnown == false && !boundaryLost_.contains(serverInode)) {
+        if (!conn.isX11 && !conn.boundaryKnown && !boundaryLost_.contains(serverInode)) {
             conn.boundaryKnown = true;
             conn.atBoundary    = true;
         }
@@ -1219,7 +1226,7 @@ namespace td {
             for (auto& [ino, conn] : next) {
                 auto it = connections_.find(ino);
                 if (it != connections_.end() && it->second.clientInode == conn.clientInode && it->second.pid == conn.pid) {
-                    conn.tail              = std::move(it->second.tail);
+                    conn.x11Frames         = std::move(it->second.x11Frames);
                     conn.isX11             = it->second.isX11;
                     conn.lastX11Window     = it->second.lastX11Window;
                     conn.lastX11Root       = it->second.lastX11Root;
@@ -1230,9 +1237,6 @@ namespace td {
                     conn.lastX11Generation = it->second.lastX11Generation;
                     conn.boundaryKnown     = it->second.boundaryKnown;
                     conn.atBoundary        = it->second.atBoundary;
-                    conn.boundaryRemaining = it->second.boundaryRemaining;
-                    conn.boundaryHeaderLen = it->second.boundaryHeaderLen;
-                    std::memcpy(conn.boundaryHeader, it->second.boundaryHeader, sizeof(conn.boundaryHeader));
                     conn.rx            = std::move(it->second.rx);
                     conn.resync        = std::move(it->second.resync);
                     conn.pendingWire   = std::move(it->second.pendingWire);
@@ -1275,7 +1279,7 @@ namespace td {
             }
             if ((focused_.socketInode != 0U) && !next.contains(focused_.socketInode)) {
                 focused_ = {};
-                ++focusGeneration_;
+                bumpFocusLocked(&FocusGenerationCounts::connectionLost);
             }
             connections_ = std::move(next);
             if (trackedServersFd_ >= 0) {
@@ -1570,7 +1574,7 @@ namespace td {
         } else if (opcode == 1U) {
             const bool newFocus = focused_.socketInode != inode || focused_.keyboard != objectId;
             if (newFocus)
-                ++focusGeneration_;
+                bumpFocusLocked(&FocusGenerationCounts::waylandEnter);
             focused_ = {
                 .pid         = static_cast<pid_t>(conn.pid),
                 .socketInode = inode,
@@ -1581,7 +1585,7 @@ namespace td {
             };
         } else if (opcode == 2U && focused_.socketInode == inode && focused_.keyboard == objectId) {
             focused_ = {};
-            ++focusGeneration_;
+            bumpFocusLocked(&FocusGenerationCounts::waylandLeave);
         }
     }
 
@@ -1611,7 +1615,6 @@ namespace td {
         if (data.empty())
             return;
         if (conn.isX11) {
-            updateBoundary(conn, data.data(), data.size());
             // Parse the buffered bytes the same way the live path does, so an
             // X11 focus/key event that arrived before the connection was
             // identified is not dropped.
@@ -1659,7 +1662,6 @@ namespace td {
         }
         it->second.lastBytesNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         if (it->second.isX11) {
-            updateBoundary(it->second, event.data, event.length);
             onX11Bytes(it->second, event);
             return;
         }
@@ -1706,8 +1708,6 @@ namespace td {
             conn.resync.clear();
             conn.boundaryKnown     = true;
             conn.atBoundary        = false;
-            conn.boundaryRemaining = 0U;
-            conn.boundaryHeaderLen = 0U;
             boundaryLost_.erase(inode);
             TD_DEBUG("observer: protocol resync inode=" + std::to_string(inode) + " offset=" + std::to_string(pos) + " messages=" + std::to_string(complete));
             return true;
@@ -1798,7 +1798,7 @@ namespace td {
         const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         EbpfX11Target found{};
         for (const auto& [serverInode, conn] : connections_) {
-            if (!conn.isX11 || (conn.lastX11KeyboardNs == 0U) || now < conn.lastX11KeyboardNs || now - conn.lastX11KeyboardNs > 15000000000ULL || conn.lastX11Window != window ||
+            if (!conn.isX11 || !conn.boundaryKnown || (conn.lastX11KeyboardNs == 0U) || now < conn.lastX11KeyboardNs || now - conn.lastX11KeyboardNs > 15000000000ULL || conn.lastX11Window != window ||
                 conn.lastX11Root != root || ((conn.lastX11Extension != 0U) && conn.lastX11Extension != xiExtension))
                 continue;
             if ((found.pid != 0) && found.socketInode != serverInode)
@@ -1827,125 +1827,65 @@ namespace td {
         if (it == connections_.end())
             return false;
         const auto& conn = it->second;
-        return conn.isX11 && std::cmp_equal(conn.pid, expected.pid) && conn.clientInode == expected.clientInode && conn.lastX11Window == expected.window &&
+        return conn.isX11 && conn.boundaryKnown && std::cmp_equal(conn.pid, expected.pid) && conn.clientInode == expected.clientInode && conn.lastX11Window == expected.window &&
             conn.lastX11Root == expected.root && conn.lastX11Generation == expected.generation;
     }
 
-    void EbpfWaylandObserver::updateBoundary(Connection& conn, const unsigned char* data, size_t length) {
-        if (!conn.boundaryKnown || data == nullptr || length == 0U)
-            return;
-        size_t offset = 0;
-        while (offset < length) {
-            if (conn.boundaryRemaining > 0U) {
-                const size_t take = std::min(conn.boundaryRemaining, length - offset);
-                conn.boundaryRemaining -= take;
-                offset += take;
-                if (conn.boundaryRemaining == 0U)
-                    conn.atBoundary = true;
-                continue;
-            }
-            const size_t need = 8U - conn.boundaryHeaderLen;
-            const size_t take = std::min(need, length - offset);
-            std::memcpy(conn.boundaryHeader + conn.boundaryHeaderLen, data + offset, take); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-            conn.boundaryHeaderLen += take;
-            offset += take;
-            if (conn.boundaryHeaderLen < 8U) {
-                conn.atBoundary = false;
-                break;
-            }
-            const uint32_t word1 = load32(conn.boundaryHeader + 4); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-            size_t         total = 0;
-            if (!conn.isX11) {
-                total = word1 >> 16U;
-                if (total < 8U || total > 65532U) {
-                    conn.boundaryKnown     = false;
-                    conn.atBoundary        = false;
-                    conn.boundaryHeaderLen = 0;
-                    return;
-                }
-            } else {
-                const uint8_t type = static_cast<uint8_t>(conn.boundaryHeader[0] & 0x7fU);
-                if (type == 1U || type == 35U) {
-                    if (word1 > 1024U * 1024U) {
-                        conn.boundaryKnown     = false;
-                        conn.atBoundary        = false;
-                        conn.boundaryHeaderLen = 0;
-                        return;
-                    }
-                    total = 32U + (static_cast<size_t>(word1) * 4U);
-                } else {
-                    total = 32U;
-                }
-            }
-            conn.boundaryHeaderLen = 0;
-            conn.boundaryRemaining = total - 8U;
-            conn.atBoundary        = conn.boundaryRemaining == 0U;
-        }
-    }
-
     void EbpfWaylandObserver::onX11Bytes(Connection& conn, const td_wire_event& event) {
-        auto&        bytes              = conn.tail;
-        const size_t previouslyBuffered = bytes.size();
-        bytes.insert(bytes.end(), event.data, event.data + event.length);
-        // Join fragmented 32-byte event headers. The full X11 reply stream is not
-        // rewritten; this observer merely recognizes positive keyboard deliveries.
-        for (size_t i = 0; i + 32 <= bytes.size(); ++i) {
-            if (i + 32 <= previouslyBuffered)
-                continue;
-            const auto kind      = static_cast<uint8_t>(bytes[i] & 0x7fU);
+        if (!conn.boundaryKnown)
+            return;
+        const auto apply = [&](std::span<const unsigned char> bytes) {
+            const auto kind = static_cast<uint8_t>(bytes[0] & 0x7fU);
             uint32_t   root      = 0;
             uint32_t   window    = 0;
             uint8_t    extension = 0;
             if (kind == XCB_FOCUS_IN || kind == XCB_FOCUS_OUT) {
-                const uint32_t focusWindow = load32(bytes.data() + i + 4);
+                const uint32_t focusWindow = load32(bytes.data() + 4);
                 if (kind == XCB_FOCUS_IN && focusWindow != 0U) {
                     if (conn.lastX11Window != focusWindow) {
                         conn.lastX11Window     = focusWindow;
-                        conn.lastX11Generation = ++focusGeneration_;
+                        conn.lastX11Generation = bumpFocusLocked(&FocusGenerationCounts::x11FocusIn);
                     }
                 } else if (kind == XCB_FOCUS_OUT) {
                     conn.lastX11Window     = 0;
-                    conn.lastX11Generation = ++focusGeneration_;
+                    conn.lastX11Generation = bumpFocusLocked(&FocusGenerationCounts::x11FocusOut);
                 }
-                continue;
+                return;
             }
             if (kind == XCB_KEY_PRESS || kind == XCB_KEY_RELEASE) {
-                if (bytes[i + 1] < 8 || bytes[i + 30] > 1)
-                    continue;
-                root   = load32(bytes.data() + i + 8);
-                window = load32(bytes.data() + i + 12);
+                if (bytes[1] < 8 || bytes[30] > 1)
+                    return;
+                root   = load32(bytes.data() + 8);
+                window = load32(bytes.data() + 12);
             } else if (kind == 35) { // XInput2 GenericEvent
-                const uint32_t extraWords = load32(bytes.data() + i + 4);
-                if (extraWords > 1024 || i + 32 + (static_cast<size_t>(extraWords * 4)) > bytes.size())
-                    continue;
-                const auto type = static_cast<uint16_t>(static_cast<uint16_t>(bytes[i + 8]) | static_cast<uint16_t>(static_cast<uint16_t>(bytes[i + 9]) << 8U));
+                const uint32_t extraWords = load32(bytes.data() + 4);
+                if (extraWords > 1024 || 32 + (static_cast<size_t>(extraWords * 4)) > bytes.size())
+                    return;
+                const auto type = static_cast<uint16_t>(static_cast<uint16_t>(bytes[8]) | static_cast<uint16_t>(static_cast<uint16_t>(bytes[9]) << 8U));
                 if (type != 2 && type != 3)
-                    continue; // XI_KeyPress / XI_KeyRelease
-                extension = bytes[i + 1];
-                root      = load32(bytes.data() + i + 20);
-                window    = load32(bytes.data() + i + 24);
+                    return; // XI_KeyPress / XI_KeyRelease
+                extension = bytes[1];
+                root      = load32(bytes.data() + 20);
+                window    = load32(bytes.data() + 24);
             } else {
-                continue;
+                return;
             }
             if ((root == 0U) || (window == 0U))
-                continue;
+                return;
             if (conn.lastX11Window != window || conn.lastX11Root != root)
-                conn.lastX11Generation = ++focusGeneration_;
+                conn.lastX11Generation = bumpFocusLocked(&FocusGenerationCounts::x11KeyTarget);
             conn.lastX11Window    = window;
             conn.lastX11Root      = root;
             conn.lastX11Extension = extension;
             conn.lastXiEvent.clear();
             if (extension != 0U) {
-                const uint32_t extraWords = load32(bytes.data() + i + 4);
-                conn.lastXiEvent.assign(bytes.begin() + static_cast<std::ptrdiff_t>(i),
-                                        bytes.begin() + static_cast<std::ptrdiff_t>(i + 32 + (static_cast<size_t>(extraWords * 4))));
+                conn.lastXiEvent.assign(bytes.begin(), bytes.end());
             }
-            std::memcpy(&conn.lastX11Sequence, bytes.data() + i + 2, sizeof(uint16_t));
+            std::memcpy(&conn.lastX11Sequence, bytes.data() + 2, sizeof(uint16_t));
             conn.lastX11KeyboardNs = event.timestamp_ns;
-        }
-        // Keep only enough trailing data to find a header across syscalls.
-        if (bytes.size() > 64)
-            bytes.erase(bytes.begin(), bytes.end() - 64);
+        };
+        conn.boundaryKnown = conn.x11Frames.feed({event.data, event.length}, apply);
+        conn.atBoundary = conn.x11Frames.atBoundary();
     }
 
     // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic,bugprone-signed-bitwise)
@@ -1990,7 +1930,7 @@ namespace td {
                 } catch (const std::filesystem::filesystem_error&) {
                     std::scoped_lock lock(mutex_);
                     focused_ = {};
-                    ++focusGeneration_;
+                    bumpFocusLocked(&FocusGenerationCounts::refreshError);
                 }
                 refreshCount_.fetch_add(1, std::memory_order_release);
                 refresh = now + 500ms;
@@ -2005,7 +1945,7 @@ namespace td {
             if (pollResult < 0 && pollResult != -EINTR) {
                 std::scoped_lock lock(mutex_);
                 focused_ = {};
-                ++focusGeneration_;
+                bumpFocusLocked(&FocusGenerationCounts::keyboardPollError);
                 break;
             }
         }
@@ -2017,7 +1957,7 @@ namespace td {
             if (pollResult < 0 && pollResult != -EINTR) {
                 std::scoped_lock lock(mutex_);
                 focused_ = {};
-                ++focusGeneration_;
+                bumpFocusLocked(&FocusGenerationCounts::wirePollError);
                 break;
             }
             /* Drain the per-inode loss counters: only the connection that
@@ -2044,8 +1984,6 @@ namespace td {
                             conn.keymapKnown       = false;
                             conn.boundaryKnown     = false;
                             conn.atBoundary        = false;
-                            conn.boundaryRemaining = 0U;
-                            conn.boundaryHeaderLen = 0U;
                         }
                         boundaryLost_.insert(lostKey);
                     }

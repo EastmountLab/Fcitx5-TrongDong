@@ -261,13 +261,24 @@ int main(int argc, char** argv) {
             }
             // Rejection before enqueue: no event could have been emitted.
             if (cancelled != 0U) {
+                TD_WARN("ebpf: edit rejected before enqueue (id=" << id << ", reason=cancelled)");
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
                 continue;
             }
-            const uint64_t currentFocus = EbpfWaylandObserver::instance().focusGeneration();
+            FocusGenerationCounts focusCounts;
+            const uint64_t currentFocus = EbpfWaylandObserver::instance().focusGeneration(&focusCounts);
             if (requestFocus == 0U || requestFocus != currentFocus) {
-                TD_WARN("ebpf: edit rejected before send: focus generation mismatch (request="
-                        << requestFocus << ", current=" << currentFocus << ")");
+                TD_WARN("ebpf: edit rejected before send: focus generation mismatch (id="
+                        << id << ", request=" << requestFocus << ", current=" << currentFocus << ") focus totals:"
+                        << " wl_enter=" << focusCounts.waylandEnter
+                        << " wl_leave=" << focusCounts.waylandLeave
+                        << " x11_in=" << focusCounts.x11FocusIn
+                        << " x11_out=" << focusCounts.x11FocusOut
+                        << " x11_key_target=" << focusCounts.x11KeyTarget
+                        << " connection_lost=" << focusCounts.connectionLost
+                        << " refresh_error=" << focusCounts.refreshError
+                        << " keyboard_poll_error=" << focusCounts.keyboardPollError
+                        << " wire_poll_error=" << focusCounts.wirePollError);
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
                 continue;
             }
@@ -278,14 +289,14 @@ int main(int argc, char** argv) {
                     text[i] =
                         static_cast<char32_t>(__atomic_load_n(&slot.text[i], __ATOMIC_ACQUIRE));
             }
-            const bool started = keyboard.emitAsync(
+            const char* rejection = keyboard.emitAsync(
                 id, count, std::move(text),
                 [region, bestIndex, id, seq, generation](int result, size_t applied) {
                     publishCompletion(region, bestIndex, id, seq, generation, result, applied);
                 },
                 requestFocus, keymapMode);
-            if (!started) {
-                TD_WARN("ebpf: edit rejected before send: no verified focused target");
+            if (rejection) {
+                TD_WARN("ebpf: edit rejected before enqueue (id=" << id << ", reason=" << rejection << ")");
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
             }
         }

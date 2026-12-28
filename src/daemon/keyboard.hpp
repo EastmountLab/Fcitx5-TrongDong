@@ -30,7 +30,7 @@ namespace td {
         bool                      available() const;
         [[nodiscard]] uint64_t    nextRequestId();
         // `count` backspaces, then `text` typed through the keymap.
-        bool emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
+        const char* emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
                        uint64_t expectedFocusGeneration = 0, uint32_t keymapMode = 0U);
         void cancel(uint64_t requestId);
         void cancelAll();
@@ -63,7 +63,7 @@ namespace td {
             uint8_t            keymapMode = 0;
             Completion         done;
         };
-        static bool capture(Work& work);
+        static const char* capture(Work& work);
         bool        emitWayland(const Work& work, size_t& applied, bool& rejectedBeforeSend);
         bool        emitX11(const Work& work, size_t& applied);
         // True once the client has consumed every native byte the server sent, so a
