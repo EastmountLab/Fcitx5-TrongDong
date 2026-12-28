@@ -17,13 +17,13 @@ namespace {
 constexpr std::string_view header = "app_id,mode,encoding,fallback,keymap,erase";
 constexpr std::string_view previousHeader = "app_id,mode,encoding,fallback,keymap";
 constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
-enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, Suggestions, MacrosAuto, Restore, ColumnCount };
+enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
 constexpr std::array<string_view, ColumnCount> columnNames{
-    "app_id", "mode", "encoding", "fallback", "keymap", "erase", "suggestions", "macros_auto", "restore"};
+    "app_id", "mode", "encoding", "fallback", "keymap", "erase", "suggestions", "macros_auto", "restore", "allow_private_input"};
 #else
 constexpr std::string_view header = "app_id,mode,encoding";
-enum ProfileColumn { AppId, Mode, Encoding, Suggestions, MacrosAuto, Restore, ColumnCount };
-constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding", "suggestions", "macros_auto", "restore"};
+enum ProfileColumn { AppId, Mode, Encoding, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
+constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding", "suggestions", "macros_auto", "restore", "allow_private_input"};
 #endif
 
 bool validAppId(string_view name) {
@@ -156,6 +156,7 @@ AppProfiles readAppProfiles(string_view input) {
         profile.suggestions = choice(fields[Suggestions], profileToggles);
         profile.macrosAuto = choice(fields[MacrosAuto], profileToggles);
         profile.restore = choice(fields[Restore], restoreModes);
+        profile.allowPrivateInput = choice(fields[AllowPrivateInput], profileToggles);
         if (!validAppId(name) || !profiles.try_emplace(std::move(name), profile).second)
             throw std::invalid_argument("Invalid or duplicate app ID in profiles");
     }
@@ -180,12 +181,18 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
     });
     if (hasTyping)
         result += ",suggestions,macros_auto,restore";
+    const bool hasPrivate = std::ranges::any_of(profiles, [](const auto& row) {
+        return row.second.allowPrivateInput.has_value();
+    });
+    if (hasPrivate)
+        result += ",allow_private_input";
     result += '\n';
     for (const auto& [name, selection] : profiles) {
         if (!validAppId(name) || (selection.mode && *selection.mode >= modes.size()) ||
             (selection.suggestions && *selection.suggestions >= profileToggles.size()) ||
             (selection.macrosAuto && *selection.macrosAuto >= profileToggles.size()) ||
             (selection.restore && *selection.restore >= restoreModes.size()) ||
+            (selection.allowPrivateInput && *selection.allowPrivateInput >= profileToggles.size()) ||
 #if TD_WITH_EBPF
             (selection.encoding && *selection.encoding >= codecNames.size()) ||
             (selection.fallback && *selection.fallback >= fallbacks.size()) ||
@@ -228,6 +235,11 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
             appendChoice(selection.suggestions, profileToggles);
             appendChoice(selection.macrosAuto, profileToggles);
             appendChoice(selection.restore, restoreModes);
+        }
+        if (hasPrivate) {
+            result += ',';
+            if (selection.allowPrivateInput)
+                writeField(result, profileToggles[*selection.allowPrivateInput]);
         }
         result += '\n';
     }

@@ -145,6 +145,7 @@ FCITX_CONFIGURATION(
     OptionWithAnnotation<Mode, EnumAnnotation> mode{this, "Mode", "Output mode", defaultOutputMode};
     OptionWithAnnotation<OutputCodec, EnumAnnotation> codec{
         this, "OutputCodec", "Default output encoding", OutputCodec::Unicode};
+    Option<bool> allowPrivateInput{this, "AllowPrivateInput", "Allow typing in private and password fields", false};
     TD_APP_PROFILES_EDITOR);
 #undef TD_APP_PROFILES_EDITOR
 

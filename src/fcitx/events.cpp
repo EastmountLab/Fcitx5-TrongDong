@@ -25,6 +25,23 @@ void Addon::watchFrontendUpdates() {
     }
 }
 
+void Addon::syncPrivacy(InputContext& ic, Context& s) {
+    const auto current = privacyState(ic, s);
+    if (current == s.privacyState)
+        return;
+    s.privacyState = current;
+#if TD_WITH_EBPF
+    cancelEbpf(s);
+    s.ebpfLastInjectionNs = 0;
+#endif
+    if (s.applying) {
+        discardHeld(s);
+        td_context_reset(s.policy.get());
+    } else {
+        clear(ic, s);
+    }
+}
+
 void Addon::handleFrontendUpdate(Event& e) {
     auto& ic = *static_cast<InputContextEvent&>(e).inputContext();
     auto& s = *ic.propertyFor(&factory_);
@@ -35,17 +52,13 @@ void Addon::handleFrontendUpdate(Event& e) {
         discardHeld(s);
         return;
     }
-    if (s.enabled && ic.capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
-#if TD_WITH_EBPF
-        cancelEbpf(s);
-#endif
-        discardHeld(s);
-        td_context_reset(s.policy.get());
-        if (!s.applying) {
-            clear(ic, s);
-            updateLane(ic, s);
+    if (s.enabled) {
+        syncPrivacy(ic, s);
+        if (isPrivate(ic) && !canEdit(ic, s)) {
+            if (!s.applying)
+                updateLane(ic, s);
+            return;
         }
-        return;
     }
     const bool reportedText = e.type() == EventType::InputContextSurroundingTextUpdated;
     if (reportedText)
@@ -73,7 +86,9 @@ void Addon::activate(const InputMethodEntry&, InputContextEvent& e) {
     auto& s = *ic.propertyFor(&factory_);
     td_context_reset(s.policy.get());
     s.enabled = true;
-    TD_DEBUG("addon activate program=" + std::string(ic.program()) + " frontend=" + std::string(ic.frontendName()));
+    syncPrivacy(ic, s);
+    if (!isPrivate(ic))
+        TD_DEBUG("addon activate program=" + std::string(ic.program()) + " frontend=" + std::string(ic.frontendName()));
     syncMenuActions(ic, true);
     updateLane(ic, s, true);
 }
@@ -92,27 +107,32 @@ void Addon::deactivate(const InputMethodEntry&, InputContextEvent& e) {
     }
     clear(ic, s);
     s.enabled = false;
-    TD_DEBUG("addon deactivate program=" + std::string(ic.program()));
+    if (!isPrivate(ic))
+        TD_DEBUG("addon deactivate program=" + std::string(ic.program()));
     s.shownLane.reset();
     syncMenuActions(ic, false);
 }
 void Addon::reset(const InputMethodEntry&, InputContextEvent& e) {
     auto& ic = *e.inputContext();
     auto& s = *ic.propertyFor(&factory_);
-    TD_DEBUG("addon reset program=" + std::string(ic.program()));
+    syncPrivacy(ic, s);
+    if (!isPrivate(ic))
+        TD_DEBUG("addon reset program=" + std::string(ic.program()));
     if (s.applying) {
         return;
     }
 #if TD_WITH_EBPF
     if (s.ebpfRequestId != 0 || !s.ebpfEcho.empty()) {
-        TD_DEBUG("addon reset ignored during eBPF echo");
+        if (!isPrivate(ic))
+            TD_DEBUG("addon reset ignored during eBPF echo");
         return;
     }
     if (s.ebpfLastInjectionNs != 0) {
         const uint64_t nowNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
         if (nowNs >= s.ebpfLastInjectionNs && nowNs - s.ebpfLastInjectionNs < 100000000ULL) {
-            TD_DEBUG("addon reset ignored shortly after eBPF injection");
+            if (!isPrivate(ic))
+                TD_DEBUG("addon reset ignored shortly after eBPF injection");
             return;
         }
     }

@@ -47,7 +47,7 @@ Mode Addon::requestedMode(InputContext* ic) {
     if (!ic) {
         return *settings_.output->mode;
     }
-    auto f = frame(*ic);
+    auto f = frame(*ic, *ic->propertyFor(&factory_));
     return static_cast<Mode>(td_mode(engine_.get(), ic->propertyFor(&factory_)->policy.get(), &f));
 }
 
@@ -93,6 +93,7 @@ void Addon::updateAllModeActions() {
     instance_->inputContextManager().foreachFocused([this](InputContext* ic) {
         auto& s = *ic->propertyFor(&factory_);
         if (s.enabled) {
+            syncPrivacy(*ic, s);
             for (auto& choice : choices_) {
                 choice.update(ic);
             }
@@ -120,7 +121,7 @@ bool Addon::setMode(InputContext* ic, uint8_t mode) {
     if (s.ebpfRequestId == 0)
 #endif
         settleHeldLiteral(*ic, s);
-    auto f = frame(*ic);
+    auto f = frame(*ic, *ic->propertyFor(&factory_));
     if (!td_choose_mode(engine_.get(), s.policy.get(), &f, mode)) {
         return false;
     }
@@ -156,7 +157,7 @@ void Addon::setCodec(InputContext* ic, uint8_t value) {
     const auto& context = *ic->propertyFor(&factory_);
     if (!context.enabled || context.applying)
         return;
-    const auto f = frame(*ic);
+    const auto f = frame(*ic, *ic->propertyFor(&factory_));
     if (!td_choose_codec(engine_.get(), &f, value))
         return;
     settings_.output.mutableValue()->codec.setValue(static_cast<OutputCodec>(requestedCodec(nullptr)));

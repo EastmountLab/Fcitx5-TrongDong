@@ -76,8 +76,7 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
         return;
     }
 #endif
-    if (same && s.enabled && ic.hasFocus() && ic.program() == program &&
-        !ic.capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
+    if (same && canEdit(ic, s) && ic.program() == program) {
         // On timeout, flush buffered input as literal text.
         std::string literal;
         for (const auto& key : pending) {
@@ -114,7 +113,8 @@ void Addon::armEchoTimeout(InputContext& ic, Context& s) {
 #endif
                 drainKeys(ic, s);
                 if (!s.heldKeys.empty()) {
-                    TD_WARN("surrounding: snapshot confirmation timed out");
+                    if (!isPrivate(ic))
+                        TD_WARN("surrounding: snapshot confirmation timed out");
                     settleHeldLiteral(ic, s);
                     updateLane(ic, s);
                 }
@@ -129,7 +129,8 @@ void Addon::armEchoTimeout(InputContext& ic, Context& s) {
 void Addon::enqueue(InputContext& ic, Context& s, HeldKey key, bool first) {
     constexpr size_t maxHeld = 128;
     if (s.heldKeys.size() == maxHeld) {
-        TD_WARN("delivery: pending input queue reached its limit");
+        if (!isPrivate(ic))
+            TD_WARN("delivery: pending input queue reached its limit");
         if (first) {
             s.heldKeys.insert(s.heldKeys.begin(), std::move(key));
             settleHeldLiteral(ic, s);
@@ -169,7 +170,8 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
 #endif
         const auto current = frame(ic, s, explicitEcho);
         if (td_echo_state(engine_.get(), s.policy.get(), &current) == TdEchoState::Conflict) {
-            TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
+            if (!isPrivate(ic))
+                TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
             settleHeldLiteral(ic, s);
             return;
         }

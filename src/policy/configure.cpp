@@ -38,7 +38,7 @@ std::string normalizeInline(string_view text) {
 TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     const std::array flags = {c.modern,       c.grapheme,     c.nfd,
                               c.macros_auto,  c.suggestions,   c.free_marking,
-                              c.auto_segment, c.common_dictionary, c.foreign_onset};
+                              c.auto_segment, c.common_dictionary, c.foreign_onset, c.allow_private_input};
     if (c.mode >= modes.size() ||
 #if TD_WITH_EBPF
         c.fallback >= fallbacks.size() ||
@@ -130,6 +130,7 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     next.mode = c.mode;
     next.macrosAuto = c.macros_auto;
     next.suggestions = c.suggestions;
+    next.allowPrivateInput = c.allow_private_input;
     const bool anySuggestions = next.suggestions || std::ranges::any_of(next.profiles, [](const auto& row) {
         return row.second.suggestions.value_or(0) != 0;
     });

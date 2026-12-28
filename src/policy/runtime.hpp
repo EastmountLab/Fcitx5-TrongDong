@@ -15,7 +15,7 @@ typedef struct {
 } TdBytes;
 typedef struct {
     uint8_t mode, map, pending, spell, restore, modern, grapheme, nfd;
-    uint8_t macros_auto, suggestions;
+    uint8_t macros_auto, suggestions, allow_private_input;
     uint8_t free_marking, auto_segment, common_dictionary, foreign_onset;
 #if TD_WITH_EBPF
     uint8_t codec, fallback;
@@ -69,6 +69,7 @@ void td_engine_free(TdEngine*);
 int td_engine_configure(TdEngine*, const TdConfig*);
 TdBytes td_engine_error(const TdEngine*);
 TdBytes td_engine_lexicon(const TdEngine*);
+bool td_allows_private_input(const TdEngine*, TdBytes app);
 TdContext* td_context_new(void);
 void td_context_free(TdContext*);
 void td_context_reset(TdContext*);

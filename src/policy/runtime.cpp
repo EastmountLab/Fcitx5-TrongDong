@@ -44,6 +44,14 @@ bool td::ebpfConfigured(const TdEngine& e) {
 }
 #endif
 TdBytes td_engine_lexicon(const TdEngine* e) { return e ? span(e->lexiconWire) : TdBytes{}; }
+bool td_allows_private_input(const TdEngine* e, TdBytes app) {
+    if (!e || (app.len && !app.data))
+        return false;
+    const std::string_view name = app.len ? std::string_view(app.data, app.len) : std::string_view{};
+    const auto it = e->profiles.find(name);
+    return it == e->profiles.end() ? e->allowPrivateInput
+                                   : it->second.allowPrivateInput.value_or(e->allowPrivateInput) != 0;
+}
 TdContext* td_context_new() { return new TdContext; }
 void td_context_free(TdContext* c) { delete c; }
 void td_context_reset(TdContext* c) {

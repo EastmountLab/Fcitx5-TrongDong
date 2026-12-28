@@ -128,6 +128,7 @@
 {"Encoding", "Bảng mã"},
 {"Fallback", "Dự phòng"},
 {"eBPF NFD erase unit", "Đơn vị xóa Unicode tổ hợp"},
+{"Allow typing in private and password fields", "Cho gõ trong ô riêng tư và mật khẩu"},
 {"Default uses the global setting.", "Mặc định dùng cấu hình chung."},
 {"Default uses the global mode.", "Mặc định dùng chế độ gõ chung."},
 {"Default uses the global encoding.", "Mặc định dùng bảng mã chung."},

@@ -84,7 +84,8 @@ void Addon::setSuggestions(InputContext& ic, Context& s, std::string_view shown)
 }
 
 void Addon::clear(InputContext& ic, Context& s) {
-    TD_DEBUG("addon clear program=" + ic.program());
+    if (!isPrivate(ic))
+        TD_DEBUG("addon clear program=" + ic.program());
     discardHeld(s);
 #if TD_WITH_EBPF
     s.ebpfEcho.clear();

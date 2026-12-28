@@ -33,7 +33,11 @@ struct HeldKey {
 };
 
 struct Context final : InputContextProperty {
+    explicit Context(const TdEngine* e) : engine(e) {}
     ~Context() override;
+    const TdEngine* engine;
+    uint8_t privacyState = 0;
+    uint8_t applyingPrivacy = 0;
     std::unique_ptr<TdContext, decltype(&td_context_free)> policy{td_context_new(),
                                                                   td_context_free};
     bool enabled = false;
@@ -67,6 +71,8 @@ struct Context final : InputContextProperty {
 TdFrame frame(const fcitx::InputContext&, bool explicitEcho = false);
 TdFrame frame(const fcitx::InputContext&, const Context&, bool explicitEcho = false);
 std::string copy(TdBytes);
+bool isPrivate(const fcitx::InputContext&);
+uint8_t privacyState(const fcitx::InputContext&, const Context&);
 bool canEdit(const fcitx::InputContext&, const Context&);
 
 } // namespace td::frontend

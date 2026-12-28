@@ -32,9 +32,9 @@ struct AppPreference {
 #else
     std::optional<uint8_t> mode{}, encoding{};
 #endif
-    std::optional<uint8_t> suggestions{}, macrosAuto{}, restore{};
+    std::optional<uint8_t> suggestions{}, macrosAuto{}, restore{}, allowPrivateInput{};
     bool empty() const {
-        return !mode && !encoding && !suggestions && !macrosAuto && !restore
+        return !mode && !encoding && !suggestions && !macrosAuto && !restore && !allowPrivateInput
     #if TD_WITH_EBPF
                && !fallback && !keymap && !erase
     #endif

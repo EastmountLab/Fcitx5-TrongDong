@@ -22,7 +22,17 @@ Context::~Context() {
 }
 static TdBytes bytes(std::string_view s) { return {s.data(), s.size()}; }
 std::string copy(TdBytes s) { return s.len ? std::string(s.data, s.len) : std::string{}; }
-TdFrame frame(const InputContext& ic, bool explicitEcho) {
+static std::string_view appId(const InputContext& ic, const Context& s) {
+    if (!ic.program().empty())
+        return ic.program();
+#if TD_WITH_EBPF
+    if (ic.frontendName() == "wayland_v2")
+        return s.observedAppId;
+#endif
+    return {};
+}
+
+static TdFrame makeFrame(const InputContext& ic, bool explicitEcho, bool allowPrivate) {
     TdFrame f{};
     f.app = bytes(ic.program());
     if (ic.frontendName() == "androidfrontend")
@@ -38,9 +48,8 @@ TdFrame frame(const InputContext& ic, bool explicitEcho) {
     if (ic.hasFocus()) {
         f.flags |= TD_FOCUS;
     }
-    if (caps.testAny(CapabilityFlag::PasswordOrSensitive)) {
+    if (isPrivate(ic) && !allowPrivate)
         f.flags |= TD_SENSITIVE;
-    }
     if (ic.isPreeditEnabled() && caps.test(CapabilityFlag::Preedit)) {
         f.flags |= TD_PREEDIT;
     }
@@ -55,8 +64,12 @@ TdFrame frame(const InputContext& ic, bool explicitEcho) {
     return f;
 }
 
+TdFrame frame(const InputContext& ic, bool explicitEcho) {
+    return makeFrame(ic, explicitEcho, false);
+}
+
 TdFrame frame(const InputContext& ic, const Context& s, bool explicitEcho) {
-    auto f = frame(ic, explicitEcho);
+    auto f = makeFrame(ic, explicitEcho, (privacyState(ic, s) & 4U) != 0U);
 #if TD_WITH_EBPF
     if (f.app.len == 0U && ic.frontendName() == "wayland_v2") {
         s.observedAppId = EbpfClient::instance().focusedApp();
@@ -67,9 +80,27 @@ TdFrame frame(const InputContext& ic, const Context& s, bool explicitEcho) {
     return f;
 }
 
+bool isPrivate(const InputContext& ic) {
+    return ic.capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive);
+}
+
+uint8_t privacyState(const InputContext& ic, const Context& s) {
+    const auto caps = ic.capabilityFlags();
+    const uint8_t kind = (caps.test(CapabilityFlag::Password) ? 1U : 0U) |
+                         (caps.test(CapabilityFlag::Sensitive) ? 2U : 0U);
+    if (!kind)
+        return 0;
+#if TD_WITH_EBPF
+    if (ic.program().empty() && ic.frontendName() == "wayland_v2")
+        s.observedAppId = EbpfClient::instance().focusedApp();
+#endif
+    return td_allows_private_input(s.engine, bytes(appId(ic, s))) ? kind | 4U : kind;
+}
+
 bool canEdit(const InputContext& ic, const Context& s) {
-    return s.enabled && ic.hasFocus() &&
-           !ic.capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive);
+    const auto privacy = privacyState(ic, s);
+    return s.enabled && ic.hasFocus() && (!s.applying || s.applyingPrivacy == privacy) &&
+           (privacy == 0U || (privacy & 4U) != 0U);
 }
 
 } // namespace td::frontend

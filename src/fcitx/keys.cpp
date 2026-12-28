@@ -34,6 +34,7 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
     if (!s.enabled || s.applying) {
         return;
     }
+    syncPrivacy(ic, s);
 #if TD_WITH_EBPF
     if (!s.ebpfEcho.empty()) {
         uint32_t token = 0;

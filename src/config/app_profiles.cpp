@@ -101,6 +101,8 @@ std::vector<AppProfile> profileRows(const AppProfiles& profiles) {
     for (const auto& [id, prefs] : profiles) {
         auto& row = rows.emplace_back();
         row.appId.setValue(id);
+        if (prefs.allowPrivateInput)
+            row.allowPrivateInput.setValue(static_cast<ProfileToggle>(*prefs.allowPrivateInput + 1));
         if (prefs.mode)
             row.mode.setValue(static_cast<ProfileMode>(*prefs.mode + 1));
         if (prefs.suggestions)
@@ -130,6 +132,7 @@ AppProfiles profilesFromConfig(const fcitx::RawConfig& config, const AppProfiles
             const auto* id = row.valueByPath("AppId");
             AppPreference profile;
             profile.mode = readChoice(row, "Mode", modes);
+            profile.allowPrivateInput = readChoice(row, "AllowPrivateInput", profileToggles);
             profile.encoding = readChoice(row, "Encoding", codecNames);
 #if TD_WITH_EBPF
             profile.fallback = readChoice(row, "Ebpf/Fallback", fallbacks);

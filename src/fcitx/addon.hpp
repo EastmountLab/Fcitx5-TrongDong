@@ -113,13 +113,14 @@ class Addon final : public fcitx::InputMethodEngineV2 {
 #endif
     void persistSettings();
     bool loadSettings(const fcitx::RawConfig&, bool allowIO = false);
+    void syncPrivacy(InputContext&, Context&);
     bool handleShortcut(fcitx::KeyEvent&, Context&);
     uint32_t translateKey(const fcitx::Key&, bool hasSuggestions) const;
     void routeKey(fcitx::KeyEvent&, Context&, uint32_t);
 
     Instance* instance_;
     std::unique_ptr<TdEngine, decltype(&td_engine_free)> engine_{td_engine_new(), td_engine_free};
-    FactoryFor<Context> factory_{[](InputContext&) { return new Context; }};
+    FactoryFor<Context> factory_{[this](InputContext&) { return new Context(engine_.get()); }};
     std::string label(std::string_view) const;
     config::Settings settings_;
     mutable std::unique_ptr<config::Settings> displaySettings_;

@@ -45,7 +45,8 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     TdPlan p;
     const int stepRc = td_step_bridge(engine_.get(), s.policy.get(), &f, key.token, &p);
     if (stepRc == 0) {
-        TD_ERROR("delivery: core did not produce an edit plan");
+        if (!isPrivate(ic))
+            TD_ERROR("delivery: core did not produce an edit plan");
         return false;
     }
     if (p.wait_snapshot && !p.replace_selection) {
@@ -56,7 +57,8 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     }
     if (p.commit_len > sizeof(p.commit) || p.preedit_len > sizeof(p.preedit) ||
         p.suggestions_len > sizeof(p.suggestions)) {
-        TD_ERROR("delivery: edit plan exceeds frontend buffer bounds");
+        if (!isPrivate(ic))
+            TD_ERROR("delivery: edit plan exceeds frontend buffer bounds");
         clear(ic, s);
         return false;
     }
@@ -73,6 +75,7 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
             s.observedWhileApplying = false;
         }
     } guard{engine_.get(), ic, s};
+    s.applyingPrivacy = privacyState(ic, s);
     s.applying = true;
 #if TD_WITH_EBPF
     const auto lane = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));

@@ -288,6 +288,49 @@ static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy, 
                             : "Unstarted queued edit: returned its own original key in order\n");
     return 0;
 }
+
+static int checkPrivateEbpf(Instance& instance, Run& r) {
+    using namespace std::chrono_literals;
+    Client client(instance, false, "private-ebpf", "wayland_v2");
+    client.setCapabilityFlags(CapabilityFlags{CapabilityFlag::Password} | CapabilityFlag::Preedit);
+    r.settings({{"Output/Mode", "eBPF"}, {"Ebpf/DefaultFallback", "Passthrough"},
+                {"Output/AllowPrivateInput", "True"}});
+    r.focus(client);
+    auto* mode = instance.userInterfaceManager().lookupAction("trongdong-mode");
+    auto* state = client.propertyAs<td::frontend::Context>("trongdong_context");
+    CHECK(mode && state);
+    bool sent = false;
+    const auto start = std::chrono::steady_clock::now();
+    auto timer = instance.eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 1000, 1000,
+        [&](EventSourceTime* timer, uint64_t) {
+            CHECK(std::chrono::steady_clock::now() - start < 4s);
+            if (!sent && mode->shortText(&client) == "Mode: eBPF") {
+                // Allowed private field: the edit goes to the daemon exactly
+                // like any other eBPF field instead of the fallback lane.
+                CHECK(r.key(client, FcitxKey_a) && state->ebpfRequestId != 0);
+                sent = true;
+            }
+            if (sent && state->ebpfRequestId == 0) {
+                CHECK(client.forwarded.empty());
+                instance.eventLoop().exit();
+                return false;
+            }
+            timer->setTime(fcitx::now(CLOCK_MONOTONIC) + 5000);
+            timer->setOneShot();
+            return true;
+        });
+    instance.eventLoop().exec();
+    CHECK(sent);
+    r.unfocus(client);
+    // Without the option every key passes straight through to the application.
+    r.settings({{"Output/AllowPrivateInput", "False"}});
+    r.focus(client);
+    CHECK(!r.key(client, FcitxKey_a) && state->ebpfRequestId == 0);
+    r.unfocus(client);
+    std::cout << "Private field allowed: the eBPF daemon handles the edit\n";
+    return 0;
+}
 #endif
 
 int main(int argc,char **argv) {
@@ -298,7 +341,8 @@ int main(int argc,char **argv) {
     const bool ambiguous = argc == 3 && std::string_view(argv[2]) == "--check-ambiguous";
     const bool busy = argc == 3 && std::string_view(argv[2]) == "--check-fallback-busy";
     const bool shift = argc == 3 && std::string_view(argv[2]) == "--check-shift-passthrough";
-    if (checkFallbackMode || ambiguous || busy || shift) {
+    const bool privateEbpf = argc == 3 && std::string_view(argv[2]) == "--check-private-ebpf";
+    if (checkFallbackMode || ambiguous || busy || shift || privateEbpf) {
         if (busy)
             CHECK(setenv("TD_TEST_SLOTS_BUSY", "1", 1) == 0);
         else
@@ -310,7 +354,7 @@ int main(int argc,char **argv) {
             CHECK(unsetenv("TD_TEST_AMBIGUOUS") == 0);
     }
     CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging") ||
-          checkFallbackMode || ambiguous || busy || shift);
+          checkFallbackMode || ambiguous || busy || shift || privateEbpf);
 #else
     CHECK(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--check-logging"));
 #endif
@@ -343,6 +387,8 @@ int main(int argc,char **argv) {
 #if TD_WITH_EBPF
     if (checkFallbackMode || ambiguous || busy || shift)
         return checkFallback(instance, r, ambiguous, busy, shift);
+    if (privateEbpf)
+        return checkPrivateEbpf(instance, r);
 #endif
     {
         Client firstRun(instance, false, "first-run-mode");
@@ -359,6 +405,46 @@ int main(int argc,char **argv) {
         CHECK(next && next->isChecked(&firstRun));
         r.unfocus(firstRun);
         r.settings({{"Output/Mode", "Preedit"}});
+    }
+    {
+        const auto passwordCaps = CapabilityFlags{CapabilityFlag::Password} | CapabilityFlag::Preedit;
+        const auto privateCaps = CapabilityFlags{CapabilityFlag::Sensitive} | CapabilityFlag::Preedit |
+                                 CapabilityFlag::SurroundingText;
+        Client password(instance, false, "PRIVATE_PASSWORD_PREEDIT", "androidfrontend");
+        password.setCapabilityFlags(passwordCaps);
+        r.focus(password);
+        CHECK(!r.key(password, FcitxKey_a) && password.preedit().empty());
+        r.unfocus(password);
+        r.settings({{"Output/Mode", "Preedit"}, {"Lexicon/Suggestions", "True"},
+                    {"AppProfiles/0/AppId", "PRIVATE_PASSWORD_PREEDIT"},
+                    {"AppProfiles/0/AllowPrivateInput", "On"}});
+        r.focus(password);
+        r.textKeys(password, "as");
+        CHECK(password.preedit() == "á" && password.inputPanel().candidateList());
+        CHECK(r.key(password, FcitxKey_space) && password.text == "á ");
+        r.unfocus(password);
+        engine->reloadConfig();
+        r.focus(password);
+        r.textKeys(password, "af");
+        CHECK(password.preedit() == "à");
+        r.unfocus(password);
+
+        Client sensitive(instance, true, "PRIVATE_SURROUNDING_TEXT");
+        sensitive.setCapabilityFlags(privateCaps);
+        r.settings({{"Output/Mode", "Surrounding"}, {"Output/AllowPrivateInput", "True"},
+                    {"AppProfiles/0/AppId", "PRIVATE_PASSWORD_PREEDIT"},
+                    {"AppProfiles/0/AllowPrivateInput", "Off"}});
+        r.focus(password);
+        CHECK(!r.key(password, FcitxKey_a) && password.preedit().empty());
+        r.unfocus(password);
+        r.focus(sensitive);
+        r.textKeys(sensitive, "as");
+        CHECK(sensitive.text == "á" && sensitive.deletes == 1 && sensitive.preedit().empty());
+        CHECK(sensitive.inputPanel().candidateList());
+        r.settings({{"Output/AllowPrivateInput", "False"}});
+        CHECK(!r.key(sensitive, FcitxKey_f) && sensitive.text == "á");
+        r.unfocus(sensitive);
+        r.settings({{"Output/Mode", "Preedit"}, {"Lexicon/Suggestions", "False"}});
     }
     if (discover) {
         const auto* entry = instance.inputMethodManager().entry("trongdong");

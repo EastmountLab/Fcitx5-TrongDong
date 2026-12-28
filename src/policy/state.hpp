@@ -81,7 +81,7 @@ struct TdEngine {
     uint8_t map{}, mode{}, codec{};
 #endif
     bool macrosAuto{true};
-    bool nfd{}, suggestions{}, autoSegment{};
+    bool nfd{}, suggestions{}, autoSegment{}, allowPrivateInput{};
     std::shared_ptr<const td::Dictionary> dictionary;
     std::shared_ptr<const td::SuggestionIndex> suggestionIndex;
     uint64_t epoch{1};

@@ -99,6 +99,9 @@ FCITX_CONFIGURATION(
     TooltipEnum<ProfileEncoding> encoding{
         this, "Encoding", "Encoding", ProfileEncoding::Default, {}, {},
         EnumTooltip{"Default uses the global encoding."}};
+    TooltipEnum<ProfileToggle> allowPrivateInput{
+        this, "AllowPrivateInput", "Allow typing in private and password fields", ProfileToggle::Default, {}, {},
+        EnumTooltip{"Default uses the global setting."}};
     Option<AppTypingProfile> typing{this, "Typing", "Typing"};
     TD_OPTIONAL_PROFILE_FIELDS);
 #undef TD_OPTIONAL_PROFILE_FIELDS

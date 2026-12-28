@@ -109,6 +109,7 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
     }
     TdConfig c{};
     c.mode = static_cast<uint8_t>(*next.output->mode);
+    c.allow_private_input = *next.output->allowPrivateInput;
     c.map = static_cast<uint8_t>(*next.typing->map);
     c.pending = static_cast<uint8_t>(*next.typing->pending);
     c.spell = static_cast<uint8_t>(*next.typing->spell);
