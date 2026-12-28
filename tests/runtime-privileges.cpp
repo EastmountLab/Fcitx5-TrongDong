@@ -67,7 +67,8 @@ int main() {
     }
     const int epollFd = epoll_create1(EPOLL_CLOEXEC);
     assert(epollFd >= 0);
-    const auto before = td::generateDefaultKeymap();
+    // The daemon loads its default keymap during source startup, before seccomp.
+    assert(!td::generateDefaultKeymap().empty());
     constexpr int mapCommands[] = {
         BPF_MAP_LOOKUP_ELEM, BPF_MAP_UPDATE_ELEM, BPF_MAP_DELETE_ELEM, BPF_MAP_GET_NEXT_KEY,
     };
@@ -101,7 +102,6 @@ int main() {
     assert(epoll_pwait(epollFd, &event, 1, 0, nullptr) == 0);
     const int proc = openat(AT_FDCWD, "/proc/self/status", O_RDONLY | O_CLOEXEC);
     assert(proc >= 0 && close(proc) == 0);
-    assert(td::generateDefaultKeymap() == before);
     const int local = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     const int diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
     assert(local >= 0 && diag >= 0);
