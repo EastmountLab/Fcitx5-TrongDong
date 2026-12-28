@@ -2,7 +2,7 @@
 
 ## Preedit
 
-Chế độ mặc định. Trống Đồng gửi chữ đang soạn qua preedit và chốt chữ qua
+Chế độ mặc định của bản không có eBPF. Trống Đồng gửi chữ đang soạn qua preedit và chốt chữ qua
 Fcitx5. Ứng dụng quyết định cách hiển thị preedit.
 
 Mặc định, Esc đưa từ đang soạn về chuỗi phím gốc và giữ nó trong preedit.
@@ -25,7 +25,7 @@ phần văn bản còn lại khớp. Vùng chọn thông thường vẫn do ứn
 
 ## eBPF
 
-Chế độ tùy chọn dùng [daemon](transport.md).
+Chế độ mặc định của bản Linux có [daemon](transport.md).
 
 Khi chế độ này không sẵn sàng, **Default fallback when eBPF is unavailable**
 chọn **Passthrough**, **Preedit** (mặc định) hoặc **Surrounding**. **Passthrough**
@@ -35,5 +35,5 @@ chọn **Passthrough**, **Preedit** (mặc định) hoặc **Surrounding**. **Pa
 ## Chọn chế độ
 
 Menu lưu chế độ theo ứng dụng. **Use global mode for this app** khôi phục
-chế độ chung cho ứng dụng đó. Phím **Cycle output mode** hiện thông báo
+chế độ chung cho ứng dụng đó. Phím **Cycle output mode** (mặc định Ctrl + phím dấu huyền) hiện thông báo
 Fcitx5 với chế độ vừa chọn.

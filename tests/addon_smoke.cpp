@@ -344,6 +344,22 @@ int main(int argc,char **argv) {
     if (checkFallbackMode || ambiguous || busy || shift)
         return checkFallback(instance, r, ambiguous, busy, shift);
 #endif
+    {
+        Client firstRun(instance, false, "first-run-mode");
+        r.focus(firstRun);
+        auto& ui = instance.userInterfaceManager();
+#if TD_WITH_EBPF
+        CHECK(ui.lookupAction("trongdong-mode-ebpf")->isChecked(&firstRun));
+        const auto* next = ui.lookupAction("trongdong-mode-preedit");
+#else
+        CHECK(ui.lookupAction("trongdong-mode-preedit")->isChecked(&firstRun));
+        const auto* next = ui.lookupAction("trongdong-mode-surrounding");
+#endif
+        CHECK(r.key(firstRun, FcitxKey_grave, false, KeyState::Ctrl));
+        CHECK(next && next->isChecked(&firstRun));
+        r.unfocus(firstRun);
+        r.settings({{"Output/Mode", "Preedit"}});
+    }
     if (discover) {
         const auto* entry = instance.inputMethodManager().entry("trongdong");
         CHECK(entry);
@@ -714,7 +730,7 @@ int main(int argc,char **argv) {
         engine->getConfig()->save(defaults);
         CHECK(defaults.valueByPath("Typing/Spelling") && *defaults.valueByPath("Typing/Spelling")=="Relaxed");
         CHECK(defaults.valueByPath("Typing/Restore") && *defaults.valueByPath("Typing/Restore")=="Immediate");
-        CHECK(defaults.valueByPath("Typing/ModernTone") && *defaults.valueByPath("Typing/ModernTone")=="True");
+        CHECK(defaults.valueByPath("Typing/ModernTone") && *defaults.valueByPath("Typing/ModernTone")=="False");
 
         Client defaultsClient(instance,false,"default-settings");
         r.focus(defaultsClient);

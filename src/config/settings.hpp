@@ -119,7 +119,7 @@ FCITX_CONFIGURATION(
     OptionWithAnnotation<Pending, EnumAnnotation> pending{this, "PendingTone", "Tone before vowel", Pending::Off};
     OptionWithAnnotation<Spell, EnumAnnotation> spell{this, "Spelling", "Spelling check", Spell::Relaxed};
     OptionWithAnnotation<Restore, EnumAnnotation> restore{this, "Restore", "Restore invalid input", Restore::Immediate};
-    Option<bool> modern{this, "ModernTone", "Place tone as in hoà, thuỷ", true};
+    Option<bool> modern{this, "ModernTone", "Place tone as in hoà, thuỷ", false};
     Option<bool> graphemeBackspace{this, "GraphemeBackspace",
                                    "Backspace deletes visible output instead of undoing a key",
                                    true};
@@ -135,9 +135,14 @@ FCITX_CONFIGURATION(
         this, "EditAppProfiles", ui::translate(ui::schemaLanguage(), "Edit app profiles…"), \
         appProfileEditorUri};
 #endif
+#if TD_WITH_EBPF
+inline constexpr auto defaultOutputMode = Mode::Ebpf;
+#else
+inline constexpr auto defaultOutputMode = Mode::Preedit;
+#endif
 FCITX_CONFIGURATION(
     OutputSettings,
-    OptionWithAnnotation<Mode, EnumAnnotation> mode{this, "Mode", "Output mode", Mode::Preedit};
+    OptionWithAnnotation<Mode, EnumAnnotation> mode{this, "Mode", "Output mode", defaultOutputMode};
     OptionWithAnnotation<OutputCodec, EnumAnnotation> codec{
         this, "OutputCodec", "Default output encoding", OutputCodec::Unicode};
     TD_APP_PROFILES_EDITOR);
@@ -145,7 +150,8 @@ FCITX_CONFIGURATION(
 
 FCITX_CONFIGURATION(
     ShortcutsSettings,
-    KeyListOption cycleModeKey{this, "CycleModeKey", "Cycle output mode", {}, KeyListConstrain()};
+    KeyListOption cycleModeKey{this, "CycleModeKey", "Cycle output mode", {Key("Control+grave")},
+                               KeyListConstrain()};
     KeyListOption restoreKey{
         this, "RestoreKey", "Restore original keystrokes", {Key("Escape")},
         KeyListConstrain(fcitx::KeyConstrainFlag::AllowModifierLess)};

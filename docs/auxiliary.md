@@ -4,7 +4,7 @@
 
 Cấu hình mặc định dùng **Relaxed** để kiểm tra chính tả, **Immediate**
 để khôi phục phím gốc khi phát hiện từ không hợp lệ, và đặt dấu theo kiểu
-**hoà, thuỷ**.
+**hòa, khỏe, thủy**.
 
 ## Backspace
 
