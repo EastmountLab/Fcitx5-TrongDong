@@ -98,7 +98,9 @@ constexpr int kAllowedSyscalls[] = {
     __NR_write,
     __NR_close,
     __NR_fstat,
+#ifdef __NR_poll
     __NR_poll,
+#endif
     __NR_ppoll,
     __NR_recvfrom,
     __NR_recvmsg,
@@ -186,11 +188,24 @@ bool retainPtraceOnly() {
 // pinned == 0: pidfd_open allowed without restriction (factory filter).
 // pinned != 0: pidfd_open allowed only for args[0] == pinned, per thread.
 bool installSeccomp(uint32_t pinned) {
+#if defined(__x86_64__) && !defined(__ILP32__)
+    constexpr uint32_t auditArch = AUDIT_ARCH_X86_64;
+#elif defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    constexpr uint32_t auditArch = AUDIT_ARCH_AARCH64;
+#elif defined(__riscv) && __riscv_xlen == 64
+    constexpr uint32_t auditArch = AUDIT_ARCH_RISCV64;
+#else
+    constexpr uint32_t auditArch = 0U;
+#endif
+    if constexpr (auditArch == 0U) {
+        errno = ENOTSUP;
+        return false;
+    }
     std::vector<struct sock_filter> f;
     f.reserve(2 * std::size(kAllowedSyscalls) + 16);
     auto emit = [&](struct sock_filter insn) { f.push_back(insn); };
     emit(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)));
-    emit(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
+    emit(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, auditArch, 1, 0));
     emit(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
     emit(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
     for (const int nr : kAllowedSyscalls) {
