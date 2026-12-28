@@ -17,18 +17,17 @@
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 
-/* PT_REGS_PARM* needs a struct pt_regs definition, which normally comes from
- * vmlinux.h. This object only reads the argument registers of a uprobe, so the
- * minimal kernel layout is declared here for the architectures enabled in Meson.
- * Offsets match the kernel's struct pt_regs; nothing else is read. The x86_64
+/* PT_REGS_PARM* needs the register layout selected by libbpf. The minimal
+ * layouts below match the register prefix of the kernel's struct pt_regs.
+ * libbpf uses the userspace struct tag for ARM64. The x86_64
  * layout is the default so editors and clangd (which do not pass the target
  * define) still parse this file; Meson sets __TARGET_ARCH_*.
  */
 #if defined(__TARGET_ARCH_arm64)
-struct pt_regs {
+typedef struct user_pt_regs {
     unsigned long regs[31];
     unsigned long sp, pc, pstate;
-};
+} td_pt_regs;
 #elif defined(__TARGET_ARCH_riscv)
 struct pt_regs {
     unsigned long epc, ra, sp, gp, tp, t0, t1, t2, s0, s1;
@@ -42,6 +41,9 @@ struct pt_regs {
     unsigned long rax, rcx, rdx, rsi, rdi;
     unsigned long orig_rax, rip, cs, eflags, rsp, ss;
 };
+#endif
+#if !defined(__TARGET_ARCH_arm64)
+typedef struct pt_regs td_pt_regs;
 #endif
 
 /* Processes whose sends are observed: the Wayland compositor (learned from
@@ -320,7 +322,7 @@ enum {
     TD_DIRECT = 3
 };
 
-static __always_inline int record_enter(struct pt_regs* regs, __u32 kind) {
+static __always_inline int record_enter(td_pt_regs* regs, __u32 kind) {
     __u64 task = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(task >> 32);
     if (!bpf_map_lookup_elem(&watched_tgids, &tgid) && !bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
@@ -462,7 +464,7 @@ static __always_inline int record_exit(long ret) {
     return emit_inflight(&item, (__u64)ret, TD_WIRE_BYTES);
 }
 
-static __always_inline int record_read_enter(struct pt_regs* regs) {
+static __always_inline int record_read_enter(td_pt_regs* regs) {
     __u64 task = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(task >> 32);
     if (!bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
@@ -514,7 +516,7 @@ static __always_inline int path_matches(const char* norm, const struct display_p
 /* Record connect() to the display socket.  The socket inode is only known
  * after the syscall succeeds, so the fd is remembered here and resolved on
  * exit. */
-static __always_inline int record_connect_enter(struct pt_regs* regs) {
+static __always_inline int record_connect_enter(td_pt_regs* regs) {
     const __s32 fd      = (__s32)PT_REGS_PARM1(regs);
     const void* addr    = (const void*)PT_REGS_PARM2(regs);
     const __u32 addrlen = (__u32)PT_REGS_PARM3(regs);
@@ -597,7 +599,7 @@ static __always_inline int record_connect_exit(long ret) {
 
 SEC("raw_tp/sys_enter")
 int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
-    struct pt_regs regs;
+    td_pt_regs regs;
     if (bpf_probe_read_kernel(&regs, sizeof(regs), (const void*)ctx->args[0]))
         return 0;
     const long syscall_nr = (long)ctx->args[1];
@@ -624,7 +626,7 @@ int td_sys_exit(struct bpf_raw_tracepoint_args* ctx) {
 
 SEC("raw_tp/sys_enter")
 int td_client_write_enter(struct bpf_raw_tracepoint_args* ctx) {
-    struct pt_regs regs;
+    td_pt_regs regs;
     if (bpf_probe_read_kernel(&regs, sizeof(regs), (const void*)ctx->args[0]))
         return 0;
     const long syscall_nr = (long)ctx->args[1];
