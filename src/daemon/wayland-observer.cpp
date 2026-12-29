@@ -2756,7 +2756,7 @@ namespace td {
                 else if ((fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
                     pollResult = -EIO;
                 else
-                    pollResult = ring_buffer__poll(ring_, 0);
+                    pollResult = ring_buffer__consume(ring_);
             } else {
                 pollResult = ring_buffer__poll(ring_, 100);
             }
