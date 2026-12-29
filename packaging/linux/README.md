@@ -19,16 +19,16 @@ Arch chạy `makepkg` trong `packaging/linux/archlinux`. FreeBSD chạy
 
 CI build và test trực tiếp bằng các recipe trên. Release dùng phiên bản
 của tag; dispatch lại tag cũ vẫn dùng recipe từ commit chạy workflow.
-Debian, Alpine và FreeBSD vẫn có tarball bên cạnh package native.
-Không dùng tarball làm bản nhị phân chung cho mọi distro.
+Debian, Alpine và FreeBSD phát hành tarball song song với package native.
+Mỗi distro dùng package native làm bản cài chính.
 
 Gói Linux giữ eBPF và cấp file capability cho riêng `trongdongd` khi
-cài/nâng cấp; không restart Fcitx5. Tarball không chạy hook cài đặt.
-Flatpak vẫn là extension riêng, không kèm eBPF.
+cài/nâng cấp; phiên Fcitx5 đang chạy được giữ nguyên. Tarball chỉ chứa
+nội dung package. Flatpak phát hành dưới dạng extension riêng với eBPF tắt.
 
 Trống Đồng phát hành theo GPL-3.0-or-later và dùng BronzeCore theo
 Apache-2.0. Meson cài văn bản giấy phép cho mọi bản phát hành qua
-`share/trongdong/licenses/`; không cần copy riêng trong recipe từng distro.
+`share/trongdong/licenses/`; mọi recipe dùng chung thư mục này.
 
 Gói Linux kèm layout Wayland **Trống Đồng (trongdong_us)** dạng extension
 XKB trong thư mục `xkeyboard-config.d/trongdong`. Cài gói không đổi layout
@@ -42,10 +42,9 @@ Dữ liệu US đi kèm gói sinh từ xkeyboard-config 2.49; giấy phép ngu�
 `sh packaging/linux/regenerate-us-keymap.sh build/src/auto-keymap/td-keymap`.
 
 Mode uinput là lựa chọn riêng trên Wayland. Nó cần quyền ghi vào
-`/dev/uinput` và layout thực tế có đủ route Unicode; khi thiếu một trong
-hai, dùng `Output/DefaultFallback` hoặc override theo app. Package không
-mở quyền thiết bị đại trà và không tự cấp capability cho `td-uinputd`.
-Daemon chỉ dùng nhánh mở thiết bị bằng capability nếu quyền thường bị
-từ chối và quản trị viên đã cấp capability. Sau khi mở, nó hạ quyền
-trước khi xử lý request; không có binary launcher riêng.
+`/dev/uinput` và layout thực tế có đủ route Unicode; backend dùng
+`Output/DefaultFallback` hoặc override theo app khi route chưa đủ. Quyền
+thiết bị được mở theo policy runtime; `td-uinputd` chỉ dùng capability khi
+quản trị viên đã cấp. Daemon mở thiết bị trong cùng binary, hạ quyền trước
+khi xử lý request rồi chạy tiếp trong runtime đã giới hạn.
 uinput dùng keymap hệ thống do compositor gửi cho client và lấy route trực tiếp từ keymap đó.
