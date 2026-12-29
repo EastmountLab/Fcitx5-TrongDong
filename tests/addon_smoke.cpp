@@ -67,6 +67,8 @@ public:
     std::string preedit() const { return inputPanel().clientPreedit().toString(); }
     void simulate(std::string_view s) { commitStringImpl(std::string(s)); }
     void commitStringImpl(const std::string &s) override {
+        if (ignoreEmptyCommit && s.empty())
+            return;
         commitAt(s, utf8::length(s));
     }
     void commitStringWithCursorImpl(const std::string &s, size_t cursor) override {
@@ -107,7 +109,7 @@ public:
     std::vector<std::pair<Key, int>> forwarded;
     void updatePreeditImpl() override {}
     std::string text;
-    bool stale=false,normalizeNfc=false;
+    bool stale=false,normalizeNfc=false,ignoreEmptyCommit=false;
     unsigned deletes=0, commits=0;
 private:
     size_t byte(unsigned n) const {
@@ -919,6 +921,24 @@ int main(int argc,char **argv) {
         CHECK(r.key(completion,FcitxKey_s) && completion.text=="anh" && !completion.deletes);
         CHECK(r.key(completion,FcitxKey_space) && completion.text=="ánh " && completion.deletes==1);
         r.unfocus(completion);
+
+        Client refusesEmpty(instance,true,"inline-completion-refuses-empty");
+        refusesEmpty.ignoreEmptyCommit = true;
+        r.focus(refusesEmpty);
+        r.textKeys(refusesEmpty,"a");
+        refusesEmpty.setText("abc",3,1);
+        CHECK(r.key(refusesEmpty,FcitxKey_s) && refusesEmpty.text=="abc" && !refusesEmpty.deletes);
+        CHECK(r.key(refusesEmpty,FcitxKey_n) && refusesEmpty.forwarded.empty());
+        // Autocomplete has reselected a different suggestion before the
+        // empty commit was confirmed. Neither queued physical key can vanish.
+        refusesEmpty.setText("address",7,1);
+        CHECK(r.key(refusesEmpty,FcitxKey_h));
+        CHECK(refusesEmpty.forwarded.size()==3 &&
+              refusesEmpty.forwarded[0].first.sym()==FcitxKey_s &&
+              refusesEmpty.forwarded[1].first.sym()==FcitxKey_n &&
+              refusesEmpty.forwarded[2].first.sym()==FcitxKey_h &&
+              !refusesEmpty.deletes);
+        r.unfocus(refusesEmpty);
         r.settings({{"Output/Mode","Preedit"}});
     }
     {

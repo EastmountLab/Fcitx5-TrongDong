@@ -60,6 +60,7 @@ struct Context final : InputContextProperty {
     std::unique_ptr<EventSource> echoDispatch;
     bool explicitEcho = false;
     std::vector<HeldKey> heldKeys;
+    std::optional<std::string> completionWaitApp;
     std::string heldProgram;
 #if TD_WITH_EBPF
     mutable std::string observedAppId;

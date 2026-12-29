@@ -650,6 +650,27 @@ void coldSurroundingStart() {
 
 void inlineCompletion() {
     constexpr auto flags = TD_FOCUS | TD_SURROUNDING | TD_SERIAL_ECHO;
+    {
+        Fixture preedit;
+        preedit.configure();
+        CHECK(shown(preedit.key('a', "abc", 3, 1, flags | TD_PREEDIT, 1)) == "a");
+        const auto continued = preedit.key('s', "abcd", 4, 1, flags | TD_PREEDIT, 2);
+        CHECK(continued.consume && shown(continued) == "á" &&
+              !continued.erase && !continued.wait_snapshot && !continued.replace_selection);
+    }
+#if TD_WITH_EBPF
+    {
+        Fixture ebpf;
+        ebpf.config.mode = 2;
+        ebpf.configure();
+        const auto first = ebpf.key('a', "", 0, 0, flags, 1);
+        CHECK(first.consume && first.from_ebpf && committed(first) == "a");
+        const auto selected = ebpf.key('s', "abc", 3, 1, flags, 2);
+        CHECK(selected.consume && selected.from_ebpf && selected.erase == 1 &&
+              committed(selected) == "á" && !selected.wait_snapshot &&
+              !selected.replace_selection && !selected.surrounding_edit);
+    }
+#endif
     for (const bool backwards : {false, true}) {
         Fixture f;
         f.config.mode = 1;

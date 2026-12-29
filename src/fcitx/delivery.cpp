@@ -97,9 +97,12 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     }
 #endif
     const bool replacesText = p.surrounding_edit || p.erase || p.erase_after || p.replace_selection;
+    const auto completionApp = p.replace_selection && p.wait_snapshot
+        ? std::optional{copy(f.app)} : std::nullopt;
     const auto consumed =
         replacesText ? applySurrounding(ic, s, f, p, explicitEcho) : applyPreedit(ic, s, p);
     if (consumed && p.wait_snapshot) {
+        s.completionWaitApp = completionApp;
         if (wait)
             *wait = true;
         dispatchAfterFrontendUpdate(ic, s, s.observedWhileApplying);

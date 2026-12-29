@@ -17,6 +17,7 @@ using namespace fcitx;
 void Addon::discardHeld(Context& s) {
     s.heldKeys.clear();
     s.heldProgram.clear();
+    s.completionWaitApp.reset();
     if (s.echoTimeout) {
         s.echoTimeout->setEnabled(false);
     }
@@ -52,6 +53,11 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
         return;
     }
     const auto current = frame(ic, s);
+    // If autocomplete rejects the empty commit or selects a different
+    // suggestion, no surrounding deletion was authorized. Give this same
+    // focused application the original keys so it owns the selection.
+    const bool completion = s.completionWaitApp && mayUseHeld(ic, s) &&
+                            *s.completionWaitApp == copy(current.app);
 #if TD_WITH_EBPF
     const bool ebpf = s.ebpfRequestId != 0 ||
                       std::any_of(s.heldKeys.begin(), s.heldKeys.end(),
@@ -64,7 +70,18 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
 #if TD_WITH_EBPF
     cancelEbpf(s);
 #endif
+    const auto completionApp = s.completionWaitApp;
     clear(ic, s);
+    if (completion) {
+        for (const auto& key : pending) {
+            if (!canEdit(ic, s) || ic.program() != program ||
+                *completionApp != copy(frame(ic, s).app))
+                break;
+            if (key.raw)
+                ic.forwardKey(*key.raw, false, key.time);
+        }
+        return;
+    }
 #if TD_WITH_EBPF
     if (ebpf) {
         for (const auto& key : pending) {
@@ -169,12 +186,15 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
         }
 #endif
         const auto current = frame(ic, s, explicitEcho);
-        if (td_echo_state(engine_.get(), s.policy.get(), &current) == TdEchoState::Conflict) {
+        const auto echo = td_echo_state(engine_.get(), s.policy.get(), &current);
+        if (echo == TdEchoState::Conflict) {
             if (!isPrivate(ic))
                 TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
             settleHeldLiteral(ic, s);
             return;
         }
+        if (echo == TdEchoState::Ready)
+            s.completionWaitApp.reset();
         bool wait = false;
         const auto key = s.heldKeys.front();
         const auto consumed = deliver(ic, s, key.token, &wait, explicitEcho, key.raw, key.time);
