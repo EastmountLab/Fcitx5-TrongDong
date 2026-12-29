@@ -74,6 +74,34 @@ jobs:
         with:
           cmdline-tools-version: '12266719'
           packages: 'build-tools;36.1.0'
+      - name: Assemble universal Android APK
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          abis = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+          root = Path("unsigned")
+          common = None
+          with ZipFile(root / "universal-unaligned.apk", "w") as merged:
+              for abi in abis:
+                  with ZipFile(root / f"Unsigned-android-{abi}.apk") as apk:
+                      names = apk.namelist()
+                      lib = f"lib/{abi}/libtrongdong.so"
+                      if len(set(names)) != len(names) or [n for n in names if n.startswith("lib/")] != [lib]:
+                          raise SystemExit(f"{abi}: unexpected APK entries")
+                      files = {n: apk.read(n) for n in names if n != lib}
+                      if common is None:
+                          common = files
+                          for n, data in files.items():
+                              merged.writestr(apk.getinfo(n), data)
+                      elif common != files:
+                          raise SystemExit(f"{abi}: non-native APK contents differ")
+                      merged.writestr(apk.getinfo(lib), apk.read(lib))
+          PY
+          "$ANDROID_HOME/build-tools/36.1.0/zipalign" -P 16 -f 4 \
+            unsigned/universal-unaligned.apk unsigned/Unsigned-android-universal.apk
+          rm unsigned/universal-unaligned.apk
       - name: Sign and verify APKs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -88,7 +116,7 @@ jobs:
           unset ANDROID_KEYSTORE_BASE64
           tools="$ANDROID_HOME/build-tools/36.1.0"
           mkdir signed
-          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+          for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
             out="signed/TrongDong-android-$abi.apk"
             "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
               --ks-key-alias trongdong --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
@@ -139,7 +167,7 @@ jobs:
             files+=("TrongDong-flatpak-$arch.flatpak")
           done
           files+=(TrongDong-desktop-freebsd-x86_64.tar.gz)
-          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+          for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
             files+=("TrongDong-android-$abi.apk")
           done
           for file in "${files[@]}"; do
