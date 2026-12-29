@@ -6,8 +6,10 @@
 #pragma once
 #include "wire-observer.h"
 #include "x11-frames.hpp"
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -58,6 +60,8 @@ namespace td {
         uint64_t wirePollError = 0;
     };
 
+    // Aggregate observer telemetry.  No payload bytes, keycodes or app text
+    // are recorded here; only counts and elapsed nanoseconds.
     class EbpfWaylandObserver final {
       public:
         static EbpfWaylandObserver& instance();
@@ -113,6 +117,7 @@ namespace td {
         // True once the worker has completed its first connection refresh:
         // the UNIX_DIAG table and the focus cache are populated.
         bool refreshedOnce();
+        // Snapshot of aggregate observer counters (safe to call while running).
         void stop();
 
         EbpfWaylandObserver(const EbpfWaylandObserver&)            = delete;
@@ -121,7 +126,7 @@ namespace td {
         EbpfWaylandObserver& operator=(EbpfWaylandObserver&&)      = delete;
 
       private:
-        EbpfWaylandObserver() = default;
+        EbpfWaylandObserver();
         ~EbpfWaylandObserver();
 
         enum class PeerCheck { Confirmed, Pending, Rejected };
@@ -193,8 +198,8 @@ namespace td {
         };
         int               initialize();
         void              run();
-        void              keyboardRun();
         void              refreshLoop();
+        void              requestRefresh();
         bool              refreshConnections();
         void              onObservation(const td_wire_event& event);
         void              onBytes(const td_wire_event& event);
@@ -218,7 +223,6 @@ namespace td {
         std::mutex        mutex_;
         std::mutex        trackMutex_;
         std::thread       worker_;
-        std::thread       keyboardThread_;
         std::thread       refreshThread_;
         std::atomic<bool> stop_{false};
         // Bumped after every connection refresh; the daemon waits for the
@@ -228,7 +232,6 @@ namespace td {
         int                                      refreshRetries_ = 0;
         bpf_object*                              object_         = nullptr;
         ring_buffer*                             ring_           = nullptr;
-        ring_buffer*                             keyboardRing_   = nullptr;
         std::vector<bpf_link*>                   links_;
         int                                      watcherFd_        = -1;
         int                                      lostFd_           = -1;
@@ -240,6 +243,7 @@ namespace td {
         int                                      trackedServersFd_ = -1;
         int                                      clientCaptureFd_  = -1;
         int                                      displayPathsFd_   = -1;
+        int                                      lostEventsFd_     = -1;
         pid_t                                    compositor_       = 0;
         pid_t                                    x11Server_        = 0;
         uint64_t                                 lostCount_        = 0;
@@ -254,7 +258,11 @@ namespace td {
         };
         std::unordered_map<uint64_t, UnknownBytes> unknownBytes_;
         std::unordered_map<uint64_t, ClientParser> clientParsers_;
-        std::atomic<bool>                          refreshRequested_{false};
+        std::mutex                                 refreshMutex_;
+        std::condition_variable                    refreshCv_;
+        bool                                       refreshRequested_ = false;
+        bool                                       refreshRetryPending_ = false;
+        std::chrono::steady_clock::time_point      nextFullScan_{};
         std::atomic<pid_t>                         excludedPid_{0};
         std::unordered_set<uint64_t>               trackedClientInodes_;
         std::unordered_map<uint64_t, int32_t>      trackedClientPids_;
@@ -264,5 +272,6 @@ namespace td {
         std::unordered_set<uint64_t>               trackedServerInodes_;
         std::unordered_set<uint64_t>               baselineSet_;
         std::unordered_set<uint64_t>               boundaryLost_;
+
     };
 } // namespace td

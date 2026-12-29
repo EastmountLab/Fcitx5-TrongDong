@@ -136,11 +136,6 @@ struct {
 } observations SEC(".maps");
 
 struct {
-    __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, TD_WIRE_KEYBOARD_RING_BYTES);
-} keyboard_events SEC(".maps");
-
-struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
     __type(key, __u32);
@@ -266,6 +261,12 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
         __u32 value = 1U << reason;
         bpf_map_update_elem(&lost_reasons, &inode, &value, BPF_ANY);
     }
+    /* Publish the loss only after both per-inode maps are updated, so user
+     * space that observes a new generation is guaranteed to find the entry. */
+    __u32 zero = 0;
+    __u64* generation = bpf_map_lookup_elem(&lost_events, &zero);
+    if (generation)
+        __sync_fetch_and_add(generation, 1);
 }
 
 /* Raw tracepoints (raw_tp/sys_enter, raw_tp/sys_exit) avoid tracefs, which

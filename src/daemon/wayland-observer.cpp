@@ -8,6 +8,7 @@
 #include "object-path.h"
 #include "fd-acquire.hpp"
 #include "fd-source.hpp"
+#include "unix-diag.hpp"
 
 #include <algorithm>
 #include <array>
@@ -81,41 +82,59 @@ namespace td {
         }
 
         // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic,clang-diagnostic-sign-compare,cppcoreguidelines-narrowing-conversions)
+        void scanPidOwners(pid_t pid, OwnerTable& owners) {
+            if (pid <= 0)
+                return;
+            const auto proc = std::filesystem::path("/proc") / std::to_string(pid);
+            struct stat procStat{};
+            if (stat(proc.c_str(), &procStat) != 0)
+                return;
+            // /proc/<pid>/fd read permissions determine which sockets are visible.
+            // Do not discard Xorg merely because its UID differs from fcitx5.
+            const auto      fds = proc / "fd";
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(fds, std::filesystem::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+                const auto fdStr = it->path().filename().string();
+                if (!numeric(fdStr.c_str()))
+                    continue;
+                const auto link = std::filesystem::read_symlink(it->path(), ec);
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                const uint64_t ino = socketInode(link.string());
+                if (ino != 0U)
+                    owners[ino].push_back({.pid = pid, .fd = static_cast<int>(std::strtol(fdStr.c_str(), nullptr, 10))});
+            }
+        }
+
         OwnerTable listSocketOwners() {
             OwnerTable owners;
             for (const auto& entry : std::filesystem::directory_iterator("/proc", std::filesystem::directory_options::skip_permission_denied)) {
                 const auto name = entry.path().filename().string();
                 if (!numeric(name.c_str()))
                     continue;
-                const auto  pid = static_cast<pid_t>(std::strtol(name.c_str(), nullptr, 10));
-                struct stat procStat{};
-                if (pid <= 0 || (stat(entry.path().c_str(), &procStat) != 0))
-                    continue;
-                // /proc/<pid>/fd read permissions determine which sockets are visible.
-                // Do not discard Xorg merely because its UID differs from fcitx5.
-                const auto      fds = entry.path() / "fd";
-                std::error_code ec;
-                for (std::filesystem::directory_iterator it(fds, std::filesystem::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-                    const auto fdStr = it->path().filename().string();
-                    if (!numeric(fdStr.c_str()))
-                        continue;
-                    const auto link = std::filesystem::read_symlink(it->path(), ec);
-                    if (ec) {
-                        ec.clear();
-                        continue;
-                    }
-                    const uint64_t ino = socketInode(link.string());
-                    if (ino != 0U)
-                        owners[ino].push_back({.pid = pid, .fd = static_cast<int>(std::strtol(fdStr.c_str(), nullptr, 10))});
-                }
+                const auto pid = static_cast<pid_t>(std::strtol(name.c_str(), nullptr, 10));
+                scanPidOwners(pid, owners);
             }
             return owners;
         }
 
-        struct UnixEntry {
-            uint64_t    peer = 0;
-            std::string name;
-        };
+        // Targeted scan for the periodic refresh: client-side descriptors
+        // come from the fd source's inode->pid map, so the periodic scan only
+        // needs the known display-server pids.  A full /proc walk is still
+        // used for the slower reconciliation pass and for connect verification.
+        OwnerTable listSocketOwnersForPids(const std::vector<pid_t>& pids) {
+            OwnerTable owners;
+            std::vector<pid_t> sorted = pids;
+            std::sort(sorted.begin(), sorted.end());
+            sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+            for (const pid_t pid : sorted)
+                scanPidOwners(pid, owners);
+            return owners;
+        }
+
+        using UnixEntry = unixdiag::Entry;
 
         // Matches struct display_path in wire-observer.bpf.c.
         struct DisplayPath {
@@ -147,78 +166,20 @@ namespace td {
                 close(fd);
                 return result;
             }
-            bool                    complete    = false;
-            bool                    stop        = false;
-            bool                    interrupted = false;
+            unixdiag::ParseState    state;
             std::array<char, 65536> buffer{};
-            while (!stop) {
+            while (!state.stop) {
                 const ssize_t n = recv(fd, buffer.data(), buffer.size(), MSG_TRUNC);
                 if (n <= 0)
                     break;
                 if (static_cast<size_t>(n) > buffer.size())
                     break; // truncated datagram: the dump is incomplete
-                int bytes = static_cast<int>(n);
-                for (auto* nl = reinterpret_cast<nlmsghdr*>(buffer.data()); NLMSG_OK(nl, bytes); nl = NLMSG_NEXT(nl, bytes)) {
-                    if ((nl->nlmsg_flags & NLM_F_DUMP_INTR) != 0)
-                        interrupted = true;
-                    if (nl->nlmsg_type == NLMSG_DONE) {
-                        // NLMSG_DONE carries an int status for dumps: only a
-                        // clean termination makes the table complete; a partial
-                        // or interrupted table must not be used to prove
-                        // absence.
-                        int status = 0;
-                        if (nl->nlmsg_len >= NLMSG_LENGTH(sizeof(status)))
-                            std::memcpy(&status, NLMSG_DATA(nl), sizeof(status));
-                        complete = status == 0;
-                        stop     = true;
-                        break;
-                    }
-                    if (nl->nlmsg_type == NLMSG_ERROR) {
-                        stop = true;
-                        break;
-                    }
-                    if (nl->nlmsg_type != SOCK_DIAG_BY_FAMILY || static_cast<size_t>(nl->nlmsg_len) < static_cast<size_t>(NLMSG_LENGTH(sizeof(unix_diag_msg))))
-                        continue;
-                    const auto* diag = static_cast<const unix_diag_msg*>(NLMSG_DATA(nl));
-                    if (diag->udiag_family != AF_UNIX || diag->udiag_type != SOCK_STREAM)
-                        continue;
-                    uint64_t    peer = 0;
-                    std::string name;
-                    int         attrBytes = static_cast<int>(nl->nlmsg_len) - NLMSG_LENGTH(sizeof(unix_diag_msg)); // NOLINT(bugprone-narrowing-conversions)
-                    auto*       attr      = reinterpret_cast<rtattr*>(static_cast<char*>(NLMSG_DATA(nl)) + NLMSG_ALIGN(sizeof(unix_diag_msg)));
-                    for (; RTA_OK(attr, attrBytes); attr = RTA_NEXT(attr, attrBytes)) {
-                        if (attr->rta_type == UNIX_DIAG_PEER && RTA_PAYLOAD(attr) >= sizeof(uint32_t)) {
-                            uint32_t value = 0;
-                            std::memcpy(&value, RTA_DATA(attr), sizeof(value));
-                            peer = value;
-                        } else if (attr->rta_type == UNIX_DIAG_NAME && RTA_PAYLOAD(attr) > 0) {
-                            name.assign(static_cast<const char*>(RTA_DATA(attr)), RTA_PAYLOAD(attr));
-                            if (!name.empty() && name[0] == '\0') {
-                                // Abstract socket: the kernel returns the name
-                                // bytes verbatim (leading NUL).  A trailing NUL
-                                // is part of the name, not padding.  Normalise
-                                // the leading NUL to the '@' form used by every
-                                // "@" + path comparison.
-                                name[0] = '@';
-                            } else {
-                                // Pathname socket: sun_path is NUL terminated and
-                                // may carry trailing NUL padding.
-                                while (!name.empty() && name.back() == '\0')
-                                    name.pop_back();
-                            }
-                        }
-                    }
-                    if (peer != 0U || !name.empty())
-                        result.emplace(diag->udiag_ino, UnixEntry{.peer = peer, .name = std::move(name)});
-                }
-                // Trailing bytes that do not form a complete nlmsghdr mean
-                // the datagram was cut short: the dump is incomplete.
-                if (!stop && bytes != 0)
+                if (!unixdiag::parseDatagram(buffer.data(), static_cast<size_t>(n), result, state))
                     break;
             }
             close(fd);
             if (completeOut != nullptr)
-                *completeOut = complete && !interrupted;
+                *completeOut = state.complete && !state.interrupted;
             return result;
         }
 
@@ -364,6 +325,9 @@ namespace td {
         return *observer;
     }
 
+    EbpfWaylandObserver::EbpfWaylandObserver() {
+    }
+
     EbpfWaylandObserver::~EbpfWaylandObserver() {
         stop();
     }
@@ -420,6 +384,7 @@ namespace td {
         watcherFd_         = bpf_object__find_map_fd_by_name(object_, "watched_tgids");
         lostFd_            = bpf_object__find_map_fd_by_name(object_, "lost_by_inode");
         lostReasonsFd_     = bpf_object__find_map_fd_by_name(object_, "lost_reasons");
+        lostEventsFd_      = bpf_object__find_map_fd_by_name(object_, "lost_events");
         sentBytesFd_       = bpf_object__find_map_fd_by_name(object_, "server_sent_bytes");
         readBytesFd_       = bpf_object__find_map_fd_by_name(object_, "client_read_bytes");
         trackedInodesFd_   = bpf_object__find_map_fd_by_name(object_, "tracked_client_inodes");
@@ -442,9 +407,8 @@ namespace td {
                 (void)bpf_map_update_elem(displayPathsFd_, &i, &value, BPF_ANY);
             }
         }
-        const int events   = bpf_object__find_map_fd_by_name(object_, "observations");
-        const int kbEvents = bpf_object__find_map_fd_by_name(object_, "keyboard_events");
-        if (watcherFd_ < 0 || lostFd_ < 0 || lostReasonsFd_ < 0 || events < 0 || kbEvents < 0 || clientCaptureFd_ < 0)
+        const int events = bpf_object__find_map_fd_by_name(object_, "observations");
+        if (watcherFd_ < 0 || lostFd_ < 0 || lostReasonsFd_ < 0 || events < 0 || clientCaptureFd_ < 0)
             return -ENOENT;
         if (watcherFd_ >= 0) {
             for (const pid_t pid : {compositor_, x11Server_}) {
@@ -462,9 +426,6 @@ namespace td {
         ring_ = ring_buffer__new(events, &EbpfWaylandObserver::ringCallback, this, nullptr);
         if (ring_ == nullptr)
             return -ENOMEM;
-        keyboardRing_ = ring_buffer__new(kbEvents, &EbpfWaylandObserver::ringCallback, this, nullptr);
-        if (keyboardRing_ == nullptr)
-            return -ENOMEM;
         return 0;
     }
 
@@ -477,10 +438,6 @@ namespace td {
             if (ring_ != nullptr) {
                 ring_buffer__free(ring_);
                 ring_ = nullptr;
-            }
-            if (keyboardRing_ != nullptr) {
-                ring_buffer__free(keyboardRing_);
-                keyboardRing_ = nullptr;
             }
             for (auto* link : links_)
                 bpf_link__destroy(link);
@@ -498,13 +455,19 @@ namespace td {
         std::scoped_lock lock(mutex_);
         if (worker_.joinable())
             return 0;
-        if (ring_ == nullptr || keyboardRing_ == nullptr)
+        if (ring_ == nullptr)
             return -ENOTCONN;
         refreshCount_.store(0, std::memory_order_release);
         stop_.store(false, std::memory_order_release);
-        worker_         = std::thread(&EbpfWaylandObserver::run, this);
-        keyboardThread_ = std::thread(&EbpfWaylandObserver::keyboardRun, this);
-        refreshThread_  = std::thread(&EbpfWaylandObserver::refreshLoop, this);
+        {
+            std::scoped_lock refreshLock(refreshMutex_);
+            refreshRequested_ = false;
+        }
+        refreshRetryPending_ = false;
+        refreshRetries_      = 0;
+        nextFullScan_        = {};
+        worker_              = std::thread(&EbpfWaylandObserver::run, this);
+        refreshThread_       = std::thread(&EbpfWaylandObserver::refreshLoop, this);
         return 0;
     }
 
@@ -574,7 +537,7 @@ namespace td {
         // kernel sees the real server's sends.
         watchDescendants(pid);
         TD_DEBUG("observer: server pid=" + std::to_string(pid) + " x11=" + std::to_string(isX11 ? 1 : 0));
-        refreshRequested_.store(true, std::memory_order_release);
+        requestRefresh();
     }
 
     void EbpfWaylandObserver::noteClientSocket(uint64_t clientInode, int32_t pid, bool isX11) {
@@ -585,7 +548,7 @@ namespace td {
         const auto peers = unixPeers();
         const auto peer  = peers.find(clientInode);
         if (peer == peers.end() || peer->second.peer == 0U) {
-            refreshRequested_.store(true, std::memory_order_release);
+            requestRefresh();
             return;
         }
         const uint64_t   serverInode = peer->second.peer;
@@ -625,7 +588,7 @@ namespace td {
             setBaselineLocked(serverInode, clientInode);
         TD_DEBUG("observer: note client inode=" + std::to_string(clientInode) + " server=" + std::to_string(serverInode) + " pid=" + std::to_string(pid) +
                     " object=" + std::to_string(objectId));
-        refreshRequested_.store(true, std::memory_order_release);
+        requestRefresh();
     }
 
     void EbpfWaylandObserver::setBaselineLocked(uint64_t serverInode, uint64_t clientInode) {
@@ -672,7 +635,7 @@ namespace td {
                 }
             }
         }
-        refreshRequested_.store(true, std::memory_order_release);
+        requestRefresh();
     }
 
     void EbpfWaylandObserver::untrackClientInode(uint64_t clientInode) {
@@ -912,7 +875,7 @@ namespace td {
             // entry alive so wl_seat.get_keyboard is not missed while waiting;
             // verifyPendingConnects() decides once the peer is known.
             trackClientInode(clientInode, pid);
-            refreshRequested_.store(true, std::memory_order_release);
+            requestRefresh();
         }
     }
 
@@ -1016,21 +979,20 @@ namespace td {
 
     void EbpfWaylandObserver::stop() {
         stop_.store(true, std::memory_order_release);
-        if (worker_.joinable())
-            worker_.join();
-        if (keyboardThread_.joinable())
-            keyboardThread_.join();
+        {
+            std::scoped_lock refreshLock(refreshMutex_);
+            refreshRequested_ = true;
+        }
+        refreshCv_.notify_all();
         if (refreshThread_.joinable())
             refreshThread_.join();
+        if (worker_.joinable())
+            worker_.join();
         std::scoped_lock lock(mutex_);
         focused_ = {};
         if (ring_ != nullptr) {
             ring_buffer__free(ring_);
             ring_ = nullptr;
-        }
-        if (keyboardRing_ != nullptr) {
-            ring_buffer__free(keyboardRing_);
-            keyboardRing_ = nullptr;
         }
         for (auto* link : links_)
             bpf_link__destroy(link);
@@ -1060,6 +1022,7 @@ namespace td {
         trackedServersFd_ = -1;
         clientCaptureFd_  = -1;
         displayPathsFd_   = -1;
+        lostEventsFd_     = -1;
         compositor_       = 0;
         x11Server_        = 0;
     }
@@ -1079,14 +1042,11 @@ namespace td {
     }
 
     bool EbpfWaylandObserver::refreshConnections() {
-        auto       owners         = listSocketOwners();
-        bool       peersComplete  = false;
-        const auto peers          = unixPeers(&peersComplete);
-        if (owners.empty() || peers.empty())
-            return false;
         std::unordered_set<uint64_t>          trackedInodes;
         std::unordered_map<uint64_t, int32_t> trackedPids;
         std::unordered_set<uint64_t>          pendingInodes;
+        std::vector<pid_t>                    scanPids;
+        bool                                  needFullScan = false;
         {
             std::scoped_lock lock(trackMutex_);
             trackedInodes = trackedClientInodes_;
@@ -1096,7 +1056,34 @@ namespace td {
                 (void)entry;
                 pendingInodes.insert(inode);
             }
+            for (const auto inode : trackedClientInodes_) {
+                if (!trackedClientPids_.contains(inode))
+                    needFullScan = true;
+            }
         }
+        // The client-side descriptors come from the fd source's authoritative
+        // inode->pid mapping (synthesized below), so the periodic scan only
+        // needs the display-server pids to identify server-side owners.
+        if (x11Server_ > 0)
+            scanPids.push_back(x11Server_);
+        if (compositor_ > 0)
+            scanPids.push_back(compositor_);
+        if (const pid_t accepter = fdAcquireServerPid(); accepter > 0)
+            scanPids.push_back(accepter);
+        const auto now       = std::chrono::steady_clock::now();
+        const bool fullScan  = needFullScan || now >= nextFullScan_;
+        if (fullScan)
+            nextFullScan_ = now + std::chrono::seconds(5);
+        auto owners = fullScan ? listSocketOwners() : listSocketOwnersForPids(scanPids);
+        // A non-dumpable client's /proc/<pid>/fd is unreadable, but the fd
+        // source already reported its pid.  Keep the tracked inode visible to
+        // the connection builder; SOCK_DIAG still proves whether it is alive.
+        for (const auto& [inode, pid] : trackedPids) {
+            if (pid > 0 && !owners.contains(inode))
+                owners[inode].push_back({.pid = pid, .fd = -1});
+        }
+        bool                                    peersComplete = false;
+        const auto peers = unixPeers(&peersComplete);
         // A client may close its display socket while the process stays
         // alive.  Drop tracked inodes that have been absent from a complete
         // netlink SOCK_DIAG dump for a grace period so the BPF maps do not
@@ -1125,6 +1112,8 @@ namespace td {
             for (const auto inode : gone)
                 untrackClientInode(inode);
         }
+        if (owners.empty() || peers.empty())
+            return false;
         std::unordered_map<uint64_t, Connection> next;
         for (const auto& [inode, descriptors] : owners) {
             const auto diag = peers.find(inode);
@@ -1335,7 +1324,7 @@ namespace td {
             }
             if (missingTracked && refreshRetries_ < 20) {
                 ++refreshRetries_;
-                refreshRequested_.store(true, std::memory_order_release);
+                refreshRetryPending_ = true;
             } else if (!missingTracked) {
                 refreshRetries_ = 0;
             }
@@ -1344,9 +1333,9 @@ namespace td {
     }
 
     int EbpfWaylandObserver::ringCallback(void* context, void* data, size_t size) {
+        auto* observer = static_cast<EbpfWaylandObserver*>(context);
         if (size < offsetof(td_wire_event, data))
             return 0;
-        auto* observer = static_cast<EbpfWaylandObserver*>(context);
         if (size == sizeof(td_wire_event)) {
             observer->onObservation(*static_cast<const td_wire_event*>(data));
             return 0;
@@ -1656,7 +1645,7 @@ namespace td {
                         slot.data.insert(slot.data.end(), event.data, event.data + event.length);
                     }
                 }
-                refreshRequested_.store(true, std::memory_order_release);
+                requestRefresh();
             }
             return;
         }
@@ -1915,43 +1904,60 @@ namespace td {
         }
     }
 
-    void EbpfWaylandObserver::refreshLoop() {
-        using namespace std::chrono_literals;
-        auto refresh = std::chrono::steady_clock::now();
-        while (!stop_.load(std::memory_order_acquire)) {
-            const auto now = std::chrono::steady_clock::now();
-            if (refreshRequested_.exchange(false, std::memory_order_acq_rel))
-                refresh = now;
-            if (now >= refresh) {
-                try {
-                    verifyPendingConnects();
-                    reapTrackedClients();
-                    (void)refreshConnections();
-                } catch (const std::filesystem::filesystem_error&) {
-                    std::scoped_lock lock(mutex_);
-                    focused_ = {};
-                    bumpFocusLocked(&FocusGenerationCounts::refreshError);
-                }
-                refreshCount_.fetch_add(1, std::memory_order_release);
-                refresh = now + 500ms;
-            }
-            std::this_thread::sleep_for(10ms);
+    void EbpfWaylandObserver::requestRefresh() {
+        {
+            std::scoped_lock lock(refreshMutex_);
+            refreshRequested_ = true;
         }
+        refreshCv_.notify_one();
     }
 
-    void EbpfWaylandObserver::keyboardRun() {
+    void EbpfWaylandObserver::refreshLoop() {
+        using namespace std::chrono_literals;
+        using Clock = std::chrono::steady_clock;
+        constexpr auto kWatchdog   = 500ms;
+        constexpr auto kRetryDelay = 10ms;
+        auto           nextRefresh = Clock::now();
         while (!stop_.load(std::memory_order_acquire)) {
-            const int pollResult = ring_buffer__poll(keyboardRing_, 100);
-            if (pollResult < 0 && pollResult != -EINTR) {
+            bool requested = false;
+            {
+                std::unique_lock lock(refreshMutex_);
+                while (!stop_.load(std::memory_order_acquire) && !refreshRequested_ && Clock::now() < nextRefresh) {
+                    refreshCv_.wait_until(lock, nextRefresh, [this] {
+                        return stop_.load(std::memory_order_acquire) || refreshRequested_;
+                    });
+                }
+                if (stop_.load(std::memory_order_acquire))
+                    break;
+                requested         = refreshRequested_;
+                refreshRequested_ = false;
+            }
+            const auto now = Clock::now();
+            if (!requested && now < nextRefresh)
+                continue;
+            bool       retry = false;
+            refreshRetryPending_ = false;
+            try {
+                verifyPendingConnects();
+                reapTrackedClients();
+                (void)refreshConnections();
+                retry = refreshRetryPending_;
+            } catch (const std::filesystem::filesystem_error&) {
                 std::scoped_lock lock(mutex_);
                 focused_ = {};
-                bumpFocusLocked(&FocusGenerationCounts::keyboardPollError);
-                break;
+                bumpFocusLocked(&FocusGenerationCounts::refreshError);
+            }
+            refreshCount_.fetch_add(1, std::memory_order_release);
+            const auto done = Clock::now();
+            nextRefresh     = done + kWatchdog;
+            if (retry) {
+                nextRefresh = std::min(nextRefresh, done + kRetryDelay);
             }
         }
     }
 
     void EbpfWaylandObserver::run() {
+        uint64_t lastLostGeneration = 0;
         while (!stop_.load(std::memory_order_acquire)) {
             const int pollResult = ring_buffer__poll(ring_, 100);
             if (pollResult < 0 && pollResult != -EINTR) {
@@ -1962,11 +1968,37 @@ namespace td {
             }
             /* Drain the per-inode loss counters: only the connection that
              * actually lost bytes has its cached state invalidated; unrelated
-             * clients keep theirs. */
-            uint64_t lostKey = 0, lostValue = 0;
-            while (bpf_map_get_next_key(lostFd_, &lostKey, &lostKey) == 0) {
-                if (bpf_map_lookup_elem(lostFd_, &lostKey, &lostValue) != 0)
+             * clients keep theirs.  The BPF side bumps lost_events on every
+             * loss so an idle poll can skip the hash walk without delaying
+             * loss detection. */
+            bool       scanLost   = true;
+            if (lostEventsFd_ >= 0) {
+                const __u32 zero       = 0;
+                uint64_t    generation = 0;
+                if (bpf_map_lookup_elem(lostEventsFd_, &zero, &generation) == 0) {
+                    if (generation == lastLostGeneration) {
+                        scanLost = false;
+                    } else {
+                        lastLostGeneration = generation;
+                    }
+                }
+            }
+            if (!scanLost) {
+                continue;
+            }
+            uint64_t lostKey = 0;
+            bool     first   = true;
+            for (;;) {
+                uint64_t nextKey = 0;
+                if (bpf_map_get_next_key(lostFd_, first ? nullptr : &lostKey, &nextKey) != 0)
+                    break;
+                first   = false;
+                lostKey = nextKey;
+                uint64_t lostValue = 0;
+                if (bpf_map_lookup_elem(lostFd_, &lostKey, &lostValue) != 0) {
+                    (void)bpf_map_delete_elem(lostFd_, &lostKey);
                     continue;
+                }
                 if (lostValue > 0) {
                     __u32 reason = 0;
                     if (lostReasonsFd_ >= 0) {
@@ -1988,8 +2020,7 @@ namespace td {
                         boundaryLost_.insert(lostKey);
                     }
                 }
-                bpf_map_delete_elem(lostFd_, &lostKey);
-                lostKey = 0;
+                (void)bpf_map_delete_elem(lostFd_, &lostKey);
             }
         }
     }
