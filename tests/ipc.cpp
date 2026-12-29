@@ -6,6 +6,7 @@
 #include "ebpf/client.hpp"
 #include "ebpf/ipc-bootstrap.hpp"
 #include "ebpf/shm.h"
+#include "linux-preflight.hpp"
 
 #include <cassert>
 #include <chrono>
@@ -111,6 +112,8 @@ static void waitForDaemon(td::EbpfClient& client) {
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--ipc-fd=3") == 0)
         return mockDaemon();
+    if (const int status = td::test::checkMockDaemon(); status != 0)
+        return status;
 
     testBootstrap();
     const char* mode = argc == 2 ? argv[1] : "exit";

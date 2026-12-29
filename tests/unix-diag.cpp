@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "unix-diag.hpp"
+#include "linux-preflight.hpp"
 
 #include <cassert>
 #include <cerrno>
@@ -192,8 +193,14 @@ void testMultiDatagram() {
 
 } // namespace
 
-int main() {
-    testExactLookup();
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--lookup") == 0) {
+        if (const int status = td::test::checkSockDiag(); status != 0)
+            return status;
+        testExactLookup();
+        return 0;
+    }
+    assert(argc == 1);
     testCompleteDump();
     testInterruptedDump();
     testDoneErrorStatus();

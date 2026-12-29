@@ -11,17 +11,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <unistd.h>
 
 namespace {
     constexpr int kCapSysPtrace = 19;
 
-    uint64_t capEff() {
+    std::optional<uint64_t> capEff() {
         FILE* file = std::fopen("/proc/self/status", "r");
         if (file == nullptr)
-            return 0;
-        char     line[256];
-        uint64_t value = 0;
+            return std::nullopt;
+        char line[256];
+        std::optional<uint64_t> value;
         while (std::fgets(line, sizeof(line), file) != nullptr) {
             if (std::strncmp(line, "CapEff:\t", 8) == 0) {
                 value = std::strtoull(line + 8, nullptr, 16);
@@ -34,9 +35,12 @@ namespace {
 } // namespace
 
 int main() {
-    const bool privileged = (capEff() & (1ULL << kCapSysPtrace)) != 0U;
-    // Never probe a real session from the test: with no display socket the
-    // helper exits immediately even when the capability is present.
+    const auto effective = capEff();
+    if (!effective || (*effective & (1ULL << kCapSysPtrace)) != 0U) {
+        std::fputs("SKIP: fd acquirer guard needs readable CapEff without CAP_SYS_PTRACE\n", stderr);
+        return 77;
+    }
+    // Never probe a real session from the test.
     (void)unsetenv("WAYLAND_DISPLAY");
     (void)unsetenv("DISPLAY");
     int callbacks = 0;
@@ -49,11 +53,10 @@ int main() {
         if (client.acceptedFd >= 0)
             close(client.acceptedFd);
     });
-    if (!privileged) {
-        assert(!started);
-        assert(td::fdAcquireServerPid() == 0);
-        assert(td::fdAcquireServerFamily() == 0);
-    }
+    assert(!started);
+    assert(callbacks == 0);
+    assert(td::fdAcquireServerPid() == 0);
+    assert(td::fdAcquireServerFamily() == 0);
     // Stopping is always safe, whether or not the helper was started.
     td::fdAcquireStop();
     assert(td::fdAcquireServerPid() == 0);

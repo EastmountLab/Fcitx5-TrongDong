@@ -6,6 +6,7 @@
 #include "fcitx/context.hpp"
 #include "android/editors.hpp"
 #if TD_WITH_EBPF
+#include "linux-preflight.hpp"
 #include "ebpf/ipc-bootstrap.hpp"
 #include "ebpf/shm.h"
 #include <linux/futex.h>
@@ -343,6 +344,8 @@ int main(int argc,char **argv) {
     const bool shift = argc == 3 && std::string_view(argv[2]) == "--check-shift-passthrough";
     const bool privateEbpf = argc == 3 && std::string_view(argv[2]) == "--check-private-ebpf";
     if (checkFallbackMode || ambiguous || busy || shift || privateEbpf) {
+        if (const int status = td::test::checkMockDaemon(); status != 0)
+            return status;
         if (busy)
             CHECK(setenv("TD_TEST_SLOTS_BUSY", "1", 1) == 0);
         else

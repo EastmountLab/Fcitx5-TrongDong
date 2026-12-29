@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "launcher-auth.hpp"
+#include "linux-preflight.hpp"
 #include "received-fd.hpp"
 #include <array>
 #include <cassert>
@@ -14,7 +15,7 @@
 
 extern char** environ;
 
-static void verifyLauncher() {
+static int verifyLauncher() {
     using td::ipc::trustedFcitxLauncher;
     assert(!trustedFcitxLauncher(getpid(), "fcitx5"));
     assert(!trustedFcitxLauncher(getpid(), "/tmp/not-a-system-launcher"));
@@ -22,8 +23,15 @@ static void verifyLauncher() {
     // Exercise the identity check on a system-owned executable without
     // launching Fcitx5, the daemon or any privileged backend.
     char binary[] = "/usr/bin/sleep";
-    if (access(binary, X_OK) != 0)
-        return;
+    if (access(binary, X_OK) != 0) {
+        if (errno == ENOENT) {
+            std::fputs("SKIP: launcher fixture /usr/bin/sleep is unavailable\n", stderr);
+            return td::test::skip;
+        }
+        return td::test::unavailable("launching /usr/bin/sleep", errno);
+    }
+    if (const int status = td::test::checkProcExe(); status != 0)
+        return status;
     char delay[] = "3";
     char* args[] = {binary, delay, nullptr};
     pid_t child = 0;
@@ -34,6 +42,7 @@ static void verifyLauncher() {
     while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
     }
     assert(match && !mismatch);
+    return 0;
 }
 
 static void verifyDescriptorOwnership() {
@@ -52,8 +61,10 @@ static void verifyDescriptorOwnership() {
     cmsg->cmsg_level = SOL_SOCKET;
     cmsg->cmsg_type = SCM_RIGHTS;
     cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-    const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-    assert(fd >= 0);
+    int pair[2]{};
+    assert(pipe(pair) == 0);
+    const int fd = pair[0];
+    assert(close(pair[1]) == 0);
     std::memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
     {
         td::ipc::ReceivedFd owned(msg);
@@ -63,7 +74,9 @@ static void verifyDescriptorOwnership() {
     assert(fcntl(fd, F_GETFD) < 0 && errno == EBADF);
 }
 
-int main() {
-    verifyLauncher();
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--launcher") == 0)
+        return verifyLauncher();
+    assert(argc == 1);
     verifyDescriptorOwnership();
 }

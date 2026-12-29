@@ -44,10 +44,16 @@ int main(int argc, char** argv) {
         std::cout << map.text;
         return 0;
     }
-    if (!td::buildAutoKeymap("unusable input").text.empty() ||
-        !td::buildAutoKeymap(stock("us,de", "")).text.empty())
+    if (!td::buildAutoKeymap("unusable input").text.empty())
         return 1;
     const auto original = stock("us", "");
+    const auto multipleGroups = stock("us,de", "");
+    if (original.empty() || multipleGroups.empty()) {
+        std::cerr << "SKIP: missing stock XKB fixture us or us,de\n";
+        return 77;
+    }
+    if (!td::buildAutoKeymap(multipleGroups).text.empty())
+        return 1;
     char* raw = nullptr;
     size_t length = 0;
     uint32_t base = 0;
@@ -72,7 +78,7 @@ int main(int argc, char** argv) {
          {std::pair{"us", ""}, std::pair{"de", "neo"}, std::pair{"ara", "basic_ext"}}) {
         const auto input = stock(layout, variant);
         if (input.empty()) {
-            std::cerr << "missing stock XKB fixture " << layout << '\n';
+            std::cerr << "SKIP: missing stock XKB fixture " << layout << '\n';
             return 77;
         }
         const auto map = td::buildAutoKeymap(input);

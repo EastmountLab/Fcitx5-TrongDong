@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "runtime-privileges.hpp"
+#include "linux-preflight.hpp"
 #include "runtime-seccomp.hpp"
 #include "keymap.hpp"
 #include "ipc-bootstrap.hpp"
 #include <atomic>
 #include <cassert>
+#include <cstring>
 #include <sys/epoll.h>
 #include <sys/wait.h>
 #include <thread>
@@ -26,7 +28,15 @@ void assertRuntimePrivileges() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool seccomp = argc == 2 && std::strcmp(argv[1], "--seccomp") == 0;
+    assert(argc == 1 || seccomp);
+    if (const int status = td::test::checkCapabilityApi(); status != 0)
+        return status;
+    if (seccomp) {
+        if (const int status = td::test::checkSeccompIntegration(); status != 0)
+            return status;
+    }
     int fds[2]{};
     assert(pipe(fds) == 0);
     assert(td::limitSetupCapabilities());
@@ -51,6 +61,8 @@ int main() {
     assert(read(fds[0], &value, 1) == 1 && value == 'a');
     assert(close(fds[0]) == 0);
     assert(close(fds[1]) == 0);
+    if (!seccomp)
+        return 0;
 
     int ipc[2]{};
     assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ipc) == 0);

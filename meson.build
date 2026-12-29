@@ -221,6 +221,7 @@ if fcitx.found()
         include_directories: include_directories('src/daemon'),
         cpp_args: ['-UNDEBUG'])
       test('native-daemon-ipc-guards', ipc_guard_test)
+      test('native-daemon-launcher-guard', ipc_guard_test, args: ['--launcher'])
     endif
   endif
   if ebpf_enabled
@@ -289,11 +290,13 @@ if fcitx.found()
       unix_diag_test = executable('td-unix-diag-test', 'tests/unix-diag.cpp',
         include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
       test('native-unix-diag-dump', unix_diag_test)
+      test('native-unix-diag-lookup', unix_diag_test, args: ['--lookup'])
       runtime_privileges_test = executable('td-runtime-privileges-test',
         ['tests/runtime-privileges.cpp', 'src/daemon/keymap.cpp'],
         include_directories: include_directories('src', 'src/ebpf', 'src/daemon'),
         dependencies: [bc_dep] + td_sys_deps, cpp_args: ['-UNDEBUG'])
       test('native-daemon-runtime-privileges', runtime_privileges_test)
+      test('native-daemon-runtime-seccomp', runtime_privileges_test, args: ['--seccomp'])
       if auto_keymap_enabled
         auto_keymap_test = executable('td-auto-keymap-test',
           ['tests/auto-keymap.cpp', 'src/daemon/auto-keymap.cpp', 'src/ebpf/keymap-c.c'],
