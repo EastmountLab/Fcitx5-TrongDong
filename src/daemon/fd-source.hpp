@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
+#include "auto-keymap.hpp"
 
 #include "ebpf/keymap-c.h"
 
@@ -87,7 +88,9 @@ namespace td {
         // is the compositor's accepted socket (keymap sendmsg).  Takes
         // ownership of both descriptors.
         bool installAcquiredClient(uint64_t inode, int32_t pid, uint32_t family, int clientFd,
-                                   int acceptedFd);
+                                   int acceptedFd, bool keymapRefresh = false);
+        void forgetKeymapObject(uint64_t inode, uint32_t objectId);
+        void invalidateKeymapRefresh(uint64_t inode);
 
         // PID that connected the client socket with this inode, or 0.
         [[nodiscard]] int32_t pidForInode(uint64_t inode);
@@ -102,6 +105,9 @@ namespace td {
             uint32_t family = 0;
             uint64_t cookie = 0;
             uint64_t lastUsed = 0;
+            uint64_t acceptedInode = 0;
+            uint64_t sentNativeRevision = 0;
+            bool refreshPending = false;
         };
         struct KeymapConnection {
             std::string appId;
@@ -109,11 +115,14 @@ namespace td {
             uint32_t    format = 0;
             uint32_t    size = 0;
             uint64_t    clientInode = 0;
+            uint64_t    nativeRevision = 0;
+            bool        lifetimeKnown = false;
         };
         struct PendingSend {
             std::shared_ptr<FdGuard> acceptedFd;
             uint64_t deadlineMs = 0;
             uint64_t objectSeenMs = 0;
+            bool refresh = false;
         };
         struct CachedKeymap {
             std::string     text;
@@ -131,6 +140,7 @@ namespace td {
 
         void            run();
         void            initializeKeymapCache();
+        void            updateKeymapCache(std::string_view base, bool changed);
         bool            installKeymapForInode(uint64_t inode, const std::shared_ptr<FdGuard>& acceptedFd);
         void            wakeLocked();
         bool            sendKeymapEvent(int fd, uint32_t objectId, const std::string& text);
@@ -153,7 +163,9 @@ namespace td {
         SocketRegistrar                                registrar_;
         SocketUnregistrar                              unregistrar_;
         uint64_t                                       clock_ = 0;
+        uint64_t                                       nativeRevision_ = 0;
         std::array<CachedKeymap, TD_EBPF_KEYMAP_VARIANT_COUNT>                    cachedKeymaps_{};
+        WaylandKeymapMonitor monitor_;
         bool                                           cacheReady_ = false;
     };
 

@@ -514,8 +514,10 @@ static __always_inline int emit_client_chunks(const struct inflight_send* item, 
             break;
         __u32                    size  = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
         struct td_wire_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
-        if (!event)
-            return 0;
+        if (!event) {
+            lost(item->inode, TD_WIRE_CLIENT_REQUEST_LOSS);
+            return -1;
+        }
         __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
         event->kind         = TD_WIRE_CLIENT_BYTES;
         event->tgid         = item->tgid;
@@ -524,10 +526,15 @@ static __always_inline int emit_client_chunks(const struct inflight_send* item, 
         event->timestamp_ns = bpf_ktime_get_ns();
         if (bpf_probe_read_user(event->data, size, (const void*)(address + length - remaining))) {
             bpf_ringbuf_discard(event, 0);
-            return 0;
+            lost(item->inode, TD_WIRE_CLIENT_REQUEST_LOSS);
+            return -1;
         }
         bpf_ringbuf_submit(event, 0);
         remaining -= size;
+    }
+    if (remaining) {
+        lost(item->inode, TD_WIRE_CLIENT_REQUEST_LOSS);
+        return -1;
     }
     return 0;
 }
@@ -925,23 +932,32 @@ int td_client_write_exit(struct bpf_raw_tracepoint_args* ctx) {
     __u64            iov_count = item.user_iov_len;
     if (item.kind == TD_MSGHDR) {
         struct user_msghdr msg = {};
-        if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item.user_msg))
+        if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item.user_msg)) {
+            lost(item.inode, TD_WIRE_CLIENT_REQUEST_LOSS);
             return 0;
+        }
         iov_ptr   = msg.iov;
         iov_count = msg.iov_len;
     }
-    if (!iov_ptr || !iov_count)
+    if (!iov_ptr || !iov_count) {
+        lost(item.inode, TD_WIRE_CLIENT_REQUEST_LOSS);
         return 0;
+    }
     for (int i = 0; i < 2 && iov_count; ++i) {
         if ((__u64)i >= iov_count || !remaining)
             break;
         struct user_iov iov = {};
-        if (bpf_probe_read_user(&iov, sizeof(iov), iov_ptr + i))
+        if (bpf_probe_read_user(&iov, sizeof(iov), iov_ptr + i)) {
+            lost(item.inode, TD_WIRE_CLIENT_REQUEST_LOSS);
             return 0;
+        }
         __u64 bytes = iov.len < remaining ? iov.len : remaining;
-        emit_client_chunks(&item, (__u64)iov.base, bytes);
+        if (emit_client_chunks(&item, (__u64)iov.base, bytes) < 0)
+            return 0;
         remaining -= bytes;
     }
+    if (remaining)
+        lost(item.inode, TD_WIRE_CLIENT_REQUEST_LOSS);
     return 0;
 }
 

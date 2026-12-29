@@ -38,7 +38,13 @@ int main(int argc, char** argv) {
         return !xkb;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--wayland") {
-        const auto map = td::buildAutoKeymap(td::queryWaylandKeymap());
+        td::WaylandKeymapMonitor monitor;
+        if (!monitor.start())
+            return 1;
+        const auto base = monitor.take();
+        if (!base)
+            return 1;
+        const auto map = td::buildAutoKeymap(*base);
         if (map.keys.size() != TD_EBPF_UNICODE_COUNT)
             return 1;
         std::cout << map.text;
@@ -73,6 +79,41 @@ int main(int argc, char** argv) {
         if (xkb_keymap_key_get_syms_by_level(extendedMap.get(), base + i, 0, 0, &syms) != 1 ||
             xkb_keysym_to_utf32(syms[0]) != td_ebpf_unicode_codepoints[i])
             return 1;
+    }
+    // Extended is based on the compositor snapshot too: adding its code
+    // range must not change even a non-US layout's existing key levels.
+    const auto german = stock("de", "");
+    if (german.empty())
+        return 77;
+    char* rawGerman = nullptr;
+    size_t germanLength = 0;
+    uint32_t germanBase = 0;
+    if (td_keymap_add_unicode(german.data(), german.size(), &rawGerman, &germanLength, &germanBase) != 0)
+        return 1;
+    const std::unique_ptr<char, decltype(&std::free)> germanExtended(rawGerman, std::free);
+    using KeymapPtr = std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)>;
+    const auto load = [&](const char* data, size_t size) -> KeymapPtr {
+        return {xkb_keymap_new_from_buffer(context.get(), data, size, XKB_KEYMAP_FORMAT_TEXT_V1,
+                                           XKB_KEYMAP_COMPILE_NO_FLAGS), xkb_keymap_unref};
+    };
+    const auto de = load(german.data(), german.size());
+    const auto ext = load(germanExtended.get(), germanLength);
+    if (!de || !ext || germanBase <= xkb_keymap_max_keycode(de.get()))
+        return 1;
+    for (auto key = xkb_keymap_min_keycode(de.get()); key <= xkb_keymap_max_keycode(de.get()); ++key) {
+        const auto levels = xkb_keymap_num_levels_for_key(de.get(), key, 0);
+        if (levels != xkb_keymap_num_levels_for_key(ext.get(), key, 0))
+            return 1;
+        for (xkb_level_index_t level = 0; level < levels; ++level) {
+            const xkb_keysym_t *oldSyms = nullptr, *newSyms = nullptr;
+            const int oldCount = xkb_keymap_key_get_syms_by_level(de.get(), key, 0, level, &oldSyms);
+            const int newCount = xkb_keymap_key_get_syms_by_level(ext.get(), key, 0, level, &newSyms);
+            if (oldCount != newCount)
+                return 1;
+            for (int i = 0; i < oldCount; ++i)
+                if (oldSyms[i] != newSyms[i])
+                    return 1;
+        }
     }
     for (const auto& [layout, variant] :
          {std::pair{"us", ""}, std::pair{"de", "neo"}, std::pair{"ara", "basic_ext"}}) {

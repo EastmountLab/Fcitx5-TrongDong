@@ -4,8 +4,26 @@
  */
 #pragma once
 #include "keymap.hpp"
+#include <memory>
+#include <optional>
 
 namespace td {
-std::string queryWaylandKeymap();
+class WaylandKeymapMonitor {
+public:
+    WaylandKeymapMonitor();
+    ~WaylandKeymapMonitor();
+    WaylandKeymapMonitor(const WaylandKeymapMonitor&) = delete;
+    WaylandKeymapMonitor& operator=(const WaylandKeymapMonitor&) = delete;
+
+    bool start();
+    void stop();
+    [[nodiscard]] int fd() const;
+    bool dispatch();
+    std::optional<std::string> take();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
 WaylandKeymap buildAutoKeymap(std::string_view original);
 } // namespace td

@@ -254,6 +254,7 @@ namespace td {
             unsigned char payload[256] = {};
             uint32_t      seat_ids[4]  = {};
             uint32_t      seat_count   = 0;
+            uint32_t      primaryKeyboard = 0;
             uint32_t      xdg_wm_base_ids[4] = {};
             uint32_t      xdg_wm_base_count  = 0;
             uint32_t      xdg_surface_ids[16] = {};
@@ -282,6 +283,7 @@ namespace td {
         void              processWaylandBytes(uint64_t inode, Connection& conn, int32_t tgid, const unsigned char* data, size_t length);
         bool              tryProtocolResyncLocked(uint64_t inode, Connection& conn);
         void              processClientBytes(uint64_t clientInode, int32_t tgid, const unsigned char* data, size_t length);
+        void              retireKeyboardLocked(uint64_t clientInode, uint32_t objectId);
         struct ProcessWatch;
         bool              reapExitedProcess(const std::shared_ptr<ProcessWatch>& watch);
         bool              untrackClientInodeIf(uint64_t inode, const ProcessWatch* expected, uint64_t* retiredCookie = nullptr,

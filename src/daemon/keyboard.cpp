@@ -196,10 +196,13 @@ bool EbpfKeyboard::start() {
         if (fdWorker) {
             if (!fdAcquireStart([](AcquiredClient&& client) {
                     EbpfFdSource::instance().installAcquiredClient(client.inode, client.pid, client.family,
-                                                                   client.fd, client.acceptedFd);
+                                                                   client.fd, client.acceptedFd, client.keymapRefresh);
                 }, [](int32_t pid) {
-                    EbpfWaylandObserver::instance().watchDisplayAccepter(pid);
-                    if (pid == 0)
+                    auto& observer = EbpfWaylandObserver::instance();
+                    observer.watchDisplayAccepter(pid);
+                    if (pid > 0)
+                        observer.noteServerPid(pid, fdAcquireServerFamily() == TD_EBPF_FAMILY_X11);
+                    else
                         EbpfFdSource::instance().notifyDisplayServerExit();
                 }))
                 return fail("FD worker", EIO, "startup gate failed");

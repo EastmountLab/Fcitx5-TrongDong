@@ -40,6 +40,7 @@ namespace td {
         int32_t  pid = 0;         // client pid (SO_PEERCRED of the accepted end)
         uint64_t cookie = 0;      // client socket SO_COOKIE
         uint32_t family = 0;      // TD_EBPF_FAMILY_WAYLAND or TD_EBPF_FAMILY_X11
+        bool keymapRefresh = false;
     };
 
     // Prepare while still single-threaded. The child waits for start.
@@ -51,6 +52,7 @@ namespace td {
     bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient,
                         std::function<void(int32_t)> onServerChanged = {});
     void fdAcquireNotifyAccept();
+    void fdAcquireRefreshKeymaps();
     void fdAcquireStop();
 
     // Display server pid reported by the acquirer, or 0.

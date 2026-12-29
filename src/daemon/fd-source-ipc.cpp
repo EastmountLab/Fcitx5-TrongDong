@@ -51,6 +51,7 @@ namespace td {
         }
         if (worker_.joinable())
             worker_.join();
+        monitor_.stop();
         SocketUnregistrar                          unregistrar;
         std::vector<std::pair<uint64_t, uint64_t>> entries;
         {
@@ -108,6 +109,7 @@ namespace td {
                 while (read(wakeFd_.get(), &wake, sizeof(wake)) < 0 && errno == EINTR) {}
                 const auto now = nowMs();
                 pollFds.push_back({.fd = wakeFd_.get(), .events = POLLIN, .revents = 0});
+                pollFds.push_back({.fd = monitor_.fd(), .events = POLLIN, .revents = 0});
                 for (auto& [inode, pending] : pendingSends_) {
                     watched.push_back({inode, pending.acceptedFd});
                     pollFds.push_back({.fd = pending.acceptedFd->get(), .events = POLLRDHUP, .revents = 0});
@@ -115,6 +117,13 @@ namespace td {
                     const auto connection = keymapConnections_.find(inode);
                     if (connection == keymapConnections_.end() || connection->second.objectId == 0U)
                         continue;
+                    if (pending.refresh) {
+                        const auto target = targets_.find(inode);
+                        if (target != targets_.end() && connection->second.lifetimeKnown &&
+                            connection->second.nativeRevision > target->second.sentNativeRevision)
+                            due = std::min(due, now);
+                        continue;
+                    }
                     if (pending.objectSeenMs == 0)
                         pending.objectSeenMs = now;
                     due = std::min(due, connection->second.format != 0U
@@ -136,7 +145,17 @@ namespace td {
                 TD_WARN("fd-source: pending socket wait failed");
                 break;
             }
-            if (result >= 0) {
+            if (result >= 0 && !stop_.load(std::memory_order_acquire)) {
+                const auto monitorEvents = pollFds[1].revents;
+                if (monitorEvents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    monitor_.stop();
+                } else if (monitorEvents & POLLIN) {
+                    if (!monitor_.dispatch()) {
+                        monitor_.stop();
+                    } else if (const auto base = monitor_.take()) {
+                        updateKeymapCache(*base, true);
+                    }
+                }
                 std::scoped_lock lock(mutex_);
                 if (stop_.load(std::memory_order_acquire))
                     break;
@@ -146,7 +165,7 @@ namespace td {
                     const auto pending = pendingSends_.find(watch.inode);
                     if (pending == pendingSends_.end() || pending->second.acceptedFd != watch.fd)
                         continue;
-                    if ((pollFds[i + 1].revents & (POLLERR | POLLHUP | POLLRDHUP | POLLNVAL)) ||
+                    if ((pollFds[i + 2].revents & (POLLERR | POLLHUP | POLLRDHUP | POLLNVAL)) ||
                         now >= pending->second.deadlineMs) {
                         pendingSends_.erase(pending);
                         TD_DEBUG("fd-source: keymap pending dropped inode=" + std::to_string(watch.inode));
@@ -155,6 +174,13 @@ namespace td {
                     const auto connection = keymapConnections_.find(watch.inode);
                     if (connection == keymapConnections_.end() || connection->second.objectId == 0U)
                         continue;
+                    if (pending->second.refresh) {
+                        const auto target = targets_.find(watch.inode);
+                        if (target != targets_.end() && connection->second.lifetimeKnown &&
+                            connection->second.nativeRevision > target->second.sentNativeRevision)
+                            ready.emplace_back(watch.inode, watch.fd);
+                        continue;
+                    }
                     if (pending->second.objectSeenMs == 0)
                         pending->second.objectSeenMs = now;
                     if (connection->second.format != 0U || now - pending->second.objectSeenMs >= kKeymapObjectGraceMs)

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "auto-keymap.hpp"
+#include <utility>
 #if TD_HAVE_AUTO_KEYMAP
 #include "ebpf/unicode-table.h"
 #include <wayland-client.h>
@@ -42,6 +43,7 @@ struct Wayland {
     wl_keyboard* keyboard = nullptr;
     uint32_t seatCount = 0;
     std::string text;
+    bool changed = false;
     ~Wayland() {
         if (keyboard)
             wl_keyboard_destroy(keyboard);
@@ -72,7 +74,10 @@ void keymap(void* data, wl_keyboard*, uint32_t format, int fd, uint32_t size) {
         }
         if (read == size && text.back() == '\0' && text.find('\0') == size - 1U) {
             text.pop_back();
-            state.text = std::move(text);
+            if (text != state.text) {
+                state.text = std::move(text);
+                state.changed = true;
+            }
         }
     }
     close(fd);
@@ -202,24 +207,59 @@ bool borrowed(unsigned code, const std::vector<xkb_keysym_t>& values) {
 }
 } // namespace
 
-std::string queryWaylandKeymap() {
+struct WaylandKeymapMonitor::State : Wayland {};
+
+WaylandKeymapMonitor::WaylandKeymapMonitor() = default;
+WaylandKeymapMonitor::~WaylandKeymapMonitor() = default;
+
+bool WaylandKeymapMonitor::start() {
+    stop();
     // Never take ownership of an inherited Wayland connection.
     if (std::getenv("WAYLAND_SOCKET") || !std::getenv("WAYLAND_DISPLAY"))
-        return {};
-    Wayland state;
-    state.display = wl_display_connect(nullptr);
-    if (!state.display)
-        return {};
-    state.registry = wl_display_get_registry(state.display);
-    if (!state.registry)
-        return {};
-    wl_registry_add_listener(state.registry, &registryListener, &state);
+        return false;
+    auto state = std::make_unique<State>();
+    state->display = wl_display_connect(nullptr);
+    if (!state->display)
+        return false;
+    state->registry = wl_display_get_registry(state->display);
+    if (!state->registry)
+        return false;
+    wl_registry_add_listener(state->registry, &registryListener, state.get());
     const auto deadline = Clock::now() + std::chrono::milliseconds(600);
-    // Enumerate the seats, wait for keyboard capability, then the initial keymap.
+    // Enumerate the seat, then wait for keyboard capability and keymap.
     for (int i = 0; i < 3; ++i)
-        if (!roundtrip(state.display, deadline))
-            return {};
-    return state.seatCount == 1U ? std::move(state.text) : std::string{};
+        if (!roundtrip(state->display, deadline))
+            return false;
+    if (state->seatCount != 1U || !state->keyboard)
+        return false;
+    state_ = std::move(state);
+    return true;
+}
+
+void WaylandKeymapMonitor::stop() {
+    state_.reset();
+}
+
+int WaylandKeymapMonitor::fd() const {
+    return state_ ? wl_display_get_fd(state_->display) : -1;
+}
+
+bool WaylandKeymapMonitor::dispatch() {
+    if (!state_)
+        return false;
+    auto* display = state_->display;
+    // One worker owns the connection. Called only after poll reports it
+    // readable; do not perform a synchronous roundtrip on updates.
+    while (wl_display_prepare_read(display) != 0)
+        if (wl_display_dispatch_pending(display) < 0)
+            return false;
+    return wl_display_read_events(display) >= 0 && wl_display_dispatch_pending(display) >= 0;
+}
+
+std::optional<std::string> WaylandKeymapMonitor::take() {
+    if (!state_ || !std::exchange(state_->changed, false))
+        return std::nullopt;
+    return state_->text;
 }
 
 WaylandKeymap buildAutoKeymap(std::string_view input) {
@@ -522,7 +562,14 @@ WaylandKeymap buildAutoKeymap(std::string_view input) {
 } // namespace td
 #else
 namespace td {
-std::string queryWaylandKeymap() { return {}; }
+struct WaylandKeymapMonitor::State {};
+WaylandKeymapMonitor::WaylandKeymapMonitor() = default;
+WaylandKeymapMonitor::~WaylandKeymapMonitor() = default;
+bool WaylandKeymapMonitor::start() { return false; }
+void WaylandKeymapMonitor::stop() {}
+int WaylandKeymapMonitor::fd() const { return -1; }
+bool WaylandKeymapMonitor::dispatch() { return false; }
+std::optional<std::string> WaylandKeymapMonitor::take() { return std::nullopt; }
 WaylandKeymap buildAutoKeymap(std::string_view) { return {}; }
 } // namespace td
 #endif

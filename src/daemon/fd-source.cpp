@@ -157,6 +157,7 @@ namespace td {
         uint32_t        base = 0;
         td_ascii_table  ascii{};
         td_rebind_table rebinds{};
+        uint64_t nativeRevision = 0;
         {
             std::scoped_lock lock(mutex_);
             const auto&      cached = cachedKeymaps_[mode];
@@ -169,7 +170,15 @@ namespace td {
             ascii = cached.ascii;
             rebinds = cached.rebinds;
             const auto it = pendingSends_.find(inode);
-            if (it == pendingSends_.end() || it->second.acceptedFd != acceptedFd)
+            const auto target = targets_.find(inode);
+            const auto connection = keymapConnections_.find(inode);
+            if (it == pendingSends_.end() || it->second.acceptedFd != acceptedFd ||
+                target == targets_.end() || connection == keymapConnections_.end() ||
+                connection->second.objectId != objectId)
+                return false;
+            nativeRevision = connection->second.nativeRevision;
+            if (it->second.refresh && (!connection->second.lifetimeKnown || nativeRevision == 0 ||
+                nativeRevision <= target->second.sentNativeRevision))
                 return false;
         }
         const bool sent = sendKeymapEvent(acceptedFd->get(), objectId, text);
@@ -180,8 +189,15 @@ namespace td {
         {
             std::scoped_lock lock(mutex_);
             const auto it = pendingSends_.find(inode);
-            if (it == pendingSends_.end() || it->second.acceptedFd != acceptedFd)
+            const auto target = targets_.find(inode);
+            const auto connection = keymapConnections_.find(inode);
+            if (it == pendingSends_.end() || it->second.acceptedFd != acceptedFd ||
+                target == targets_.end() || connection == keymapConnections_.end() ||
+                connection->second.objectId != objectId ||
+                connection->second.nativeRevision != nativeRevision)
                 return false;
+            target->second.sentNativeRevision = nativeRevision;
+            target->second.refreshPending = false;
             keymapBase_[inode] = base;
             keymapModes_[inode] = mode;
             asciiTables_[inode] = ascii;
@@ -195,7 +211,7 @@ namespace td {
     }
 
     bool EbpfFdSource::installAcquiredClient(uint64_t inode, int32_t pid, uint32_t family, int clientFd,
-                                             int acceptedFd) {
+                                             int acceptedFd, bool keymapRefresh) {
         FdGuard clientGuard(clientFd);
         FdGuard acceptedGuard(acceptedFd);
         if (inode == 0U || pid <= 0 || clientFd < 0)
@@ -209,6 +225,29 @@ namespace td {
         if (getsockopt(clientFd, SOL_SOCKET, SO_COOKIE, &cookie, &cookieLen) != 0 ||
             cookieLen != sizeof(cookie) || cookie == 0U)
             return false;
+        uint64_t acceptedInode = 0;
+        if (acceptedGuard.isValid()) {
+            struct stat status{};
+            if (fstat(acceptedFd, &status) == 0 && S_ISSOCK(status.st_mode))
+                acceptedInode = static_cast<uint64_t>(status.st_ino);
+        }
+        if (keymapRefresh) {
+            std::scoped_lock lock(mutex_);
+            const auto target = targets_.find(inode);
+            if (stop_.load(std::memory_order_acquire) || family != TD_EBPF_FAMILY_WAYLAND ||
+                !acceptedInode || target == targets_.end() || !target->second.refreshPending ||
+                target->second.pid != pid || target->second.family != family ||
+                target->second.cookie != cookie || target->second.acceptedInode != acceptedInode ||
+                pendingSends_.contains(inode))
+                return false;
+            pendingSends_[inode] = PendingSend{
+                .acceptedFd = std::make_shared<FdGuard>(std::move(acceptedGuard)),
+                .deadlineMs = nowMs() + kKeymapObjectGraceMs,
+                .refresh = true,
+            };
+            wakeLocked();
+            return true;
+        }
         SocketRegistrar   registrar;
         SocketUnregistrar unregistrar;
         {
@@ -225,11 +264,8 @@ namespace td {
         // acceptedFd is the display server's accepted socket (obtained from
         // its fd table); its inode is the ground truth peer identity for a
         // non-dumpable compositor.
-        if (acceptedFd >= 0) {
-            struct stat acceptedStat{};
-            if (fstat(acceptedFd, &acceptedStat) == 0 && S_ISSOCK(acceptedStat.st_mode))
-                EbpfWaylandObserver::instance().noteAcceptedInode(inode, static_cast<uint64_t>(acceptedStat.st_ino));
-        }
+        if (acceptedInode)
+            EbpfWaylandObserver::instance().noteAcceptedInode(inode, acceptedInode);
 
         uint64_t evictedInode = 0;
         uint64_t evictedCookie = 0;
@@ -252,7 +288,8 @@ namespace td {
                 targets_.erase(oldest);
             }
             targets_[inode] =
-                Entry{.pid = pid, .family = family, .cookie = cookie, .lastUsed = ++clock_};
+                Entry{.pid = pid, .family = family, .cookie = cookie, .lastUsed = ++clock_,
+                      .acceptedInode = acceptedInode};
         }
         if (evictedCookie != 0U) {
             if (unregistrar)
@@ -374,13 +411,16 @@ namespace td {
             // focus/injection target.  Firefox/GTK create auxiliary keyboard
             // objects later; they must not redirect focus/injection away from
             // the primary object.
-            if (connection.objectId == 0U)
+            if (connection.objectId == 0U) {
                 connection.objectId = objectId;
+                connection.lifetimeKnown = format == 0U;
+            }
             connection.clientInode = clientInode;
-            if (format != 0U)
+            if (connection.objectId == objectId && format != 0U && size != 0U) {
                 connection.format = format;
-            if (size != 0U)
                 connection.size = size;
+                connection.nativeRevision = ++nativeRevision_;
+            }
             while (keymapConnections_.size() > TD_EBPF_KEYMAP_CACHE_MAX_CONNECTIONS) {
                 auto victim = keymapConnections_.begin();
                 if (victim->first == clientInode)
@@ -391,6 +431,35 @@ namespace td {
             }
             if (pendingSends_.contains(clientInode))
                 wakeLocked();
+        }
+    }
+
+    void EbpfFdSource::forgetKeymapObject(uint64_t inode, uint32_t objectId) {
+        std::scoped_lock lock(mutex_);
+        const auto current = keymapConnections_.find(inode);
+        if (current == keymapConnections_.end() || (objectId && current->second.objectId != objectId))
+            return;
+        keymapConnections_.erase(current);
+        keymapBase_.erase(inode);
+        keymapModes_.erase(inode);
+        asciiTables_.erase(inode);
+        rebindTables_.erase(inode);
+        if (const auto pending = pendingSends_.find(inode);
+            pending != pendingSends_.end() && pending->second.refresh) {
+            pendingSends_.erase(pending);
+            wakeLocked();
+        }
+    }
+
+    void EbpfFdSource::invalidateKeymapRefresh(uint64_t inode) {
+        std::scoped_lock lock(mutex_);
+        const auto current = keymapConnections_.find(inode);
+        if (current != keymapConnections_.end())
+            current->second.lifetimeKnown = false;
+        const auto pending = pendingSends_.find(inode);
+        if (pending != pendingSends_.end() && pending->second.refresh) {
+            pendingSends_.erase(pending);
+            wakeLocked();
         }
     }
 
@@ -415,9 +484,8 @@ namespace td {
         return true;
     }
 
-    void EbpfFdSource::initializeKeymapCache() {
+    void EbpfFdSource::updateKeymapCache(std::string_view base, bool changed) {
         CachedKeymap automatic{};
-        const auto base = queryWaylandKeymap();
         if (!base.empty()) {
             auto map = buildAutoKeymap(base);
             if (!map.text.empty() && map.keys.size() == TD_EBPF_UNICODE_COUNT) {
@@ -438,34 +506,54 @@ namespace td {
                 automatic.ready = true;
             }
         }
+        CachedKeymap extended{};
+        if (!base.empty()) {
+            char* raw = nullptr;
+            size_t length = 0;
+            const int status = td_keymap_add_unicode(base.data(), base.size(), &raw, &length, &extended.base);
+            const std::unique_ptr<char, decltype(&free)> text(raw, free);
+            if (status == 0 && text) {
+                extended.text.assign(text.get(), length);
+                extended.text.push_back('\0');
+                extended.count = TD_EBPF_UNICODE_COUNT;
+                (void)td_keymap_ascii_build(base.data(), base.size(), &extended.ascii);
+                extended.ready = true;
+            }
+        }
+        bool refresh = false;
         {
             std::scoped_lock lock(mutex_);
             cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_AUTO] = std::move(automatic);
-            cacheReady_ = cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_AUTO].ready;
-            if (!cacheReady_)
+            cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_EXTENDED] = std::move(extended);
+            cacheReady_ = cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_AUTO].ready ||
+                          cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_EXTENDED].ready;
+            if (!cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_AUTO].ready)
                 TD_DEBUG("fd-source: Auto unavailable for the compositor keymap");
+            if (changed) {
+                // Existing destinations may have received the compositor's
+                // native replacement. Never emit using stale routes.
+                for (const auto& [inode, mode] : keymapModes_) {
+                    const auto target = targets_.find(inode);
+                    if (target != targets_.end() && target->second.acceptedInode != 0 &&
+                        target->second.family == TD_EBPF_FAMILY_WAYLAND && cachedKeymaps_[mode].ready) {
+                        target->second.refreshPending = true;
+                        refresh = true;
+                    }
+                }
+                keymapModes_.clear();
+                keymapBase_.clear();
+                asciiTables_.clear();
+                rebindTables_.clear();
+            }
         }
-        const std::string stock = generateDefaultKeymap();
-        if (stock.empty())
-            return;
-        CachedKeymap extended{};
-        char* raw = nullptr;
-        size_t length = 0;
-        if (td_keymap_add_unicode(stock.data(), stock.size(), &raw, &length, &extended.base) != 0 ||
-            !raw) {
-            free(raw);
-            TD_WARN("fd-source: cannot build Extended keymap");
-            return;
-        }
-        extended.text.assign(raw, length);
-        free(raw);
-        extended.text.push_back('\0');
-        extended.count = TD_EBPF_UNICODE_COUNT;
-        (void)td_keymap_ascii_build(stock.data(), stock.size(), &extended.ascii);
-        extended.ready = true;
-        std::scoped_lock lock(mutex_);
-        cachedKeymaps_[TD_EBPF_KEYMAP_VARIANT_EXTENDED] = std::move(extended);
-        cacheReady_ = true;
+        if (refresh)
+            fdAcquireRefreshKeymaps();
+    }
+
+    void EbpfFdSource::initializeKeymapCache() {
+        (void)monitor_.start();
+        const auto base = monitor_.take();
+        updateKeymapCache(base ? std::string_view(*base) : std::string_view{}, false);
     }
 
 } // namespace td

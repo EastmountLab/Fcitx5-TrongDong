@@ -53,7 +53,9 @@ inline bool lockRuntimeSyscalls(pid_t fdWorker) {
     };
     constexpr uint32_t ordinary[] = {
         // IPC, local display I/O, procfs/XKB reads and heap/thread teardown.
-        SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pwrite64, SYS_lseek,
+        // Keymap buffers received from Wayland use positioned read so we
+        // never alter a file offset shared with the compositor.
+        SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pread64, SYS_pwrite64, SYS_lseek,
         SYS_close, SYS_fstat, SYS_newfstatat, SYS_getdents64, SYS_readlinkat,
         SYS_faccessat,
         SYS_connect, SYS_getsockname, SYS_getpeername, SYS_getsockopt,

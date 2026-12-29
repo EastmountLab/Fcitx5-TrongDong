@@ -1970,6 +1970,25 @@ namespace td {
         return inode != 0U ? appIdForClientInode(inode) : std::string{};
     }
 
+    void EbpfWaylandObserver::retireKeyboardLocked(uint64_t clientInode, uint32_t objectId) {
+        EbpfFdSource::instance().forgetKeymapObject(clientInode, objectId);
+        for (auto& [inode, conn] : connections_) {
+            (void)inode;
+            if (conn.isX11 || conn.clientInode != clientInode ||
+                (objectId && conn.keyboardObjectId != objectId))
+                continue;
+            conn.keyboardObjectId = 0;
+            conn.keymapKnown = false;
+            conn.keymapSize = 0;
+            conn.keymapFormat = 0;
+            conn.pendingWire.clear();
+            if (focused_.clientInode == clientInode) {
+                focused_ = {};
+                bumpFocusLocked(&FocusGenerationCounts::connectionLost);
+            }
+        }
+    }
+
     void EbpfWaylandObserver::processClientBytes(uint64_t clientInode, int32_t tgid, const unsigned char* data, size_t length) {
         (void)tgid;
         if (clientInode == 0U || data == nullptr || length == 0U)
@@ -1980,6 +1999,7 @@ namespace td {
                 if (it->second.lastUsed < oldest->second.lastUsed)
                     oldest = it;
             const bool wasFocused = oldest->first == focused_.clientInode;
+            EbpfFdSource::instance().invalidateKeymapRefresh(oldest->first);
             clientParsers_.erase(oldest);
             if (wasFocused)
                 wakeSession();
@@ -2054,6 +2074,8 @@ namespace td {
                             // Keep capturing client requests until the connection is
                             // untracked: xdg_toplevel.set_app_id may arrive after
                             // get_keyboard and is needed for per-app keymap policy.
+                            if (parser.primaryKeyboard == 0U)
+                                parser.primaryKeyboard = keyboardId;
                             EbpfFdSource::instance().updateKeymapConnection(clientInode, keyboardId, 0, 0, parser.app_id);
                             for (auto& [serverInode, conn] : connections_) {
                                 if (conn.clientInode == clientInode) {
@@ -2115,9 +2137,15 @@ namespace td {
             parser.opcode       = word & 0xffffU;
             parser.header_len   = 0U;
             if (parser.size < 8U || parser.size > 65532U || (parser.size % 4U) != 0U) {
+                EbpfFdSource::instance().invalidateKeymapRefresh(clientInode);
                 clientParsers_.erase(clientInode);
                 publish();
                 return;
+            }
+            if (parser.size == 8U && parser.opcode == 0U && parser.object_id != 0U &&
+                parser.object_id == parser.primaryKeyboard) {
+                retireKeyboardLocked(clientInode, parser.object_id); // wl_keyboard.release
+                parser.primaryKeyboard = 0U;
             }
             parser.remaining = parser.size - 8U;
             parser.payload_len = 0U;
@@ -2814,8 +2842,15 @@ namespace td {
                     std::scoped_lock lock(mutex_);
                     if (lostKey != 0U) {
                         auto connIt = connections_.find(lostKey);
+                        if (reason & (1U << TD_WIRE_CLIENT_REQUEST_LOSS)) {
+                            EbpfFdSource::instance().invalidateKeymapRefresh(lostKey);
+                            clientParsers_.erase(lostKey);
+                        }
                         if (connIt != connections_.end()) {
                             auto& conn = connIt->second;
+                            // An incomplete compositor stream can't prove
+                            // which keyboard still owns this object's id.
+                            EbpfFdSource::instance().invalidateKeymapRefresh(conn.clientInode);
                             conn.rx.clear();
                             conn.resync.clear();
                             conn.keymapKnown       = false;

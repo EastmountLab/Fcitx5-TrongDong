@@ -85,6 +85,8 @@ constexpr int kMaxScanFd = 4096;
 constexpr uint32_t kMsgServer = 1U; // server pid + family
 constexpr uint32_t kMsgClient = 2U; // acquired client (two fds)
 constexpr uint32_t kMsgGone = 3U;   // display server exited
+constexpr uint32_t kMsgKeymapRefresh = 4U; // reacquired, same validated scanner path
+constexpr uint64_t kRescanKnown = UINT64_C(1) << 32;
 
 struct AcquireMsg {
     uint32_t type = 0;
@@ -426,11 +428,10 @@ int g_preparedIpc = -1;
 std::mutex g_scannerWakeMutex;
 int g_scannerWakeFd = -1;
 
-void notify(int fd) {
+void notify(int fd, uint64_t signal = 1) {
     if (fd < 0)
         return;
-    const uint64_t one = 1;
-    while (write(fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
+    while (write(fd, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
 }
 std::function<void(AcquiredClient&&)> g_onClient;
 
@@ -667,13 +668,13 @@ int findClientSocket(pid_t clientPid, uint64_t clientIno, uint64_t expectedCooki
     return found;
 }
 
-bool handleAccepted(Acquirer* a, int acceptedFd, uint64_t acceptedIno, pid_t clientPid) {
+bool handleAccepted(Acquirer* a, int acceptedFd, uint64_t acceptedIno, pid_t clientPid, bool refresh) {
     const DiagHit accepted = diagLookup(0, static_cast<uint32_t>(acceptedIno));
     if (!accepted.found || accepted.peer == 0U)
         return false;
     const uint64_t clientIno = accepted.peer;
     const DiagHit clientDiag = diagLookup(0, static_cast<uint32_t>(clientIno));
-    if (!clientDiag.found)
+    if (!clientDiag.found || (refresh && clientDiag.peer != acceptedIno))
         return false;
     const int clientFd = findClientSocket(clientPid, clientIno, clientDiag.cookie, a->path);
     if (clientFd < 0) {
@@ -682,7 +683,7 @@ bool handleAccepted(Acquirer* a, int acceptedFd, uint64_t acceptedIno, pid_t cli
         return false;
     }
     AcquireMsg m{};
-    m.type = kMsgClient;
+    m.type = refresh ? kMsgKeymapRefresh : kMsgClient;
     m.pid = clientPid;
     m.inode = clientIno;
     m.cookie = clientDiag.cookie;
@@ -698,7 +699,7 @@ bool handleAccepted(Acquirer* a, int acceptedFd, uint64_t acceptedIno, pid_t cli
     return true;
 }
 
-void scanServerFds(Acquirer* a, int serverFd, std::set<uint64_t>& seen) {
+void scanServerFds(Acquirer* a, int serverFd, std::set<uint64_t>& seen, bool refresh = false) {
     std::set<uint64_t> current;
     for (int fd = 0; fd < kMaxScanFd; ++fd) {
         const int g = static_cast<int>(syscall(SYS_pidfd_getfd, serverFd, fd, 0));
@@ -729,7 +730,9 @@ void scanServerFds(Acquirer* a, int serverFd, std::set<uint64_t>& seen) {
         }
         const uint64_t acceptedIno = static_cast<uint64_t>(status.st_ino);
         current.insert(acceptedIno);
-        if (!seen.contains(acceptedIno) && handleAccepted(a, g, acceptedIno, peer.pid))
+        const bool known = seen.contains(acceptedIno);
+        const bool refreshKnown = known && refresh && a->family == TD_EBPF_FAMILY_WAYLAND;
+        if ((!known || refreshKnown) && handleAccepted(a, g, acceptedIno, peer.pid, refreshKnown))
             seen.insert(acceptedIno);
         close(g);
     }
@@ -798,7 +801,7 @@ void acquirerScanner(Acquirer* a) {
                     break;
                 // Syscall-exit notification: the accepted fd is now in the
                 // table. No need to wait for the listener retry tick.
-                scanServerFds(a, serverFd, seen);
+                scanServerFds(a, serverFd, seen, n >= kRescanKnown);
                 rescanUntil = 0;
                 continue;
             }
@@ -992,7 +995,7 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient,
                     if (onServerChanged)
                         onServerChanged(m.pid);
                     TD_INFO("fd-acquire: server pid=" + std::to_string(m.pid));
-                } else if (m.type == kMsgClient) {
+                } else if (m.type == kMsgClient || m.type == kMsgKeymapRefresh) {
                     AcquiredClient client;
                     client.fd = fd1;
                     client.acceptedFd = fd2;
@@ -1000,6 +1003,7 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient,
                     client.pid = m.pid;
                     client.cookie = m.cookie;
                     client.family = m.family;
+                    client.keymapRefresh = m.type == kMsgKeymapRefresh;
                     if (g_onClient) {
                         g_onClient(std::move(client));
                     } else {
@@ -1057,6 +1061,13 @@ void fdAcquireStop() {
 void fdAcquireNotifyAccept() {
     std::scoped_lock lock(g_scannerWakeMutex);
     notify(g_scannerWakeFd);
+}
+
+void fdAcquireRefreshKeymaps() {
+    std::scoped_lock lock(g_scannerWakeMutex);
+    // This signal carries no PID, inode, FD, or path. It only rescans the
+    // same display server and uses the scanner's existing peer validation.
+    notify(g_scannerWakeFd, kRescanKnown);
 }
 
 int32_t fdAcquireServerPid() { return g_serverPid.load(std::memory_order_acquire); }

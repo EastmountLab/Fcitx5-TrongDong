@@ -15,6 +15,7 @@
 #define TD_WIRE_CHUNK               4096
 #define TD_WIRE_MAX_CHUNKS          32
 #define TD_WIRE_RING_BYTES          (8U * 1024U * 1024U)
+#define TD_WIRE_CLIENT_REQUEST_LOSS 10U
 
 enum td_wire_kind {
     TD_WIRE_BYTES           = 1,
