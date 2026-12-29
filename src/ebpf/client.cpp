@@ -120,6 +120,7 @@ bool EbpfClient::attachLocked(int socket, int fd, pid_t child) {
     region_ = std::move(region);
     publishPolicyLocked();
     publishActiveLocked();
+    publishLogLevelLocked();
     cv_.notify_all();
     return true;
 }
@@ -190,6 +191,23 @@ void EbpfClient::publishActiveLocked() {
                      __ATOMIC_RELEASE);
     __atomic_add_fetch(&view->control.wake, 1U, __ATOMIC_RELEASE);
     futexWake(&view->control.wake);
+}
+
+void EbpfClient::publishLogLevelLocked() {
+    if (!region_)
+        return;
+    auto& ctl = region_->view->control;
+    __atomic_store_n(&ctl.log_level, logLevel_, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ctl.wake, 1U, __ATOMIC_RELEASE);
+    futexWake(&ctl.wake);
+}
+
+void EbpfClient::setLogLevel(uint32_t level) {
+    std::scoped_lock lock(mutex_);
+    if (level > 5U || level + 1U == logLevel_)
+        return;
+    logLevel_ = level + 1U;
+    publishLogLevelLocked();
 }
 
 std::string EbpfClient::focusedApp() {

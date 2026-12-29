@@ -274,7 +274,7 @@ if fcitx.found()
         error('fcitx5_executable must be an absolute path without quotes or backslashes')
       endif
       daemon = executable('trongdongd', daemon_sources,
-        cpp_args: ['-DTD_FCITX5_EXECUTABLE="' + fcitx5_executable + '"'] + auto_keymap_args,
+        cpp_args: ['-DTD_FCITX5_EXECUTABLE="' + fcitx5_executable + '"'] + auto_keymap_args + ['-DTD_DAEMON_LOG=1'],
         include_directories: include_directories('.', 'src', 'src/ebpf', 'src/daemon'),
         dependencies: [fcitx, bc_dep, libbpf, xcb, xcb_xinput, xcb_xtest] + td_sys_deps + auto_keymap_deps,
         install: true, install_dir: get_option('bindir'))

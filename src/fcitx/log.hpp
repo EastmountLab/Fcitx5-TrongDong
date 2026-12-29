@@ -10,7 +10,19 @@ namespace td {
 FCITX_DECLARE_LOG_CATEGORY(tdLog);
 }
 
-#define TD_DEBUG(msg) FCITX_LOGC(td::tdLog, Debug) << "[trongdong] " << msg
-#define TD_INFO(msg)  FCITX_LOGC(td::tdLog, Info) << "[trongdong] " << msg
-#define TD_WARN(msg)  FCITX_LOGC(td::tdLog, Warn) << "[trongdong] " << msg
-#define TD_ERROR(msg) FCITX_LOGC(td::tdLog, Error) << "[trongdong] " << msg
+#if defined(TD_DAEMON_LOG) && TD_DAEMON_LOG
+namespace td {
+void setDaemonLogLevel(unsigned level);
+bool daemonLogEnabled(fcitx::LogLevel level);
+}
+#define TD_LOG(level, msg) \
+    for (bool tdLogEnabled = td::daemonLogEnabled(fcitx::LogLevel::level); tdLogEnabled; tdLogEnabled = false) \
+        FCITX_LOGC(td::tdLog, level) << "[trongdong] " << msg
+#else
+#define TD_LOG(level, msg) FCITX_LOGC(td::tdLog, level) << "[trongdong] " << msg
+#endif
+
+#define TD_DEBUG(msg) TD_LOG(Debug, msg)
+#define TD_INFO(msg)  TD_LOG(Info, msg)
+#define TD_WARN(msg)  TD_LOG(Warn, msg)
+#define TD_ERROR(msg) TD_LOG(Error, msg)

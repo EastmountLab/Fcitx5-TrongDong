@@ -69,8 +69,8 @@ static int mockDaemon() {
                 return 1;
             }
             // An old request must not reappear on the new region.
-            assert(slot.id == 2U);
-            slot.result = 42;
+            assert(slot.id >= 2U && slot.id <= 4U);
+            slot.result = 42 + static_cast<int>(__atomic_load_n(&region->control.log_level, __ATOMIC_ACQUIRE));
             __atomic_store_n(&slot.state, TD_EBPF_SLOT_DONE, __ATOMIC_RELEASE);
             __atomic_add_fetch(&region->control.wake, 1U, __ATOMIC_RELEASE);
             (void)syscall(SYS_futex, &region->control.wake, FUTEX_WAKE,
@@ -149,6 +149,15 @@ int main(int argc, char** argv) {
                             [&](int value) { current.set_value(value); }));
     assert(currentDone.wait_for(8s) == std::future_status::ready);
     assert(currentDone.get() == 42);
+    for (const uint32_t level : {5U, 0U}) {
+        client.setLogLevel(level);
+        std::promise<int> debug;
+        auto debugDone = debug.get_future();
+        assert(client.emitAsync(client.nextRequestId(), 0, U"z",
+                                [&](int value) { debug.set_value(value); }));
+        assert(debugDone.wait_for(8s) == std::future_status::ready);
+        assert(debugDone.get() == static_cast<int>(43U + level));
+    }
     client.shutdown();
     assert(!client.available());
     std::filesystem::remove_all(directory);

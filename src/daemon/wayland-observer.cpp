@@ -81,6 +81,18 @@ namespace td {
             return inode;
         }
 
+        uint64_t nowNs() {
+            return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now().time_since_epoch())
+                                             .count());
+        }
+
+        struct StatTimer {
+            std::atomic<uint64_t>& target;
+            uint64_t               start = nowNs();
+            ~StatTimer() { target.fetch_add(nowNs() - start, std::memory_order_relaxed); }
+        };
+
         // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic,clang-diagnostic-sign-compare,cppcoreguidelines-narrowing-conversions)
         void scanPidOwners(pid_t pid, OwnerTable& owners) {
             if (pid <= 0)
@@ -326,10 +338,44 @@ namespace td {
     }
 
     EbpfWaylandObserver::EbpfWaylandObserver() {
+        for (auto& counter : statRecordsByKind_)
+            counter.store(0, std::memory_order_relaxed);
     }
 
     EbpfWaylandObserver::~EbpfWaylandObserver() {
         stop();
+    }
+
+    ObserverStats EbpfWaylandObserver::stats() const {
+        ObserverStats result;
+        result.refreshWakesRequested  = statRefreshWakesRequested_.load(std::memory_order_relaxed);
+        result.refreshWakesDeadline   = statRefreshWakesDeadline_.load(std::memory_order_relaxed);
+        result.refreshRuns            = statRefreshRuns_.load(std::memory_order_relaxed);
+        result.refreshRetries         = statRefreshRetries_.load(std::memory_order_relaxed);
+        result.refreshFullScans       = statRefreshFullScans_.load(std::memory_order_relaxed);
+        result.refreshTargetedScans   = statRefreshTargetedScans_.load(std::memory_order_relaxed);
+        result.refreshListOwnersCalls = statRefreshListOwnersCalls_.load(std::memory_order_relaxed);
+        result.refreshListOwnersNs    = statRefreshListOwnersNs_.load(std::memory_order_relaxed);
+        result.refreshDiagCalls       = statRefreshDiagCalls_.load(std::memory_order_relaxed);
+        result.refreshDiagNs          = statRefreshDiagNs_.load(std::memory_order_relaxed);
+        result.refreshTotalNs         = statRefreshTotalNs_.load(std::memory_order_relaxed);
+        result.pollCalls              = statPollCalls_.load(std::memory_order_relaxed);
+        result.pollWithRecords        = statPollWithRecords_.load(std::memory_order_relaxed);
+        result.pollTimeouts           = statPollTimeouts_.load(std::memory_order_relaxed);
+        result.pollErrors             = statPollErrors_.load(std::memory_order_relaxed);
+        result.records                = statRecords_.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < result.recordsByKind.size(); ++i)
+            result.recordsByKind[i] = statRecordsByKind_[i].load(std::memory_order_relaxed);
+        result.callbackNs        = statCallbackNs_.load(std::memory_order_relaxed);
+        result.parseNs           = statParseNs_.load(std::memory_order_relaxed);
+        result.lostDrainCalls    = statLostDrainCalls_.load(std::memory_order_relaxed);
+        result.lostDrainEmpty    = statLostDrainEmpty_.load(std::memory_order_relaxed);
+        result.lostDrainWithLoss = statLostDrainWithLoss_.load(std::memory_order_relaxed);
+        result.lostDrainEmptyNs  = statLostDrainEmptyNs_.load(std::memory_order_relaxed);
+        result.lostDrainLossNs   = statLostDrainLossNs_.load(std::memory_order_relaxed);
+        result.lostDrainSkipped  = statLostDrainSkipped_.load(std::memory_order_relaxed);
+        result.lostMapScans      = statLostMapScans_.load(std::memory_order_relaxed);
+        return result;
     }
 
     int EbpfWaylandObserver::initialize() {
@@ -834,9 +880,19 @@ namespace td {
         const char* reason = nullptr;
         switch (checkPeer(clientInode, isX11, &reason)) {
         case PeerCheck::Confirmed: {
+            std::chrono::steady_clock::time_point pendingSince{};
             {
                 std::scoped_lock lock(trackMutex_);
-                pendingConnects_.erase(clientInode);
+                const auto it = pendingConnects_.find(clientInode);
+                if (it != pendingConnects_.end()) {
+                    if (it->second.pid == pid && it->second.isX11 == isX11)
+                        pendingSince = it->second.since;
+                    pendingConnects_.erase(it);
+                }
+            }
+            if (pendingSince != std::chrono::steady_clock::time_point{}) {
+                TD_DEBUG("observer: fd verified pending_us=" << std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - pendingSince).count());
             }
             trackClientInode(clientInode, pid);
             noteClientSocket(clientInode, pid, isX11);
@@ -1025,6 +1081,39 @@ namespace td {
         lostEventsFd_     = -1;
         compositor_       = 0;
         x11Server_        = 0;
+        if (const char* statsEnv = std::getenv("TRONGDONG_EBPF_STATS");
+            statsEnv != nullptr && statsEnv[0] != '\0') {
+            const auto st = stats();
+            TD_INFO("observer stats: refresh_runs=" << st.refreshRuns
+                    << " req=" << st.refreshWakesRequested
+                    << " deadline=" << st.refreshWakesDeadline
+                    << " retries=" << st.refreshRetries
+                    << " full=" << st.refreshFullScans
+                    << " targeted=" << st.refreshTargetedScans
+                    << " owners_calls=" << st.refreshListOwnersCalls
+                    << " owners_ms=" << (st.refreshListOwnersNs / 1000000.0)
+                    << " diag_calls=" << st.refreshDiagCalls
+                    << " diag_ms=" << (st.refreshDiagNs / 1000000.0)
+                    << " refresh_ms=" << (st.refreshTotalNs / 1000000.0)
+                    << " polls=" << st.pollCalls
+                    << " poll_records=" << st.pollWithRecords
+                    << " poll_timeouts=" << st.pollTimeouts
+                    << " poll_errors=" << st.pollErrors
+                    << " records=" << st.records
+                    << " kind1=" << st.recordsByKind[1]
+                    << " kind3=" << st.recordsByKind[3]
+                    << " kind6=" << st.recordsByKind[6]
+                    << " kind7=" << st.recordsByKind[7]
+                    << " callback_ms=" << (st.callbackNs / 1000000.0)
+                    << " parse_ms=" << (st.parseNs / 1000000.0)
+                    << " lost_scans=" << st.lostMapScans
+                    << " lost_skipped=" << st.lostDrainSkipped
+                    << " lost_calls=" << st.lostDrainCalls
+                    << " lost_empty=" << st.lostDrainEmpty
+                    << " lost_with_loss=" << st.lostDrainWithLoss
+                    << " lost_empty_ms=" << (st.lostDrainEmptyNs / 1000000.0)
+                    << " lost_loss_ms=" << (st.lostDrainLossNs / 1000000.0));
+        }
     }
 
     bool EbpfWaylandObserver::focused(EbpfWaylandTarget& result) {
@@ -1074,7 +1163,16 @@ namespace td {
         const bool fullScan  = needFullScan || now >= nextFullScan_;
         if (fullScan)
             nextFullScan_ = now + std::chrono::seconds(5);
-        auto owners = fullScan ? listSocketOwners() : listSocketOwnersForPids(scanPids);
+        OwnerTable owners;
+        {
+            StatTimer timer(statRefreshListOwnersNs_);
+            statRefreshListOwnersCalls_.fetch_add(1, std::memory_order_relaxed);
+            owners = fullScan ? listSocketOwners() : listSocketOwnersForPids(scanPids);
+        }
+        if (fullScan)
+            statRefreshFullScans_.fetch_add(1, std::memory_order_relaxed);
+        else
+            statRefreshTargetedScans_.fetch_add(1, std::memory_order_relaxed);
         // A non-dumpable client's /proc/<pid>/fd is unreadable, but the fd
         // source already reported its pid.  Keep the tracked inode visible to
         // the connection builder; SOCK_DIAG still proves whether it is alive.
@@ -1083,7 +1181,12 @@ namespace td {
                 owners[inode].push_back({.pid = pid, .fd = -1});
         }
         bool                                    peersComplete = false;
-        const auto peers = unixPeers(&peersComplete);
+        std::unordered_map<uint64_t, UnixEntry> peers;
+        {
+            StatTimer timer(statRefreshDiagNs_);
+            statRefreshDiagCalls_.fetch_add(1, std::memory_order_relaxed);
+            peers = unixPeers(&peersComplete);
+        }
         // A client may close its display socket while the process stays
         // alive.  Drop tracked inodes that have been absent from a complete
         // netlink SOCK_DIAG dump for a grace period so the BPF maps do not
@@ -1334,6 +1437,7 @@ namespace td {
 
     int EbpfWaylandObserver::ringCallback(void* context, void* data, size_t size) {
         auto* observer = static_cast<EbpfWaylandObserver*>(context);
+        StatTimer callbackTimer(observer->statCallbackNs_);
         if (size < offsetof(td_wire_event, data))
             return 0;
         if (size == sizeof(td_wire_event)) {
@@ -1347,6 +1451,10 @@ namespace td {
     }
 
     void EbpfWaylandObserver::onObservation(const td_wire_event& event) {
+        StatTimer parseTimer(statParseNs_);
+        statRecords_.fetch_add(1, std::memory_order_relaxed);
+        if (event.kind < statRecordsByKind_.size())
+            statRecordsByKind_[event.kind].fetch_add(1, std::memory_order_relaxed);
         if (event.kind == TD_WIRE_LOST) {
             // A read failure on one connection invalidates only that
             // connection's cached byte-stream state.  It does not mean the
@@ -1935,6 +2043,11 @@ namespace td {
             const auto now = Clock::now();
             if (!requested && now < nextRefresh)
                 continue;
+            if (requested)
+                statRefreshWakesRequested_.fetch_add(1, std::memory_order_relaxed);
+            else
+                statRefreshWakesDeadline_.fetch_add(1, std::memory_order_relaxed);
+            const auto start = Clock::now();
             bool       retry = false;
             refreshRetryPending_ = false;
             try {
@@ -1947,10 +2060,14 @@ namespace td {
                 focused_ = {};
                 bumpFocusLocked(&FocusGenerationCounts::refreshError);
             }
+            statRefreshRuns_.fetch_add(1, std::memory_order_relaxed);
+            statRefreshTotalNs_.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()),
+                                         std::memory_order_relaxed);
             refreshCount_.fetch_add(1, std::memory_order_release);
             const auto done = Clock::now();
             nextRefresh     = done + kWatchdog;
             if (retry) {
+                statRefreshRetries_.fetch_add(1, std::memory_order_relaxed);
                 nextRefresh = std::min(nextRefresh, done + kRetryDelay);
             }
         }
@@ -1960,6 +2077,14 @@ namespace td {
         uint64_t lastLostGeneration = 0;
         while (!stop_.load(std::memory_order_acquire)) {
             const int pollResult = ring_buffer__poll(ring_, 100);
+            statPollCalls_.fetch_add(1, std::memory_order_relaxed);
+            if (pollResult > 0) {
+                statPollWithRecords_.fetch_add(1, std::memory_order_relaxed);
+            } else if (pollResult == 0) {
+                statPollTimeouts_.fetch_add(1, std::memory_order_relaxed);
+            } else if (pollResult != -EINTR) {
+                statPollErrors_.fetch_add(1, std::memory_order_relaxed);
+            }
             if (pollResult < 0 && pollResult != -EINTR) {
                 std::scoped_lock lock(mutex_);
                 focused_ = {};
@@ -1971,6 +2096,7 @@ namespace td {
              * clients keep theirs.  The BPF side bumps lost_events on every
              * loss so an idle poll can skip the hash walk without delaying
              * loss detection. */
+            const auto drainStart = nowNs();
             bool       scanLost   = true;
             if (lostEventsFd_ >= 0) {
                 const __u32 zero       = 0;
@@ -1984,8 +2110,11 @@ namespace td {
                 }
             }
             if (!scanLost) {
+                statLostDrainSkipped_.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
+            statLostMapScans_.fetch_add(1, std::memory_order_relaxed);
+            bool     anyLoss = false;
             uint64_t lostKey = 0;
             bool     first   = true;
             for (;;) {
@@ -2000,6 +2129,7 @@ namespace td {
                     continue;
                 }
                 if (lostValue > 0) {
+                    anyLoss = true;
                     __u32 reason = 0;
                     if (lostReasonsFd_ >= 0) {
                         (void)bpf_map_lookup_elem(lostReasonsFd_, &lostKey, &reason);
@@ -2021,6 +2151,15 @@ namespace td {
                     }
                 }
                 (void)bpf_map_delete_elem(lostFd_, &lostKey);
+            }
+            const uint64_t drainNs = nowNs() - drainStart;
+            statLostDrainCalls_.fetch_add(1, std::memory_order_relaxed);
+            if (anyLoss) {
+                statLostDrainWithLoss_.fetch_add(1, std::memory_order_relaxed);
+                statLostDrainLossNs_.fetch_add(drainNs, std::memory_order_relaxed);
+            } else {
+                statLostDrainEmpty_.fetch_add(1, std::memory_order_relaxed);
+                statLostDrainEmptyNs_.fetch_add(drainNs, std::memory_order_relaxed);
             }
         }
     }

@@ -8,6 +8,7 @@
 #include "config/app_profiles.hpp"
 #if TD_WITH_EBPF
 #include "ebpf/client.hpp"
+#include "log.hpp"
 #endif
 #include <fcitx-config/iniparser.h>
 #include <fcitx/inputcontextmanager.h>
@@ -38,6 +39,7 @@ Addon::Addon(Instance* instance) : instance_(instance) {
 
 Addon::~Addon() {
 #if TD_WITH_EBPF
+    daemonLogTimer_.reset();
     shuttingDown_.store(true, std::memory_order_release);
     td::EbpfClient::instance().shutdown();
     ebpfDispatcher_.detach();
@@ -172,8 +174,24 @@ void Addon::syncEbpf() {
         return;
     auto& client = td::EbpfClient::instance();
     client.setActive(active);
-    if (active)
+    if (active) {
+        constexpr uint64_t intervalUs = 250000;
+        client.setLogLevel(static_cast<uint32_t>(td::tdLog().logLevel()));
         client.start();
+        // SetLogRule runs on the Fcitx event loop and has no change callback.
+        // Read the effective category on that same thread.
+        daemonLogTimer_ = instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + intervalUs, 1000,
+            [](EventSourceTime* timer, uint64_t) {
+                td::EbpfClient::instance().setLogLevel(static_cast<uint32_t>(td::tdLog().logLevel()));
+                timer->setTime(fcitx::now(CLOCK_MONOTONIC) + intervalUs);
+                timer->setOneShot();
+                return true;
+            });
+        daemonLogTimer_->setOneShot();
+    } else {
+        daemonLogTimer_.reset();
+    }
     ebpfActive_ = active;
 }
 

@@ -62,6 +62,35 @@ namespace td {
 
     // Aggregate observer telemetry.  No payload bytes, keycodes or app text
     // are recorded here; only counts and elapsed nanoseconds.
+    struct ObserverStats {
+        uint64_t              refreshWakesRequested = 0;
+        uint64_t              refreshWakesDeadline  = 0;
+        uint64_t              refreshRuns           = 0;
+        uint64_t              refreshRetries        = 0;
+        uint64_t              refreshFullScans      = 0;
+        uint64_t              refreshTargetedScans  = 0;
+        uint64_t              refreshListOwnersCalls = 0;
+        uint64_t              refreshListOwnersNs    = 0;
+        uint64_t              refreshDiagCalls       = 0;
+        uint64_t              refreshDiagNs          = 0;
+        uint64_t              refreshTotalNs         = 0;
+        uint64_t              pollCalls              = 0;
+        uint64_t              pollWithRecords        = 0;
+        uint64_t              pollTimeouts           = 0;
+        uint64_t              pollErrors             = 0;
+        uint64_t              records                = 0;
+        std::array<uint64_t, 8> recordsByKind{};
+        uint64_t              callbackNs             = 0;
+        uint64_t              parseNs                = 0;
+        uint64_t              lostDrainCalls         = 0;
+        uint64_t              lostDrainEmpty         = 0;
+        uint64_t              lostDrainWithLoss      = 0;
+        uint64_t              lostDrainEmptyNs       = 0;
+        uint64_t              lostDrainLossNs        = 0;
+        uint64_t              lostDrainSkipped       = 0;
+        uint64_t              lostMapScans           = 0;
+    };
+
     class EbpfWaylandObserver final {
       public:
         static EbpfWaylandObserver& instance();
@@ -118,6 +147,7 @@ namespace td {
         // the UNIX_DIAG table and the focus cache are populated.
         bool refreshedOnce();
         // Snapshot of aggregate observer counters (safe to call while running).
+        ObserverStats stats() const;
         void stop();
 
         EbpfWaylandObserver(const EbpfWaylandObserver&)            = delete;
@@ -273,5 +303,31 @@ namespace td {
         std::unordered_set<uint64_t>               baselineSet_;
         std::unordered_set<uint64_t>               boundaryLost_;
 
+        std::atomic<uint64_t> statRefreshWakesRequested_{0};
+        std::atomic<uint64_t> statRefreshWakesDeadline_{0};
+        std::atomic<uint64_t> statRefreshRuns_{0};
+        std::atomic<uint64_t> statRefreshRetries_{0};
+        std::atomic<uint64_t> statRefreshFullScans_{0};
+        std::atomic<uint64_t> statRefreshTargetedScans_{0};
+        std::atomic<uint64_t> statRefreshListOwnersCalls_{0};
+        std::atomic<uint64_t> statRefreshListOwnersNs_{0};
+        std::atomic<uint64_t> statRefreshDiagCalls_{0};
+        std::atomic<uint64_t> statRefreshDiagNs_{0};
+        std::atomic<uint64_t> statRefreshTotalNs_{0};
+        std::atomic<uint64_t> statPollCalls_{0};
+        std::atomic<uint64_t> statPollWithRecords_{0};
+        std::atomic<uint64_t> statPollTimeouts_{0};
+        std::atomic<uint64_t> statPollErrors_{0};
+        std::atomic<uint64_t> statRecords_{0};
+        std::array<std::atomic<uint64_t>, 8> statRecordsByKind_{};
+        std::atomic<uint64_t> statCallbackNs_{0};
+        std::atomic<uint64_t> statParseNs_{0};
+        std::atomic<uint64_t> statLostDrainCalls_{0};
+        std::atomic<uint64_t> statLostDrainEmpty_{0};
+        std::atomic<uint64_t> statLostDrainWithLoss_{0};
+        std::atomic<uint64_t> statLostDrainEmptyNs_{0};
+        std::atomic<uint64_t> statLostDrainLossNs_{0};
+        std::atomic<uint64_t> statLostDrainSkipped_{0};
+        std::atomic<uint64_t> statLostMapScans_{0};
     };
 } // namespace td

@@ -35,6 +35,7 @@ class TD_EXPORT EbpfClient final {
     [[nodiscard]] uint64_t focusGeneration();
     std::string focusedApp();
     void setActive(bool active);
+    void setLogLevel(uint32_t level);
     [[nodiscard]] uint64_t nextRequestId();
     bool emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
                    uint32_t keymapMode = 0U,
@@ -68,6 +69,7 @@ class TD_EXPORT EbpfClient final {
     bool daemonAliveLocked() const;
     void publishPolicyLocked();
     void publishActiveLocked();
+    void publishLogLevelLocked();
     void startThreadsLocked();
     void lifecycleLoop();
     void completionLoop();
@@ -84,6 +86,7 @@ class TD_EXPORT EbpfClient final {
     bool started_ = false;
     bool stopping_ = false;
     bool desiredRunning_ = false;
+    uint32_t logLevel_ = 0;
     std::atomic<bool> active_{false};
     std::atomic<uint64_t> nextId_{1};
     uint64_t nextSeq_ = 1;

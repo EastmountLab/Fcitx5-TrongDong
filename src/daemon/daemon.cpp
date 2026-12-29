@@ -130,9 +130,6 @@ int main(int argc, char** argv) {
     // This value is local to a single, never-reused mapping.
     region->control.generation = 1U;
 
-    if (getenv("TRONGDONG_EBPF_DEBUG") != nullptr)
-        fcitx::Log::setLogRule("*=5");
-
     EbpfWaylandObserver::instance().setExcludedPid(initialParent);
 
     const char* activeEnv = getenv("TRONGDONG_EBPF_ACTIVE");
@@ -157,6 +154,7 @@ int main(int argc, char** argv) {
     fd.reset();
 
     uint32_t lastPolicySeq = 0;
+    uint32_t lastLogLevel = 0;
     uint64_t lastFocusGen = 0;
     bool lastActive = false;
     std::string lastFocusedApp;
@@ -165,6 +163,12 @@ int main(int argc, char** argv) {
         if (__atomic_load_n(&region->control.shutdown_requested, __ATOMIC_ACQUIRE) != 0U ||
             ipc::peerDisconnected(socket.get()))
             break;
+
+        const uint32_t logLevel = __atomic_load_n(&region->control.log_level, __ATOMIC_ACQUIRE);
+        if (logLevel != lastLogLevel && logLevel >= 1U && logLevel <= 6U) {
+            td::setDaemonLogLevel(logLevel - 1U);
+            lastLogLevel = logLevel;
+        }
 
         /* Publish the observer focus epoch before serving requests. */
         const uint64_t focusGen = EbpfWaylandObserver::instance().focusGeneration();

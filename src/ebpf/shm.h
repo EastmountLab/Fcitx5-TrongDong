@@ -49,7 +49,7 @@ struct td_ebpf_shm_control {
     uint32_t generation; /* local to one mapping */
     uint32_t wake;       /* futex word: bumped on publish and completion */
     int32_t addon_pid;   /* inherited socket peer */
-    uint32_t reserved2;
+    uint32_t log_level; /* addon-owned: level + 1; zero means unset */
     uint64_t reserved3;
     uint64_t focus_generation; /* observer focus epoch, published by the daemon */
     uint32_t shutdown_requested;
