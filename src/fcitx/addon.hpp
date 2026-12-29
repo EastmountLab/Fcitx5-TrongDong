@@ -160,7 +160,6 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     std::array<std::unique_ptr<HandlerTableEntry<EventHandler>>, 3> laneWatchers_;
 #if TD_WITH_EBPF
     fcitx::EventDispatcher ebpfDispatcher_;
-    std::unique_ptr<fcitx::EventSourceTime> daemonLogTimer_;
     std::atomic<bool> shuttingDown_{false};
     bool ebpfActive_ = false;
 #endif
