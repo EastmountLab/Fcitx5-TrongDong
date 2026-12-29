@@ -8,6 +8,7 @@
 #include "ebpf/client.hpp"
 #endif
 #include "log.hpp"
+#include <chrono>
 #include <fcitx-utils/key.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>

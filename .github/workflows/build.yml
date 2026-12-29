@@ -15,6 +15,7 @@ on:
       - 'meson.build'
       - 'meson_options.txt'
       - 'org.fcitx.Fcitx5.Addon.TrongDong.yaml'
+      - '!**/*.md'
   pull_request:
     paths:
       - '.github/workflows/build.yml'
@@ -28,6 +29,7 @@ on:
       - 'meson.build'
       - 'meson_options.txt'
       - 'org.fcitx.Fcitx5.Addon.TrongDong.yaml'
+      - '!**/*.md'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -163,7 +165,8 @@ jobs:
                   FCITX_DATA_DIRS="$PWD/debian/fcitx5-trongdong/usr/share/fcitx5" \
                   tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
                 meson setup build-android-test -Dfcitx5=enabled \
-                  -Ddictionary_gui=disabled -Debpf=disabled -Dcpp_args=-DTD_ANDROID_CONFIG=1
+                  -Ddictionary_gui=disabled -Debpf=disabled -Duinput=disabled \
+                  -Dcpp_args=-DTD_ANDROID_CONFIG=1
                 meson test -C build-android-test --print-errorlogs fcitx5-addon-smoke
               fi
               tar -C debian/fcitx5-trongdong -czf "/out/$DESKTOP_ARTIFACT.tar.gz" usr
