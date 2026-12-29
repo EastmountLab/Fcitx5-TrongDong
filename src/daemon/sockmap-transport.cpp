@@ -301,6 +301,10 @@ namespace td {
         if (!ready_)
             return;
         mapRemoveSockhash(targetMap_.get(), key);
+        if (activeKey_ == key) {
+            activeKey_ = 0;
+            (void)mapSetArrayU64(activeTargetMap_.get(), 0, 0);
+        }
     }
 
     int EbpfSockmapTransport::setTargetKey(uint64_t key) {
@@ -389,6 +393,11 @@ namespace td {
         activeKey_ = 0;
         if (ready_ && activeTargetMap_.isValid())
             (void)mapSetArrayU64(activeTargetMap_.get(), 0, 0);
+    }
+
+    bool EbpfSockmapTransport::hasActiveTarget() {
+        std::scoped_lock lock(mutex_);
+        return activeKey_ != 0U;
     }
 
     bool EbpfSockmapTransport::targetAlive() {

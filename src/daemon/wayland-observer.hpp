@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
+#include "socket-owner-cache.hpp"
 #include "wire-observer.h"
 #include "x11-frames.hpp"
 #include <array>
@@ -69,6 +70,7 @@ namespace td {
         uint64_t              refreshRetries        = 0;
         uint64_t              refreshFullScans      = 0;
         uint64_t              refreshTargetedScans  = 0;
+        uint64_t              refreshOwnersCacheHits = 0;
         uint64_t              refreshListOwnersCalls = 0;
         uint64_t              refreshListOwnersNs    = 0;
         uint64_t              refreshDiagCalls       = 0;
@@ -80,8 +82,20 @@ namespace td {
         uint64_t              pollErrors             = 0;
         uint64_t              records                = 0;
         std::array<uint64_t, 8> recordsByKind{};
+        uint64_t              waylandFrames          = 0;
+        uint64_t              waylandKeyboardFrames  = 0;
+        uint64_t              waylandDeferredFrames  = 0;
         uint64_t              callbackNs             = 0;
         uint64_t              parseNs                = 0;
+        uint64_t clientParseNs = 0;
+        uint64_t clientLockNs = 0;
+        uint64_t serverParseNs = 0;
+        uint64_t serverLockNs = 0;
+        uint64_t connectNs = 0;
+        uint64_t connectOwnerNs = 0;
+        uint64_t refreshPendingNs = 0;
+        uint64_t clientPayloadCopied = 0;
+        uint64_t clientPayloadSkipped = 0;
         uint64_t              lostDrainCalls         = 0;
         uint64_t              lostDrainEmpty         = 0;
         uint64_t              lostDrainWithLoss      = 0;
@@ -114,15 +128,19 @@ namespace td {
         // Kernel-side drain observation: true when the client has read every
         // byte the compositor sent and the stream ends on a message boundary.
         bool nativeDrained(uint64_t clientInode, std::string* reason = nullptr);
+        bool waitForDrain(uint64_t clientInode, std::chrono::milliseconds budget, std::string* reason);
         // Wayland xdg_toplevel.set_app_id observed on the client socket.
         std::string appIdForClientInode(uint64_t clientInode);
         // app_id of the currently focused Wayland client (empty if unknown).
         std::string focusedAppId();
+        void bindSessionWake(int ipc, uint32_t* sequence);
+        void watchDisplayAccepter(int32_t pid);
+        bool sessionDisconnected() const;
         // Account for bytes injected through SOCKMAP so nativeDrained waits
         // for the client to consume them before the next burst.
         void noteInjectedBytes(uint64_t clientInode, size_t bytes);
         // Register/unregister a client socket inode for read-byte accounting.
-        void trackClientInode(uint64_t clientInode, int32_t pid = 0);
+        void trackClientInode(uint64_t clientInode, int32_t pid = 0, uint64_t cookie = 0);
         void untrackClientInode(uint64_t clientInode);
         // Remove the capture entry the BPF connect hook created for a peer
         // that is not a focus target (excluded pid or not the display server).
@@ -205,7 +223,7 @@ namespace td {
             uint32_t                   keymapFormat     = 0;
             uint32_t                   keymapSize       = 0;
             bool                       keymapKnown      = false;
-            int                        missed           = 0;
+            std::chrono::steady_clock::time_point missingSince{};
 
             bool promoteToScannedX11(const Connection& previous) {
                 if (!isX11 || previous.isX11)
@@ -231,6 +249,7 @@ namespace td {
             uint32_t      opcode       = 0xFFFFFFFFU;
             uint32_t      size         = 0;
             uint32_t      payload_len  = 0;
+            uint32_t      payload_limit = 0;
             unsigned char payload[256] = {};
             uint32_t      seat_ids[4]  = {};
             uint32_t      seat_count   = 0;
@@ -247,6 +266,11 @@ namespace td {
         void              run();
         void              refreshLoop();
         void              requestRefresh();
+        void              wakeRefreshLocked();
+        void              wakeSession() const;
+        void              notifyDrain(uint64_t inode);
+        void              noteSocketClose(const td_wire_close_event& event);
+        void              retireSocketClose(const td_wire_close_event& event);
         bool              refreshConnections();
         void              onObservation(const td_wire_event& event);
         void              onBytes(const td_wire_event& event);
@@ -257,7 +281,10 @@ namespace td {
         void              processWaylandBytes(uint64_t inode, Connection& conn, int32_t tgid, const unsigned char* data, size_t length);
         bool              tryProtocolResyncLocked(uint64_t inode, Connection& conn);
         void              processClientBytes(uint64_t clientInode, int32_t tgid, const unsigned char* data, size_t length);
-        void              reapTrackedClients();
+        struct ProcessWatch;
+        bool              reapExitedProcess(const std::shared_ptr<ProcessWatch>& watch);
+        bool              untrackClientInodeIf(uint64_t inode, const ProcessWatch* expected, uint64_t* retiredCookie = nullptr,
+                                               const std::chrono::steady_clock::time_point* lastSeen = nullptr, uint64_t expectedCookie = 0);
         void              applyKeyboardMessageLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t opcode, uint32_t serial, uint32_t format, uint32_t keymapSize);
         void              applyPendingWireLocked(uint64_t inode, Connection& conn);
         // Bytes captured before the connection was identified are fed into the
@@ -272,11 +299,44 @@ namespace td {
         std::thread       worker_;
         std::thread       refreshThread_;
         std::atomic<bool> stop_{false};
+        int               sessionFd_ = -1; // Borrowed until stop() joins.
+        uint32_t*         sessionWake_ = nullptr;
+        std::atomic<bool> sessionDisconnected_{false};
         // Bumped after every connection refresh; the daemon waits for the
         // first one so its first emit does not race the initial UNIX_DIAG
         // scan.
         std::atomic<uint64_t>                    refreshCount_{0};
         int                                      refreshRetries_ = 0;
+        uint64_t retryPendingCount_ = 0;
+        uint64_t retryAbsentSkipped_ = 0;
+        uint64_t retryNoPeerCount_ = 0;
+        uint64_t retryOtherCount_ = 0;
+        // Written by their respective observer threads and read after join.
+        uint64_t ringCpuNs_ = 0;
+        uint64_t refreshEventCpuNs_ = 0;
+        uint64_t refreshRetryCpuNs_ = 0;
+        uint64_t refreshWatchdogCpuNs_ = 0;
+        uint64_t refreshReapCpuNs_ = 0;
+        uint64_t refreshReapRuns_ = 0;
+        uint64_t pidfdReadyCount_ = 0;
+        uint64_t pidTargetsRetired_ = 0;
+        uint64_t absentTargetsRetired_ = 0;
+        uint64_t closeTargetsRetired_ = 0;
+        uint64_t closeRecoveryRuns_ = 0;
+        int closeWatchesFd_ = -1;
+        int ringStopFd_ = -1;
+        int drainWatchFd_ = -1;
+        int acceptWatchFd_ = -1;
+        bool controlRing_ = false;
+        uint64_t acceptWakeCount_ = 0;
+        uint64_t drainWakeCount_ = 0;
+        uint64_t controlWakeCount_ = 0;
+        std::mutex drainMutex_;
+        std::condition_variable drainCv_;
+        std::atomic<uint64_t> drainInode_{0};
+        uint64_t drainSequence_ = 0;
+        const uint64_t* closeLossesMapped_ = nullptr;
+        std::atomic<bool> closeWatchDegraded_{false};
         bpf_object*                              object_         = nullptr;
         ring_buffer*                             ring_           = nullptr;
         std::vector<bpf_link*>                   links_;
@@ -291,6 +351,9 @@ namespace td {
         int                                      clientCaptureFd_  = -1;
         int                                      displayPathsFd_   = -1;
         int                                      lostEventsFd_     = -1;
+        int                                      wireBoundariesFd_ = -1;
+        int                                      wireWriterTidFd_  = -1;
+        int                                      wireFilteredFd_   = -1;
         const uint64_t*                          lostEventsMapped_ = nullptr;
         pid_t                                    compositor_       = 0;
         pid_t                                    x11Server_        = 0;
@@ -307,13 +370,20 @@ namespace td {
         std::unordered_map<uint64_t, UnknownBytes> unknownBytes_;
         std::unordered_map<uint64_t, ClientParser> clientParsers_;
         std::mutex                                 refreshMutex_;
-        std::condition_variable                    refreshCv_;
+        int                                        refreshWakeFd_ = -1;
         bool                                       refreshRequested_ = false;
+        bool                                       closeReconcileRequested_ = false;
+        std::vector<td_wire_close_event>            closedSockets_;
         bool                                       refreshRetryPending_ = false;
         std::chrono::steady_clock::time_point      nextFullScan_{};
+        std::chrono::steady_clock::time_point      refreshFollowup_{};
+        observer_owners::Snapshot                  refreshOwners_;
         std::atomic<pid_t>                         excludedPid_{0};
         std::unordered_set<uint64_t>               trackedClientInodes_;
         std::unordered_map<uint64_t, int32_t>      trackedClientPids_;
+        std::unordered_map<int32_t, std::weak_ptr<ProcessWatch>> processWatches_;
+        std::unordered_map<uint64_t, std::shared_ptr<ProcessWatch>> inodeWatches_;
+        std::unordered_map<uint64_t, uint64_t> trackedTargetCookies_;
         std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> trackedClientLastSeen_;
         std::unordered_map<uint64_t, PendingConnect> pendingConnects_;
         std::unordered_map<uint64_t, uint64_t>       acceptedInodes_;
@@ -329,6 +399,7 @@ namespace td {
         std::atomic<uint64_t> statRefreshRetries_{0};
         std::atomic<uint64_t> statRefreshFullScans_{0};
         std::atomic<uint64_t> statRefreshTargetedScans_{0};
+        std::atomic<uint64_t> statRefreshOwnersCacheHits_{0};
         std::atomic<uint64_t> statRefreshListOwnersCalls_{0};
         std::atomic<uint64_t> statRefreshListOwnersNs_{0};
         std::atomic<uint64_t> statRefreshDiagCalls_{0};
@@ -339,9 +410,21 @@ namespace td {
         std::atomic<uint64_t> statPollTimeouts_{0};
         std::atomic<uint64_t> statPollErrors_{0};
         std::atomic<uint64_t> statRecords_{0};
+        std::atomic<uint64_t> statWaylandFrames_{0};
+        std::atomic<uint64_t> statWaylandKeyboardFrames_{0};
+        std::atomic<uint64_t> statWaylandDeferredFrames_{0};
         std::array<std::atomic<uint64_t>, 8> statRecordsByKind_{};
         std::atomic<uint64_t> statCallbackNs_{0};
         std::atomic<uint64_t> statParseNs_{0};
+        std::atomic<uint64_t> statClientParseNs_{0};
+        std::atomic<uint64_t> statClientLockNs_{0};
+        std::atomic<uint64_t> statServerParseNs_{0};
+        std::atomic<uint64_t> statServerLockNs_{0};
+        std::atomic<uint64_t> statConnectNs_{0};
+        std::atomic<uint64_t> statConnectOwnerNs_{0};
+        std::atomic<uint64_t> statRefreshPendingNs_{0};
+        std::atomic<uint64_t> statClientPayloadCopied_{0};
+        std::atomic<uint64_t> statClientPayloadSkipped_{0};
         std::atomic<uint64_t> statLostDrainCalls_{0};
         std::atomic<uint64_t> statLostDrainEmpty_{0};
         std::atomic<uint64_t> statLostDrainWithLoss_{0};

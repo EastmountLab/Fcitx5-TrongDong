@@ -9,6 +9,7 @@
  * Does not modify socket traffic or compositor memory.
  */
 #include "wire-observer.h"
+#include "wire-noise.h"
 #include <linux/bpf.h>
 
 #define TD_AF_UNIX          1
@@ -111,6 +112,7 @@ static __always_inline __u64 fd_inode(__s32 fd) {
 struct inflight_send {
     __u64 user_msg;
     __u64 user_iov_len;
+    __u64 stream_start;
     __u32 kind;
     __u64 inode;
     __u32 tgid;
@@ -134,6 +136,60 @@ struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
     __uint(max_entries, TD_WIRE_RING_BYTES);
 } observations SEC(".maps");
+
+/* Only registered client targets get a cookie-bearing close record. Server
+ * close records are hints to recheck the peer inventory, not authority. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u64);
+} close_watches SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, __u32);
+    __type(value, __u64);
+} close_losses SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, 4096);
+} control_wakes SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1);
+    __type(key, __u64);
+    __type(value, __u64);
+} drain_watch SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u32);
+} accept_watch SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 64);
+    __type(key, __u64);
+    __type(value, __u32);
+} pending_accept SEC(".maps");
+
+
+static __always_inline void control_wake(__u32 kind, __u64 inode) {
+    struct td_wire_close_event *event = bpf_ringbuf_reserve(&control_wakes, sizeof(*event), 0);
+    if (!event)
+        return; // With a full control ring, an earlier forced wake is pending.
+    *event = (struct td_wire_close_event){.kind = kind, .inode = inode};
+    bpf_ringbuf_submit(event, BPF_RB_FORCE_WAKEUP);
+}
+
+
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -185,12 +241,64 @@ struct {
     __type(value, __u64);
 } tracked_server_inodes SEC(".maps");
 
+SEC("fexit/sock_close")
+int BPF_PROG(td_socket_close, struct inode *inode) {
+    if (!inode)
+        return 0;
+    __u64 number = BPF_CORE_READ(inode, i_ino);
+    if (!number)
+        return 0;
+    const __u64 *watch = bpf_map_lookup_elem(&close_watches, &number);
+    __u64 cookie = watch ? *watch : 0;
+    if (!cookie && !bpf_map_lookup_elem(&tracked_server_inodes, &number) &&
+        !bpf_map_lookup_elem(&tracked_client_inodes, &number))
+        return 0;
+    struct td_wire_close_event *event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
+    if (!event) {
+        __u32 zero = 0;
+        __u64 *loss = bpf_map_lookup_elem(&close_losses, &zero);
+        if (loss)
+            __sync_fetch_and_add(loss, 1);
+        control_wake(TD_WIRE_CONTROL_WAKE, 0);
+        return 0;
+    }
+    *event = (struct td_wire_close_event){
+        .kind = TD_WIRE_SOCKET_CLOSE, .inode = number, .cookie = cookie,
+    };
+    bpf_ringbuf_submit(event, BPF_RB_FORCE_WAKEUP);
+    return 0;
+}
+
+
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 8192);
     __type(key, __u32);
     __type(value, __u64);
 } tracked_client_tgids SEC(".maps");
+
+/* Observer-only optimization: writers that change threads are never
+ * eligible. This table uses the same inode lifetime as server_sent_bytes. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, __u32);
+} wire_writer_tid SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u64);
+    __type(value, struct td_wire_boundary);
+} wire_boundaries SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 2);
+    __type(key, __u32);
+    __type(value, __u64);
+} wire_filtered SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -248,6 +356,7 @@ struct {
  * observer can drop cached state for exactly that connection instead of
  * invalidating every client on any unrelated loss. */
 static __always_inline void lost(__u64 inode, __u32 reason) {
+    bpf_map_delete_elem(&wire_boundaries, &inode);
     __u64* n = bpf_map_lookup_elem(&lost_by_inode, &inode);
     if (n)
         __sync_fetch_and_add(n, 1);
@@ -268,6 +377,7 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
     __u64* generation = bpf_map_lookup_elem(&lost_events, &zero);
     if (generation)
         __sync_fetch_and_add(generation, 1);
+    control_wake(TD_WIRE_CONTROL_WAKE, 0);
 }
 
 /* Raw tracepoints (raw_tp/sys_enter, raw_tp/sys_exit) avoid tracefs, which
@@ -279,6 +389,8 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
 #define TD_NR_WRITE    1
 #define TD_NR_READV    19
 #define TD_NR_WRITEV   20
+#define TD_NR_ACCEPT   43
+#define TD_NR_ACCEPT4  288
 #define TD_NR_CONNECT  42
 #define TD_NR_SENDTO   44
 #define TD_NR_RECVFROM 45
@@ -289,6 +401,8 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
 #define TD_NR_WRITE    64
 #define TD_NR_READV    65
 #define TD_NR_WRITEV   66
+#define TD_NR_ACCEPT   202
+#define TD_NR_ACCEPT4  242
 #define TD_NR_CONNECT  203
 #define TD_NR_SENDTO   206
 #define TD_NR_RECVFROM 207
@@ -333,6 +447,17 @@ static __always_inline int record_enter(td_pt_regs* regs, __u32 kind) {
     __u64 inode = fd_inode(fd);
     if (!inode || !bpf_map_lookup_elem(&tracked_server_inodes, &inode))
         return 0;
+    const __u32 tid = (__u32)task;
+    const __u32 *writer = bpf_map_lookup_elem(&wire_writer_tid, &inode);
+    if (!writer) {
+        bpf_map_update_elem(&wire_writer_tid, &inode, &tid, BPF_NOEXIST);
+        writer = bpf_map_lookup_elem(&wire_writer_tid, &inode);
+    }
+    if (writer && *writer != 0 && *writer != tid) {
+        const __u32 mixed = 0;
+        bpf_map_update_elem(&wire_writer_tid, &inode, &mixed, BPF_EXIST);
+        bpf_map_delete_elem(&wire_boundaries, &inode);
+    }
     struct inflight_send item = {
         .user_msg     = (__u64)PT_REGS_PARM2(regs),
         .user_iov_len = (__u64)PT_REGS_PARM3(regs),
@@ -345,7 +470,8 @@ static __always_inline int record_enter(td_pt_regs* regs, __u32 kind) {
     return 0;
 }
 
-static __always_inline int emit_chunks(const struct inflight_send* item, __u64 address, __u64 length, __u32 event_kind) {
+static __always_inline int emit_chunks(const struct inflight_send* item, __u64 address, __u64 length,
+                                        __u64 start, __u32 event_kind) {
     __u64 remaining = length;
     for (int chunk = 0; chunk < TD_WIRE_MAX_CHUNKS; ++chunk) {
         if (!remaining)
@@ -363,6 +489,8 @@ static __always_inline int emit_chunks(const struct inflight_send* item, __u64 a
         event->inode        = item->inode;
         event->timestamp_ns = bpf_ktime_get_ns();
         event->length       = size;
+        event->stream_end   = start + length - remaining + size;
+        event->source_tid   = (__u32)bpf_get_current_pid_tgid();
         if (bpf_probe_read_user(event->data, size, (const void*)(address + length - remaining))) {
             bpf_ringbuf_discard(event, 0);
             lost(item->inode, 2);
@@ -404,10 +532,101 @@ static __always_inline int emit_client_chunks(const struct inflight_send* item, 
     return 0;
 }
 
+static __always_inline __u32 observer_noise_prefix(const struct inflight_send* item, __u64 address, __u64 length) {
+    if (length < 12U)
+        return 0;
+    const __u32 tid = (__u32)bpf_get_current_pid_tgid();
+    const __u32* writer = bpf_map_lookup_elem(&wire_writer_tid, &item->inode);
+    if (!writer || *writer != tid)
+        return 0;
+    struct td_wire_boundary* ready = bpf_map_lookup_elem(&wire_boundaries, &item->inode);
+    if (!ready || ready->offset != item->stream_start || ready->tid != tid)
+        return 0;
+    __u32 words[6] = {};
+    __u32 noise = 0;
+    if (length >= 24U) {
+        if (bpf_probe_read_user(words, 24U, (const void*)address))
+            return 0;
+        if (td_wire_noise(words, 24U, ready->keyboard))
+            noise = 24U;
+    } else if (bpf_probe_read_user(words, 12U, (const void*)address)) {
+        return 0;
+    }
+    if (noise == 0U && td_wire_noise(words, 12U, ready->keyboard))
+        noise = 12U;
+    // Do not alter byte accounting: only the observer's copy skips the
+    // complete messages. Any suffix is forwarded from its real offset.
+    if (noise != 0U)
+        ready->offset = item->stream_start + noise;
+    return noise;
+}
+
+static __always_inline void count_observer_filter(__u64 skipped, __u64 total) {
+    const __u32 slot = skipped == total ? 0U : 1U;
+    __u64* count = bpf_map_lookup_elem(&wire_filtered, &slot);
+    if (count)
+        __sync_fetch_and_add(count, 1);
+}
+
+/* Keep the fast path separate from the original bounded multi-chunk
+ * copier. If this isn't one small contiguous write, don't change it. */
+__attribute__((noinline)) int emit_small_filtered(const struct inflight_send* item, __u64 length) {
+    if (!item || length < 12U || length > 256U)
+        return 0;
+    __u64 address = item->user_msg;
+    if (item->kind != TD_DIRECT) {
+        struct user_iov* iov_ptr = (struct user_iov*)item->user_msg;
+        __u64 iov_count = item->user_iov_len;
+        if (item->kind == TD_MSGHDR) {
+            struct user_msghdr msg = {};
+            if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item->user_msg))
+                return 0;
+            iov_ptr = msg.iov;
+            iov_count = msg.iov_len;
+        }
+        if (!iov_ptr || !iov_count)
+            return 0;
+        struct user_iov iov = {};
+        if (bpf_probe_read_user(&iov, sizeof(iov), iov_ptr) || iov.len < length)
+            return 0;
+        address = (__u64)iov.base;
+    }
+    const __u32 skip = observer_noise_prefix(item, address, length);
+    if (skip == 0U || skip > length)
+        return 0;
+    count_observer_filter(skip, length);
+    const __u32 size = (__u32)length - skip;
+    if (size == 0U)
+        return 1;
+    if (size > 256U)
+        return 0;
+    struct td_wire_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
+    if (!event) {
+        lost(item->inode, 1);
+        return 1;
+    }
+    __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
+    event->kind = TD_WIRE_BYTES;
+    event->tgid = item->tgid;
+    event->fd = item->fd;
+    event->inode = item->inode;
+    event->timestamp_ns = bpf_ktime_get_ns();
+    event->length = size;
+    event->stream_end = item->stream_start + length;
+    event->source_tid = (__u32)bpf_get_current_pid_tgid();
+    if (bpf_probe_read_user(event->data, size, (const void*)(address + skip))) {
+        bpf_ringbuf_discard(event, 0);
+        lost(item->inode, 2);
+        return 1;
+    }
+    bpf_ringbuf_submit(event, 0);
+    return 1;
+}
+
 static __always_inline int emit_inflight(const struct inflight_send* item, __u64 ret, __u32 event_kind) {
     __u64 remaining = ret;
     if (item->kind == TD_DIRECT)
-        return emit_chunks(item, item->user_msg, remaining, event_kind);
+        return emit_chunks(item, item->user_msg, remaining, item->stream_start, event_kind);
 
     struct user_iov* iov_ptr   = (struct user_iov*)item->user_msg;
     __u64            iov_count = item->user_iov_len;
@@ -437,7 +656,7 @@ static __always_inline int emit_inflight(const struct inflight_send* item, __u64
             return 0;
         }
         __u64 bytes = iov.len < remaining ? iov.len : remaining;
-        if (emit_chunks(item, (__u64)iov.base, bytes, event_kind) < 0)
+        if (emit_chunks(item, (__u64)iov.base, bytes, item->stream_start + ret - remaining, event_kind) < 0)
             return 0;
         remaining -= bytes;
     }
@@ -457,12 +676,15 @@ static __always_inline int record_exit(long ret) {
         return 0;
     __u64* sent = bpf_map_lookup_elem(&server_sent_bytes, &item.inode);
     if (sent) {
+        item.stream_start = *sent;
         __sync_fetch_and_add(sent, (__u64)ret);
     } else {
         __u64 initial = (__u64)ret;
         if (bpf_map_update_elem(&server_sent_bytes, &item.inode, &initial, BPF_ANY) != 0)
             lost(item.inode, 8);
     }
+    if (emit_small_filtered(&item, (__u64)ret))
+        return 0;
     return emit_inflight(&item, (__u64)ret, TD_WIRE_BYTES);
 }
 
@@ -497,6 +719,8 @@ static __always_inline int record_read_exit(long ret) {
         if (bpf_map_update_elem(&client_read_bytes, &inode, &initial, BPF_ANY) != 0)
             lost(inode, 9);
     }
+    if (bpf_map_lookup_elem(&drain_watch, &inode))
+        control_wake(TD_WIRE_DRAIN_WAKE, inode);
     return 0;
 }
 
@@ -613,6 +837,14 @@ int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
         return record_enter(&regs, TD_DIRECT);
     if (syscall_nr == TD_NR_READ || syscall_nr == TD_NR_READV || syscall_nr == TD_NR_RECVFROM || syscall_nr == TD_NR_RECVMSG)
         return record_read_enter(&regs);
+    if (syscall_nr == TD_NR_ACCEPT || syscall_nr == TD_NR_ACCEPT4) {
+        const __u32 zero = 0;
+        const __u64 task = bpf_get_current_pid_tgid();
+        const __u32 *watch = bpf_map_lookup_elem(&accept_watch, &zero);
+        if (watch && *watch == task >> 32)
+            bpf_map_update_elem(&pending_accept, &task, watch, BPF_ANY);
+        return 0;
+    }
     if (syscall_nr == TD_NR_CONNECT)
         return record_connect_enter(&regs);
     return 0;
@@ -620,6 +852,16 @@ int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
 SEC("raw_tp/sys_exit")
 int td_sys_exit(struct bpf_raw_tracepoint_args* ctx) {
     const long ret = (long)ctx->args[1];
+    const __u32 zero = 0;
+    const __u32 *watch = bpf_map_lookup_elem(&accept_watch, &zero);
+    if (watch && *watch != 0) {
+        const __u64 task = bpf_get_current_pid_tgid();
+        if (*watch == task >> 32 && bpf_map_lookup_elem(&pending_accept, &task)) {
+            bpf_map_delete_elem(&pending_accept, &task);
+            if (ret >= 0)
+                control_wake(TD_WIRE_ACCEPT_WAKE, task >> 32);
+        }
+    }
     record_exit(ret);
     record_read_exit(ret);
     record_connect_exit(ret);

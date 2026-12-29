@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "fcitx/log.hpp"
-#include "fd-acquire.hpp"
 #include "fd-source.hpp"
 #include "wayland-observer.hpp"
 
+#include <algorithm>
 #include <cerrno>
-#include <chrono>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <utility>
 #include <vector>
 
@@ -31,14 +32,23 @@ namespace td {
         if (worker_.joinable())
             return true;
         initializeKeymapCache();
-        stop_.store(false, std::memory_order_release);
+        {
+            std::scoped_lock lock(mutex_);
+            wakeFd_.reset(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+            if (!wakeFd_.isValid())
+                return false;
+            stop_.store(false, std::memory_order_release);
+        }
         worker_ = std::thread(&EbpfFdSource::run, this);
         return true;
     }
 
     void EbpfFdSource::stop() {
-        stop_.store(true, std::memory_order_release);
-        cv_.notify_all();
+        {
+            std::scoped_lock lock(mutex_);
+            stop_.store(true, std::memory_order_release);
+            wakeLocked();
+        }
         if (worker_.joinable())
             worker_.join();
         SocketUnregistrar                          unregistrar;
@@ -57,6 +67,7 @@ namespace td {
             rebindTables_.clear();
             keymapConnections_.clear();
             pendingSends_.clear();
+            wakeFd_.reset();
         }
         for (const auto& [inode, cookie] : entries) {
             if (unregistrar)
@@ -65,91 +76,106 @@ namespace td {
         }
     }
 
+    void EbpfFdSource::wakeLocked() {
+        if (!wakeFd_.isValid())
+            return;
+        const uint64_t wake = 1;
+        while (write(wakeFd_.get(), &wake, sizeof(wake)) < 0 && errno == EINTR) {}
+    }
+
+    void EbpfFdSource::notifyDisplayServerExit() {
+        std::scoped_lock lock(mutex_);
+        if (pendingSends_.empty())
+            return;
+        pendingSends_.clear();
+        wakeLocked();
+        TD_INFO("fd-source: display server gone; releasing held client sockets");
+    }
+
     void EbpfFdSource::run() {
-        uint64_t lastReap = 0;
+        struct Watch {
+            uint64_t inode;
+            std::shared_ptr<FdGuard> fd;
+        };
+        std::vector<Watch> watched;
+        std::vector<pollfd> pollFds;
+        std::vector<std::pair<uint64_t, std::weak_ptr<FdGuard>>> ready;
         while (!stop_.load(std::memory_order_acquire)) {
+            uint64_t due = UINT64_MAX;
             {
-                std::unique_lock lock(mutex_);
-                cv_.wait_for(lock, std::chrono::milliseconds(50), [&] {
-                    if (stop_.load(std::memory_order_acquire))
-                        return true;
-                    for (const auto& [inode, pending] : pendingSends_) {
-                        (void)pending;
-                        const auto connection = keymapConnections_.find(inode);
-                        if (connection != keymapConnections_.end() && connection->second.objectId != 0U)
-                            return true;
-                    }
-                    return false;
-                });
+                std::scoped_lock lock(mutex_);
+                uint64_t wake;
+                while (read(wakeFd_.get(), &wake, sizeof(wake)) < 0 && errno == EINTR) {}
+                const auto now = nowMs();
+                pollFds.push_back({.fd = wakeFd_.get(), .events = POLLIN, .revents = 0});
+                for (auto& [inode, pending] : pendingSends_) {
+                    watched.push_back({inode, pending.acceptedFd});
+                    pollFds.push_back({.fd = pending.acceptedFd->get(), .events = POLLRDHUP, .revents = 0});
+                    due = std::min(due, pending.deadlineMs);
+                    const auto connection = keymapConnections_.find(inode);
+                    if (connection == keymapConnections_.end() || connection->second.objectId == 0U)
+                        continue;
+                    if (pending.objectSeenMs == 0)
+                        pending.objectSeenMs = now;
+                    due = std::min(due, connection->second.format != 0U
+                                           ? now : pending.objectSeenMs + kKeymapObjectGraceMs);
+                }
             }
             if (stop_.load(std::memory_order_acquire))
                 break;
-            const uint64_t now = nowMs();
-            if (fdAcquireServerPid() == 0) {
-                // The compositor exited: a held accepted descriptor would keep
-                // its clients connected without a server, so release them.
-                std::scoped_lock lock(mutex_);
-                if (!pendingSends_.empty()) {
-                    TD_INFO("fd-source: display server gone; releasing held client sockets");
-                    pendingSends_.clear();
-                }
-            }
-            std::vector<uint64_t> inodes;
-            {
-                std::scoped_lock lock(mutex_);
-                inodes.reserve(pendingSends_.size());
-                for (const auto& [inode, pending] : pendingSends_) {
-                    (void)pending;
-                    inodes.push_back(inode);
-                }
-            }
-            for (const uint64_t inode : inodes) {
-                uint32_t   objectId = 0;
-                uint32_t   format = 0;
-                uint32_t   size = 0;
-                const bool haveObject = keymapObjectForClientInode(inode, objectId, format, size);
-                bool       drop = false;
-                bool       ready = false;
+            const auto beforePoll = nowMs();
+            const int timeout = due == UINT64_MAX ? -1 : (due <= beforePoll ? 0 : static_cast<int>(due - beforePoll));
+            const int result = poll(pollFds.data(), pollFds.size(), timeout);
+            if (result < 0 && errno != EINTR) {
+                // An unexpected poll failure cannot leave accepted FDs held.
                 {
                     std::scoped_lock lock(mutex_);
-                    const auto       it = pendingSends_.find(inode);
-                    if (it == pendingSends_.end())
+                    stop_.store(true, std::memory_order_release);
+                    pendingSends_.clear();
+                }
+                TD_WARN("fd-source: pending socket wait failed");
+                break;
+            }
+            if (result >= 0) {
+                std::scoped_lock lock(mutex_);
+                if (stop_.load(std::memory_order_acquire))
+                    break;
+                const auto now = nowMs();
+                for (size_t i = 0; i < watched.size(); ++i) {
+                    const auto& watch = watched[i];
+                    const auto pending = pendingSends_.find(watch.inode);
+                    if (pending == pendingSends_.end() || pending->second.acceptedFd != watch.fd)
                         continue;
-                    const int     fd = it->second.acceptedFd.get();
-                    char          probe = 0;
-                    const ssize_t peek = recv(fd, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
-                    if (peek == 0 ||
-                        (peek < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
-                        drop = true;
-                    // Keep holding the accepted descriptor until the client's
-                    // wl_keyboard object id is observed (the app may not be
-                    // focused yet); it is released on client close, when the
-                    // compositor exits, or after the keymap is sent.
-                    if (haveObject) {
-                        if (it->second.objectSeenMs == 0)
-                            it->second.objectSeenMs = now;
-                        if (format != 0U || now - it->second.objectSeenMs >= kKeymapObjectGraceMs)
-                            ready = true;
+                    if ((pollFds[i + 1].revents & (POLLERR | POLLHUP | POLLRDHUP | POLLNVAL)) ||
+                        now >= pending->second.deadlineMs) {
+                        pendingSends_.erase(pending);
+                        TD_DEBUG("fd-source: keymap pending dropped inode=" + std::to_string(watch.inode));
+                        continue;
                     }
+                    const auto connection = keymapConnections_.find(watch.inode);
+                    if (connection == keymapConnections_.end() || connection->second.objectId == 0U)
+                        continue;
+                    if (pending->second.objectSeenMs == 0)
+                        pending->second.objectSeenMs = now;
+                    if (connection->second.format != 0U || now - pending->second.objectSeenMs >= kKeymapObjectGraceMs)
+                        ready.emplace_back(watch.inode, watch.fd);
                 }
-                if (drop) {
-                    {
-                        std::scoped_lock lock(mutex_);
-                        pendingSends_.erase(inode);
-                    }
-                    TD_DEBUG("fd-source: keymap pending dropped inode=" + std::to_string(inode));
-                    continue;
-                }
-                if (ready && !installKeymapForInode(inode)) {
+            }
+            watched.clear(); // Release disappeared descriptors before sending any keymaps.
+            pollFds.clear();
+            for (const auto& [inode, weak] : ready) {
+                if (stop_.load(std::memory_order_acquire))
+                    break;
+                const auto fd = weak.lock();
+                if (fd && !installKeymapForInode(inode, fd)) {
                     std::scoped_lock lock(mutex_);
-                    pendingSends_.erase(inode);
+                    const auto pending = pendingSends_.find(inode);
+                    if (pending != pendingSends_.end() && pending->second.acceptedFd == fd)
+                        pendingSends_.erase(pending);
                     TD_DEBUG("fd-source: keymap install failed inode=" + std::to_string(inode));
                 }
             }
-            if (now - lastReap >= 200U) {
-                lastReap = now;
-                reapDeadTargets();
-            }
+            ready.clear();
         }
     }
 

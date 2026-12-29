@@ -24,6 +24,17 @@ enum td_wire_kind {
     TD_WIRE_CLIENT_KEYBOARD = 5,
     TD_WIRE_CLIENT_BYTES    = 6,
     TD_WIRE_CLIENT_CONNECT  = 7,
+    TD_WIRE_SOCKET_CLOSE    = 8,
+    TD_WIRE_CONTROL_WAKE    = 9,
+    TD_WIRE_DRAIN_WAKE      = 10,
+    TD_WIRE_ACCEPT_WAKE     = 11,
+};
+
+struct td_wire_close_event {
+    __u32 kind;
+    __u32 reserved;
+    __u64 inode;
+    __u64 cookie;
 };
 
 struct td_wire_fd_key {
@@ -33,6 +44,12 @@ struct td_wire_fd_key {
 
 struct td_wire_fd_value {
     __u64 inode;
+};
+
+struct td_wire_boundary {
+    __u64 offset;
+    __u32 tid;
+    __u32 keyboard;
 };
 
 struct td_wire_event {
@@ -52,8 +69,8 @@ struct td_wire_event {
     __u32         keymap_size;
     __s32         keymap_fd;
     __u32         pad;
-    __u64         connection_inode;
-    __s32         client_pid;
+    __u64         stream_end;
+    __u32         source_tid;
     __u32         pad2;
     unsigned char data[TD_WIRE_CHUNK];
 };

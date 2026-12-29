@@ -40,6 +40,8 @@
 
 #include <array>
 #include <dirent.h>
+#include <mutex>
+#include <sys/eventfd.h>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -407,6 +409,7 @@ int recvMsg(int sock, AcquireMsg& m, int& fd1, int& fd2) {
 // ---- acquirer process state ----
 struct Acquirer {
     int ipc = -1;
+    int scannerWake = -1;
     pid_t rootPid = 0;               // process that created the listening socket
     std::atomic<pid_t> serverPid{0}; // process that accepts connections
     uint32_t family = 0;
@@ -420,6 +423,15 @@ std::atomic<uint32_t> g_serverFamily{0};
 std::atomic<bool> g_running{false};
 std::thread g_reader;
 int g_preparedIpc = -1;
+std::mutex g_scannerWakeMutex;
+int g_scannerWakeFd = -1;
+
+void notify(int fd) {
+    if (fd < 0)
+        return;
+    const uint64_t one = 1;
+    while (write(fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
+}
 std::function<void(AcquiredClient&&)> g_onClient;
 
 int findListener(int serverFd, const std::string& path);
@@ -530,6 +542,7 @@ void acquirerWorker(Acquirer* a) {
         const pid_t server = resolveAccepterPid(a->rootPid, a->path);
         if (server <= 0) {
             a->serverGone.store(true, std::memory_order_release);
+            notify(a->scannerWake);
             return;
         }
         const int pfd = static_cast<int>(syscall(SYS_pidfd_open, server, 0));
@@ -551,10 +564,12 @@ void acquirerWorker(Acquirer* a) {
             }
             TD_WARN("fd-acquire: pidfd_open(server) failed: " + std::string(std::strerror(error)));
             a->serverGone.store(true, std::memory_order_release);
+            notify(a->scannerWake);
             return;
         }
         if (a->serverPid.load(std::memory_order_acquire) != server) {
             a->serverPid.store(server, std::memory_order_release);
+            notify(a->scannerWake);
             AcquireMsg m{};
             m.type = kMsgServer;
             m.pid = server;
@@ -584,6 +599,7 @@ void acquirerWorker(Acquirer* a) {
     m.pid = a->serverPid.load(std::memory_order_acquire);
     (void)sendMsg(a->ipc, m);
     a->serverGone.store(true, std::memory_order_release);
+    notify(a->scannerWake);
 }
 
 // The compositor's listening socket, so the scanner wakes on accept().
@@ -758,10 +774,10 @@ void acquirerScanner(Acquirer* a) {
         uint64_t rescanUntil = 0;
         while (!a->serverGone.load(std::memory_order_acquire) &&
                a->serverPid.load(std::memory_order_acquire) == pid) {
-            struct pollfd pfds[2]{};
+            struct pollfd pfds[3]{};
             pfds[0] = {.fd = serverFd, .events = POLLIN, .revents = 0};
-            pfds[1] = {.fd = listener, .events = POLLIN, .revents = 0};
-            const int count = listener >= 0 ? 2 : 1;
+            pfds[1] = {.fd = rescanUntil == 0 ? listener : -1, .events = POLLIN, .revents = 0};
+            pfds[2] = {.fd = a->scannerWake, .events = POLLIN, .revents = 0};
             int       timeout = listener >= 0 ? -1 : 100;
             if (rescanUntil != 0) {
                 const uint64_t now = steadyMs();
@@ -769,13 +785,27 @@ void acquirerScanner(Acquirer* a) {
                 if (timeout > 10)
                     timeout = 10;
             }
-            const int rc = poll(pfds, count, timeout);
+            const int rc = poll(pfds, 3, timeout);
             if (rc < 0 && errno == EINTR)
                 continue;
             if ((pfds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0)
                 break; // compositor exited: the worker publishes a new pid
+            if ((pfds[2].revents & POLLIN) != 0) {
+                uint64_t n = 0;
+                while (read(a->scannerWake, &n, sizeof(n)) < 0 && errno == EINTR) {}
+                if (a->serverGone.load(std::memory_order_acquire) ||
+                    a->serverPid.load(std::memory_order_acquire) != pid)
+                    break;
+                // Syscall-exit notification: the accepted fd is now in the
+                // table. No need to wait for the listener retry tick.
+                scanServerFds(a, serverFd, seen);
+                rescanUntil = 0;
+                continue;
+            }
             bool scan = false;
-            if (listener < 0 || (pfds[1].revents & POLLIN) != 0) {
+            if (listener < 0) {
+                scan = true;
+            } else if ((pfds[1].revents & POLLIN) != 0) {
                 scan        = true;
                 rescanUntil = steadyMs() + 100;
             } else if (rescanUntil != 0) {
@@ -793,16 +823,16 @@ void acquirerScanner(Acquirer* a) {
     }
 }
 
-[[noreturn]] void acquirerMain(int ipc, pid_t wantParent) {
+[[noreturn]] void acquirerMain(int ipc, int scannerWake, pid_t wantParent) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 || getppid() != wantParent)
         _exit(3);
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     signal(SIGTERM, SIG_DFL);
     signal(SIGINT, SIG_DFL);
     // Drop the daemon's descriptors (addon IPC, BPF maps, ...): the
-    // helper only needs its IPC socket.
+    // helper keeps only its IPC socket and the scanner wake descriptor.
     for (int fd = 3; fd < 4096; ++fd)
-        if (fd != ipc)
+        if (fd != ipc && fd != scannerWake)
             close(fd);
     // Keep only CAP_SYS_PTRACE: the BPF capabilities stay in main.
     if (!retainPtraceOnly())
@@ -817,6 +847,7 @@ void acquirerScanner(Acquirer* a) {
         _exit(3);
     Acquirer a;
     a.ipc = ipc;
+    a.scannerWake = scannerWake;
     a.path = displayPath();
     if (a.path.empty()) {
         TD_WARN("fd-acquire: no display socket in the environment");
@@ -884,27 +915,39 @@ bool fdAcquirePrepare() {
     int sp[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) != 0)
         return false;
+    const int scannerWake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (scannerWake < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        return false;
+    }
     const pid_t parent = getpid();
     const pid_t child = fork();
     if (child < 0) {
+        close(scannerWake);
         close(sp[0]);
         close(sp[1]);
         return false;
     }
     if (child == 0) {
         close(sp[0]);
-        acquirerMain(sp[1], parent);
+        acquirerMain(sp[1], scannerWake, parent);
     }
     close(sp[1]);
     g_helperPid.store(child, std::memory_order_release);
     g_preparedIpc = sp[0];
+    {
+        std::scoped_lock lock(g_scannerWakeMutex);
+        g_scannerWakeFd = scannerWake;
+    }
     started.store(true, std::memory_order_release);
     return true;
 }
 
 int32_t fdAcquireChildPid() { return g_helperPid.load(std::memory_order_acquire); }
 
-bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
+bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient,
+                    std::function<void(int32_t)> onServerChanged) {
     const int ipc = std::exchange(g_preparedIpc, -1);
     if (ipc < 0)
         return false;
@@ -921,7 +964,7 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
     g_onClient = std::move(onClient);
     g_running.store(true, std::memory_order_release);
     try {
-        g_reader = std::thread([ipc] {
+        g_reader = std::thread([ipc, onServerChanged = std::move(onServerChanged)] {
             for (;;) {
                 AcquireMsg m{};
                 int fd1 = -1;
@@ -939,11 +982,15 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
                         (void)waitpid(child, nullptr, 0);
                     g_running.store(false, std::memory_order_release);
                     g_serverPid.store(0, std::memory_order_release);
+                    if (onServerChanged)
+                        onServerChanged(0);
                     break;
                 }
                 if (m.type == kMsgServer) {
                     g_serverPid.store(m.pid, std::memory_order_release);
                     g_serverFamily.store(m.family, std::memory_order_release);
+                    if (onServerChanged)
+                        onServerChanged(m.pid);
                     TD_INFO("fd-acquire: server pid=" + std::to_string(m.pid));
                 } else if (m.type == kMsgClient) {
                     AcquiredClient client;
@@ -964,6 +1011,8 @@ bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient) {
                 } else if (m.type == kMsgGone) {
                     TD_INFO("fd-acquire: display server " + std::to_string(m.pid) + " exited");
                     g_serverPid.store(0, std::memory_order_release);
+                    if (onServerChanged)
+                        onServerChanged(0);
                     if (fd1 >= 0)
                         close(fd1);
                     if (fd2 >= 0)
@@ -1000,6 +1049,14 @@ void fdAcquireStop() {
         g_reader.join();
     g_serverPid.store(0, std::memory_order_release);
     g_serverFamily.store(0, std::memory_order_release);
+    std::scoped_lock lock(g_scannerWakeMutex);
+    if (g_scannerWakeFd >= 0)
+        close(std::exchange(g_scannerWakeFd, -1));
+}
+
+void fdAcquireNotifyAccept() {
+    std::scoped_lock lock(g_scannerWakeMutex);
+    notify(g_scannerWakeFd);
 }
 
 int32_t fdAcquireServerPid() { return g_serverPid.load(std::memory_order_acquire); }

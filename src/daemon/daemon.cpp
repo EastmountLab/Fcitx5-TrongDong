@@ -44,16 +44,25 @@ namespace {
 
 std::atomic<bool> g_stopRequested{false};
 
-void handleSignal(int) { g_stopRequested.store(true, std::memory_order_release); }
+static_assert(std::atomic<uint32_t*>::is_always_lock_free);
+std::atomic<uint32_t*> g_signalWake{nullptr};
 
 void futexWake(uint32_t* word) {
     (void)syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
 }
 
-int futexWait(uint32_t* word, uint32_t expected, int timeoutMs) {
-    struct timespec timeout{.tv_sec = timeoutMs / 1000,
-                            .tv_nsec = (static_cast<long>(timeoutMs) % 1000) * 1000000L};
-    return static_cast<int>(syscall(SYS_futex, word, FUTEX_WAIT, expected, &timeout, nullptr, 0));
+void handleSignal(int) {
+    const int savedErrno = errno;
+    g_stopRequested.store(true, std::memory_order_release);
+    if (auto* wake = g_signalWake.load(std::memory_order_acquire)) {
+        __atomic_add_fetch(wake, 1U, __ATOMIC_RELEASE);
+        futexWake(wake);
+    }
+    errno = savedErrno;
+}
+
+int futexWait(uint32_t* word, uint32_t expected) {
+    return static_cast<int>(syscall(SYS_futex, word, FUTEX_WAIT, expected, nullptr, nullptr, 0));
 }
 
 void publishCompletion(td_ebpf_shm_region* region, uint32_t slotIndex, uint64_t id, uint64_t seq,
@@ -130,7 +139,9 @@ int main(int argc, char** argv) {
     // This value is local to a single, never-reused mapping.
     region->control.generation = 1U;
 
-    EbpfWaylandObserver::instance().setExcludedPid(initialParent);
+    auto& observer = EbpfWaylandObserver::instance();
+    observer.setExcludedPid(initialParent);
+    observer.bindSessionWake(socket.get(), &region->control.wake);
 
     const char* activeEnv = getenv("TRONGDONG_EBPF_ACTIVE");
     const bool initialActive = activeEnv != nullptr && activeEnv[0] == '1';
@@ -152,16 +163,23 @@ int main(int argc, char** argv) {
         return 1;
     }
     fd.reset();
+    // This mapping remains valid through process exit, including signal
+    // delivery on any runtime thread.
+    g_signalWake.store(&region->control.wake, std::memory_order_release);
 
     uint32_t lastPolicySeq = 0;
     uint32_t lastLogLevel = 0;
     uint64_t lastFocusGen = 0;
+    uint32_t lastScannedWake = UINT32_MAX;
     bool lastActive = false;
     std::string lastFocusedApp;
 
     while (!g_stopRequested.load(std::memory_order_acquire)) {
+        // Snapshot before reading control fields so an update racing with this
+        // pass makes the subsequent futex wait return immediately.
+        const uint32_t wakeBefore = __atomic_load_n(&region->control.wake, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&region->control.shutdown_requested, __ATOMIC_ACQUIRE) != 0U ||
-            ipc::peerDisconnected(socket.get()))
+            observer.sessionDisconnected() || g_stopRequested.load(std::memory_order_acquire))
             break;
 
         const uint32_t logLevel = __atomic_load_n(&region->control.log_level, __ATOMIC_ACQUIRE);
@@ -217,7 +235,13 @@ int main(int argc, char** argv) {
             keyboard.setActive(active);
         }
 
-        const uint32_t wakeBefore = __atomic_load_n(&region->control.wake, __ATOMIC_ACQUIRE);
+        // The observer wakes this futex for observer state changes and
+        // socket hangup; the addon wakes it for control changes and edits.
+        if (wakeBefore == lastScannedWake) {
+            (void)futexWait(&region->control.wake, wakeBefore);
+            continue;
+        }
+        lastScannedWake = wakeBefore;
         bool served = false;
 
         /* Propagate cancellation to requests already claimed by the worker. */
@@ -306,7 +330,7 @@ int main(int argc, char** argv) {
         }
 
         if (!served) {
-            (void)futexWait(&region->control.wake, wakeBefore, 100);
+            (void)futexWait(&region->control.wake, wakeBefore);
         }
     }
 
@@ -314,6 +338,5 @@ int main(int argc, char** argv) {
     __atomic_add_fetch(&region->control.wake, 1U, __ATOMIC_RELEASE);
     futexWake(&region->control.wake);
     keyboard.shutdown();
-    munmap(region, sizeof(td_ebpf_shm_region));
     return 0;
 }

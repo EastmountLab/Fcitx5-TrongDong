@@ -48,7 +48,9 @@ namespace td {
     int32_t fdAcquireChildPid();
     // Release the startup gate and start receiving after daemon setup.
     // The callback receives ownership of both descriptors.
-    bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient);
+    bool fdAcquireStart(std::function<void(AcquiredClient&&)> onClient,
+                        std::function<void(int32_t)> onServerChanged = {});
+    void fdAcquireNotifyAccept();
     void fdAcquireStop();
 
     // Display server pid reported by the acquirer, or 0.

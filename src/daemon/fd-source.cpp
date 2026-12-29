@@ -21,7 +21,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <poll.h>
 #include <string>
 #include <sys/mman.h>
@@ -125,18 +124,29 @@ namespace td {
         cmsg->cmsg_len = CMSG_LEN(sizeof(int));
         std::memcpy(CMSG_DATA(cmsg), &memory, sizeof(memory));
         ssize_t sent = -1;
-        for (int attempt = 0; attempt < 100; ++attempt) {
+        const auto deadline = nowMs() + 100U;
+        for (;;) {
             sent = sendmsg(fd, &header, MSG_NOSIGNAL | MSG_DONTWAIT);
             if (sent >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
                 break;
-            struct timespec pause{.tv_sec = 0, .tv_nsec = 1000000L};
-            nanosleep(&pause, nullptr);
+            const auto now = nowMs();
+            if (now >= deadline)
+                break;
+            if (errno == EINTR)
+                continue;
+            pollfd writable{.fd = fd, .events = POLLOUT | POLLRDHUP, .revents = 0};
+            const int ready = poll(&writable, 1, static_cast<int>(deadline - now));
+            if (ready < 0 && errno == EINTR)
+                continue;
+            if (ready <= 0 || (writable.revents & (POLLERR | POLLHUP | POLLRDHUP | POLLNVAL)))
+                break;
         }
         close(memory);
         return sent == static_cast<ssize_t>(sizeof(keymapEvent));
     }
 
-    bool EbpfFdSource::installKeymapForInode(uint64_t inode) {
+    bool EbpfFdSource::installKeymapForInode(uint64_t inode,
+                                             const std::shared_ptr<FdGuard>& acceptedFd) {
         const uint8_t mode = keymapModeForInode(inode);
         uint32_t      objectId = 0;
         uint32_t      format = 0;
@@ -147,7 +157,6 @@ namespace td {
         uint32_t        base = 0;
         td_ascii_table  ascii{};
         td_rebind_table rebinds{};
-        int             dupFd = -1;
         {
             std::scoped_lock lock(mutex_);
             const auto&      cached = cachedKeymaps_[mode];
@@ -160,25 +169,24 @@ namespace td {
             ascii = cached.ascii;
             rebinds = cached.rebinds;
             const auto it = pendingSends_.find(inode);
-            if (it == pendingSends_.end())
+            if (it == pendingSends_.end() || it->second.acceptedFd != acceptedFd)
                 return false;
-            dupFd = fcntl(it->second.acceptedFd.get(), F_DUPFD_CLOEXEC, 0);
         }
-        if (dupFd < 0)
-            return false;
-        const bool sent = sendKeymapEvent(dupFd, objectId, text);
-        close(dupFd);
+        const bool sent = sendKeymapEvent(acceptedFd->get(), objectId, text);
         if (!sent) {
             TD_DEBUG("fd-source: keymap sendmsg failed inode=" + std::to_string(inode));
             return false;
         }
         {
             std::scoped_lock lock(mutex_);
+            const auto it = pendingSends_.find(inode);
+            if (it == pendingSends_.end() || it->second.acceptedFd != acceptedFd)
+                return false;
             keymapBase_[inode] = base;
             keymapModes_[inode] = mode;
             asciiTables_[inode] = ascii;
             rebindTables_[inode] = rebinds;
-            pendingSends_.erase(inode); // closes the accepted descriptor
+            pendingSends_.erase(it);
         }
         TD_DEBUG("fd-source: keymap installed inode=" + std::to_string(inode) +
                  " object=" + std::to_string(objectId) + " base=" + std::to_string(base) +
@@ -222,8 +230,6 @@ namespace td {
             if (fstat(acceptedFd, &acceptedStat) == 0 && S_ISSOCK(acceptedStat.st_mode))
                 EbpfWaylandObserver::instance().noteAcceptedInode(inode, static_cast<uint64_t>(acceptedStat.st_ino));
         }
-        EbpfWaylandObserver::instance().trackClientInode(inode, pid);
-        EbpfWaylandObserver::instance().noteClientSocket(inode, pid, family == TD_EBPF_FAMILY_X11);
 
         uint64_t evictedInode = 0;
         uint64_t evictedCookie = 0;
@@ -241,75 +247,61 @@ namespace td {
                 asciiTables_.erase(evictedInode);
                 rebindTables_.erase(evictedInode);
                 keymapConnections_.erase(evictedInode);
-                pendingSends_.erase(evictedInode);
+                if (pendingSends_.erase(evictedInode) != 0U)
+                    wakeLocked();
                 targets_.erase(oldest);
             }
             targets_[inode] =
                 Entry{.pid = pid, .family = family, .cookie = cookie, .lastUsed = ++clock_};
-            if (family == TD_EBPF_FAMILY_WAYLAND && acceptedGuard.isValid()) {
-                PendingSend pending;
-                pending.acceptedFd.reset(acceptedGuard.release());
-                pending.pid = pid;
-                pending.family = family;
-                pending.deadlineMs = nowMs() + kKeymapSendTimeoutMs;
-                pendingSends_[inode] = std::move(pending);
-            }
         }
         if (evictedCookie != 0U) {
             if (unregistrar)
                 unregistrar(evictedCookie);
             EbpfWaylandObserver::instance().untrackClientInode(evictedInode);
         }
-        cv_.notify_all();
+        // Publish the target before arming its exit cleanup.
+        EbpfWaylandObserver::instance().trackClientInode(inode, pid, cookie);
+        EbpfWaylandObserver::instance().noteClientSocket(inode, pid, family == TD_EBPF_FAMILY_X11);
+        if (family == TD_EBPF_FAMILY_WAYLAND && acceptedGuard.isValid()) {
+            std::scoped_lock lock(mutex_);
+            const auto target = targets_.find(inode);
+            if (!stop_.load(std::memory_order_acquire) && target != targets_.end() && target->second.cookie == cookie) {
+                auto& pending = pendingSends_[inode];
+                pending = PendingSend{
+                    .acceptedFd = std::make_shared<FdGuard>(std::move(acceptedGuard)),
+                    .deadlineMs = nowMs() + kKeymapSendTimeoutMs,
+                };
+                wakeLocked();
+            }
+        }
         TD_DEBUG("fd-source: acquired client inode=" + std::to_string(inode) +
                  " pid=" + std::to_string(pid) + " family=" + std::to_string(family));
         return true;
     }
 
-    void EbpfFdSource::reapDeadTargets() {
-        std::vector<std::pair<uint64_t, int32_t>> entries;
+    bool EbpfFdSource::retireTarget(uint64_t inode, uint64_t cookie) {
+        if (cookie == 0U)
+            return false;
+        SocketUnregistrar unregistrar;
         {
             std::scoped_lock lock(mutex_);
-            entries.reserve(targets_.size());
-            for (const auto& [inode, entry] : targets_)
-                entries.emplace_back(inode, entry.pid);
+            const auto it = targets_.find(inode);
+            if (it == targets_.end() || it->second.cookie != cookie)
+                return false;
+            unregistrar = unregistrar_;
+            keymapBase_.erase(inode);
+            keymapModes_.erase(inode);
+            asciiTables_.erase(inode);
+            rebindTables_.erase(inode);
+            keymapConnections_.erase(inode);
+            if (pendingSends_.erase(inode) != 0U)
+                wakeLocked();
+            targets_.erase(it);
         }
-        for (const auto& [inode, pid] : entries) {
-            const int pfd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
-            bool      dead = false;
-            if (pfd < 0) {
-                dead = errno == ESRCH;
-            } else {
-                struct pollfd probe{.fd = pfd, .events = 0, .revents = 0};
-                const int     rc = poll(&probe, 1, 0);
-                close(pfd);
-                dead = rc > 0 && (probe.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0;
-            }
-            if (!dead)
-                continue;
-            uint64_t          cookie = 0;
-            SocketUnregistrar unregistrar;
-            {
-                std::scoped_lock lock(mutex_);
-                const auto       it = targets_.find(inode);
-                if (it == targets_.end())
-                    continue;
-                cookie = it->second.cookie;
-                unregistrar = unregistrar_;
-                keymapBase_.erase(inode);
-                keymapModes_.erase(inode);
-                asciiTables_.erase(inode);
-                rebindTables_.erase(inode);
-                keymapConnections_.erase(inode);
-                pendingSends_.erase(inode);
-                targets_.erase(it);
-            }
-            if (unregistrar && cookie != 0U)
-                unregistrar(cookie);
-            EbpfWaylandObserver::instance().untrackClientInode(inode);
-            TD_DEBUG("fd-source: client pid=" + std::to_string(pid) +
-                     " exited; released inode=" + std::to_string(inode));
-        }
+        if (unregistrar)
+            unregistrar(cookie);
+        TD_DEBUG("fd-source: retired closed target");
+        return true;
     }
 
     void EbpfFdSource::setSocketRegistrar(SocketRegistrar registrar, SocketUnregistrar unregistrar) {
@@ -397,8 +389,9 @@ namespace td {
                     break;
                 keymapConnections_.erase(victim);
             }
+            if (pendingSends_.contains(clientInode))
+                wakeLocked();
         }
-        cv_.notify_all();
     }
 
     void EbpfFdSource::updateKeymapAppId(uint64_t clientInode, std::string_view appId) {

@@ -91,6 +91,7 @@ namespace td {
 
         // True while the active key still exists in the SOCKHASH registry.
         [[nodiscard]] bool targetAlive();
+        [[nodiscard]] bool hasActiveTarget();
 
       private:
         void       resetLocked();

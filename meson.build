@@ -291,6 +291,21 @@ if fcitx.found()
       x11_frames_test = executable('td-x11-frames-test', 'tests/x11-frames.cpp',
         include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
       test('native-x11-frame-boundaries', x11_frames_test)
+      socket_owner_cache_test = executable('td-socket-owner-cache-test', 'tests/socket-owner-cache.cpp',
+        include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
+      test('native-socket-owner-cache', socket_owner_cache_test)
+      socket_owner_query_test = executable('td-socket-owner-query-test', 'tests/socket-owner-query.cpp',
+        include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
+      test('native-socket-owner-query', socket_owner_query_test)
+      wire_noise_test = executable('td-wire-noise-test', 'tests/wire-noise.cpp',
+        include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
+      test('native-observer-noise-filter', wire_noise_test)
+      client_payload_test = executable('td-client-payload-test', 'tests/client-payload.cpp',
+        include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
+      test('native-observer-client-payload', client_payload_test)
+      observer_refresh_test = executable('td-observer-refresh-test', 'tests/observer-refresh.cpp',
+        include_directories: include_directories('src/daemon'))
+      test('native-observer-refresh', observer_refresh_test)
       unix_diag_test = executable('td-unix-diag-test', 'tests/unix-diag.cpp',
         include_directories: include_directories('src/daemon'), cpp_args: ['-UNDEBUG'])
       test('native-unix-diag-dump', unix_diag_test)

@@ -197,6 +197,10 @@ bool EbpfKeyboard::start() {
             if (!fdAcquireStart([](AcquiredClient&& client) {
                     EbpfFdSource::instance().installAcquiredClient(client.inode, client.pid, client.family,
                                                                    client.fd, client.acceptedFd);
+                }, [](int32_t pid) {
+                    EbpfWaylandObserver::instance().watchDisplayAccepter(pid);
+                    if (pid == 0)
+                        EbpfFdSource::instance().notifyDisplayServerExit();
                 }))
                 return fail("FD worker", EIO, "startup gate failed");
         } else {
@@ -338,13 +342,7 @@ bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode, std::string* reason)
     // stream ends on a protocol message boundary.  Bounded so a busy
     // client cannot stall the burst; failing here aborts the replacement
     // instead of corrupting it.
-    constexpr int kDrainBudgetMs = 50;
-    for (int waited = 0; waited <= kDrainBudgetMs; ++waited) {
-        if (EbpfWaylandObserver::instance().nativeDrained(clientInode, reason))
-            return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return false;
+    return EbpfWaylandObserver::instance().waitForDrain(clientInode, std::chrono::milliseconds(50), reason);
 }
 
 // A streaming client (video player, animated page) has compositor traffic in
@@ -352,12 +350,9 @@ bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode, std::string* reason)
 // Poll for a gap a few times before giving up; no keys are re-sent, so a
 // retry cannot duplicate input.
 bool EbpfKeyboard::waitForNativeDrainRetry(uint64_t clientInode, std::string* reason) {
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (waitForNativeDrain(clientInode, reason))
-            return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    }
-    return false;
+    // Preserve the old bounded retry window without sleeping past a
+    // drain notification that arrives during the retry backoff.
+    return EbpfWaylandObserver::instance().waitForDrain(clientInode, std::chrono::milliseconds(210), reason);
 }
 
 bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejectedBeforeSend) {
@@ -722,17 +717,10 @@ void EbpfKeyboard::run() {
         Work item;
         {
             std::unique_lock lock(mutex_);
-            // Bounded wait: an idle worker must still reap dead clients —
-            // a client that exits without another emit would otherwise
-            // keep its Wayland connection alive and its window stuck.
-            cv_.wait_for(lock, std::chrono::seconds(1), [&] { return stopped_ || !jobs_.empty(); });
+            // The FD source unregisters closed targets on lifecycle events.
+            cv_.wait(lock, [&] { return stopped_ || !jobs_.empty(); });
             if (stopped_)
                 return;
-            if (jobs_.empty()) {
-                if (!transport_.targetAlive())
-                    transport_.clearTarget();
-                continue;
-            }
             item = std::move(jobs_.front());
             jobs_.pop_front();
             activeRequestId_ = item.id;

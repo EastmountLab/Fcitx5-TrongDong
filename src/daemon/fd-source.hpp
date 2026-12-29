@@ -14,9 +14,9 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -47,6 +47,7 @@ namespace td {
 
         bool start();
         void stop();
+        void notifyDisplayServerExit();
 
         // SOCKHASH key (stable socket cookie) for a client socket inode, or 0.
         [[nodiscard]] uint64_t keyForInode(uint64_t inode);
@@ -90,6 +91,7 @@ namespace td {
 
         // PID that connected the client socket with this inode, or 0.
         [[nodiscard]] int32_t pidForInode(uint64_t inode);
+        bool retireTarget(uint64_t inode, uint64_t cookie);
         // wl_keyboard object id and keymap event metadata for a client inode.
         bool keymapObjectForClientInode(uint64_t clientInode, uint32_t& objectId, uint32_t& format,
                                         uint32_t& size);
@@ -109,9 +111,7 @@ namespace td {
             uint64_t    clientInode = 0;
         };
         struct PendingSend {
-            FdGuard  acceptedFd;
-            int32_t  pid = 0;
-            uint32_t family = 0;
+            std::shared_ptr<FdGuard> acceptedFd;
             uint64_t deadlineMs = 0;
             uint64_t objectSeenMs = 0;
         };
@@ -131,15 +131,15 @@ namespace td {
 
         void            run();
         void            initializeKeymapCache();
-        bool            installKeymapForInode(uint64_t inode);
+        bool            installKeymapForInode(uint64_t inode, const std::shared_ptr<FdGuard>& acceptedFd);
+        void            wakeLocked();
         bool            sendKeymapEvent(int fd, uint32_t objectId, const std::string& text);
-        void            reapDeadTargets();
         static uint64_t nowMs();
 
         std::atomic<bool>                              stop_{false};
         std::thread                                    worker_;
         std::mutex                                     mutex_;
-        std::condition_variable                        cv_;
+        FdGuard                                        wakeFd_;
         std::unordered_map<uint64_t, Entry>            targets_;
         std::unordered_map<uint64_t, uint32_t>         keymapBase_;
         std::unordered_map<uint64_t, uint8_t>          keymapModes_;
