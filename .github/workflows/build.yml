@@ -3,7 +3,31 @@ name: Build and test
 on:
   push:
     branches: ['**']
+    paths:
+      - '.github/workflows/build.yml'
+      - 'android/**'
+      - 'data/**'
+      - 'licenses/**'
+      - 'packaging/**'
+      - 'src/**'
+      - 'subprojects/**'
+      - 'tests/**'
+      - 'meson.build'
+      - 'meson_options.txt'
+      - 'org.fcitx.Fcitx5.Addon.TrongDong.yaml'
   pull_request:
+    paths:
+      - '.github/workflows/build.yml'
+      - 'android/**'
+      - 'data/**'
+      - 'licenses/**'
+      - 'packaging/**'
+      - 'src/**'
+      - 'subprojects/**'
+      - 'tests/**'
+      - 'meson.build'
+      - 'meson_options.txt'
+      - 'org.fcitx.Fcitx5.Addon.TrongDong.yaml'
   workflow_dispatch:
   workflow_call:
     inputs:
