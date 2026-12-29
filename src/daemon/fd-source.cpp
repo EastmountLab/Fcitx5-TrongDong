@@ -370,15 +370,12 @@ namespace td {
         return static_cast<uint8_t>(keymapDefault_);
     }
 
-    bool EbpfFdSource::keymapReady(uint64_t inode) {
-        std::scoped_lock lock(mutex_);
-        return keymapModes_.contains(inode);
-    }
-
-    uint8_t EbpfFdSource::keymapMode(uint64_t inode) {
+    std::optional<uint8_t> EbpfFdSource::installedKeymapMode(uint64_t inode) {
         std::scoped_lock lock(mutex_);
         const auto       it = keymapModes_.find(inode);
-        return it == keymapModes_.end() ? 0U : it->second;
+        if (it == keymapModes_.end())
+            return std::nullopt;
+        return it->second;
     }
 
     uint32_t EbpfFdSource::rebindLookup(uint64_t inode, uint32_t codepoint, int* mods) {

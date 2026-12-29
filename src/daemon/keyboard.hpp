@@ -31,7 +31,7 @@ namespace td {
         [[nodiscard]] uint64_t    nextRequestId();
         // `count` backspaces, then `text` typed through the keymap.
         const char* emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
-                       uint64_t expectedFocusGeneration = 0, uint32_t keymapMode = 0U);
+                       uint64_t expectedFocusGeneration = 0);
         void cancel(uint64_t requestId);
         void cancelAll();
         // Sacrifice policy for non-ASCII typing: preset 0=auto, 1=media,
@@ -60,7 +60,6 @@ namespace td {
             EbpfX11Target     x11;
             uint32_t           x11FocusWindow          = 0;
             uint64_t           expectedFocusGeneration = 0;
-            uint8_t            keymapMode = 0;
             Completion         done;
         };
         static const char* capture(Work& work);
@@ -74,7 +73,6 @@ namespace td {
         bool                         cancelled(const Work& work);
         void                         run();
         int                          execute(const Work& work, size_t& applied);
-        uint8_t                      keymapModeFor(uint64_t clientInode);
 
         std::mutex                   mutex_;
         std::mutex                   transportMutex_;

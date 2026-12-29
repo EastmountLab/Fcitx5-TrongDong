@@ -280,7 +280,6 @@ int main(int argc, char** argv) {
             const uint32_t count = __atomic_load_n(&slot.backspace_count, __ATOMIC_ACQUIRE);
             const uint32_t textLen = __atomic_load_n(&slot.text_len, __ATOMIC_ACQUIRE);
             const uint64_t requestFocus = __atomic_load_n(&slot.focus_generation, __ATOMIC_ACQUIRE);
-            const uint32_t keymapMode = __atomic_load_n(&slot.reserved[0], __ATOMIC_ACQUIRE);
             const uint32_t cancelled = __atomic_load_n(&slot.cancelled, __ATOMIC_ACQUIRE);
             if (id == 0U || seq == 0U || generation != region->control.generation ||
                 textLen > TD_EBPF_SHM_TEXT_MAX || count > TD_EBPF_SHM_MAX_BACKSPACES) {
@@ -322,7 +321,7 @@ int main(int argc, char** argv) {
                 [region, bestIndex, id, seq, generation](int result, size_t applied) {
                     publishCompletion(region, bestIndex, id, seq, generation, result, applied);
                 },
-                requestFocus, keymapMode);
+                requestFocus);
             if (rejection) {
                 TD_WARN("ebpf: edit rejected before enqueue (id=" << id << ", reason=" << rejection << ")");
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);

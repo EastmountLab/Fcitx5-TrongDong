@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -67,8 +68,7 @@ namespace td {
         void                  setKeymapPolicy(uint32_t                                            defaultMode,
                                               const std::vector<std::pair<std::string, uint8_t>>& apps);
         [[nodiscard]] uint8_t keymapModeForInode(uint64_t inode);
-        [[nodiscard]] bool    keymapReady(uint64_t inode);
-        [[nodiscard]] uint8_t keymapMode(uint64_t inode);
+        [[nodiscard]] std::optional<uint8_t> installedKeymapMode(uint64_t inode);
         // Keymap extension is only performed while eBPF mode is active.
         void setActive(bool active);
         // The observer reports the wl_keyboard object id and keymap event

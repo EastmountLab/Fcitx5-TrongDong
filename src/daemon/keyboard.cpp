@@ -119,10 +119,6 @@ void EbpfKeyboard::setKeymapPolicy(uint32_t defaultMode,
     EbpfFdSource::instance().setKeymapPolicy(defaultMode, apps);
 }
 
-uint8_t EbpfKeyboard::keymapModeFor(uint64_t clientInode) {
-    return EbpfFdSource::instance().keymapModeForInode(clientInode);
-}
-
 void EbpfKeyboard::setActive(bool active) {
     EbpfFdSource::instance().setActive(active);
     if (!active)
@@ -277,7 +273,7 @@ const char* EbpfKeyboard::capture(Work& work) {
 }
 
 const char* EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
-                             uint64_t expectedFocusGeneration, uint32_t keymapMode) {
+                             uint64_t expectedFocusGeneration) {
     if ((requestId == 0U) || (count == 0U && text.empty()) || !done)
         return "invalid-edit";
     if (!available())
@@ -291,8 +287,6 @@ const char* EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32st
     work.done = std::move(done);
     if (const auto* reason = capture(work))
         return reason;
-    work.keymapMode =
-        static_cast<uint8_t>(keymapMode >= 1U && keymapMode < TD_EBPF_KEYMAP_VARIANT_COUNT ? keymapMode : keymapModeFor(work.wl.clientInode));
     {
         std::scoped_lock lock(mutex_);
         if (stopped_)
@@ -376,11 +370,12 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
         return false;
     }
     const uint32_t keymapBase = fdSource.keymapBase(work.wl.clientInode);
-    const bool keymapReady = fdSource.keymapReady(work.wl.clientInode);
+    // Policy changes choose the next map to send, not the routes for the map already installed.
+    const auto installedMode = fdSource.installedKeymapMode(work.wl.clientInode);
     TD_DEBUG("ebpf: emitWayland pid=" + std::to_string(work.wl.pid) +
              " clientInode=" + std::to_string(work.wl.clientInode) + " socketInode=" +
              std::to_string(work.wl.socketInode) + " keymapBase=" + std::to_string(keymapBase) +
-             " keymapMode=" + std::to_string(work.keymapMode) +
+             " keymapMode=" + (installedMode ? std::to_string(*installedMode) : "none") +
              " serial=" + std::to_string(work.wl.serial));
     const uint32_t serial = work.wl.serial;
     if (serial == 0U) {
@@ -398,12 +393,8 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
         TD_WARN("ebpf: edit rejected before send (id=" << work.id << ", reason=" << reason << ")");
         return false;
     };
-    if (!work.text.empty()) {
-        if (!keymapReady)
-            return rejectMapping("keymap-not-ready");
-        if (fdSource.keymapMode(work.wl.clientInode) != work.keymapMode)
-            return rejectMapping("keymap-mode-mismatch");
-    }
+    if (!work.text.empty() && !installedMode)
+        return rejectMapping("keymap-not-ready");
 
     std::vector<KeymapRoute> textKeys;
     const auto lookup = [&](uint32_t cp, bool preferExtended) {
@@ -423,7 +414,7 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
         return KeymapRoute{};
     };
     for (const uint32_t cp : work.text) {
-        const auto direct = lookup(cp, work.keymapMode == 0U);
+        const auto direct = lookup(cp, *installedMode == TD_EBPF_KEYMAP_VARIANT_EXTENDED);
         if (direct.keycode != 0U) {
             textKeys.push_back(direct);
             continue;
