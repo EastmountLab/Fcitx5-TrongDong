@@ -183,12 +183,13 @@ namespace td {
         // compositor may not have called accept() (SOCK_DIAG reports no peer
         // until then) or the non-dumpable server's accepted inode has not
         // been reported by the fd source yet.
-        PeerCheck checkPeer(uint64_t clientInode, bool isX11, const char** reason = nullptr);
-        void      resolveConnect(uint64_t clientInode, int32_t pid, bool isX11);
+        PeerCheck checkPeerSocket(uint64_t clientInode, bool isX11, uint64_t& serverInode, const char** reason);
+        void      queueConnect(uint64_t clientInode, int32_t pid, bool isX11);
         void      verifyPendingConnects();
         struct PendingConnect {
             int32_t                               pid   = 0;
             bool                                  isX11 = false;
+            bool                                  tracked = false;
             std::chrono::steady_clock::time_point since{};
         };
 
@@ -331,6 +332,9 @@ namespace td {
         uint64_t acceptWakeCount_ = 0;
         uint64_t drainWakeCount_ = 0;
         uint64_t controlWakeCount_ = 0;
+        uint64_t connectOwnerBatches_ = 0;
+        uint64_t connectOwnerRequests_ = 0;
+        uint64_t largestOwnerBatch_ = 0;
         std::mutex drainMutex_;
         std::condition_variable drainCv_;
         std::atomic<uint64_t> drainInode_{0};

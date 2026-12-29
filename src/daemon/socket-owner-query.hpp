@@ -11,6 +11,9 @@
 #include <dirent.h>
 #include <memory>
 #include <set>
+#include <span>
+#include <unordered_map>
+#include <vector>
 #include <string>
 #include <string_view>
 #include <unistd.h>
@@ -78,6 +81,103 @@ inline Match findOwner(uint64_t inode, const std::set<pid_t>& expectedPids, pid_
         foundOther = true;
     }
     return foundOther ? Match::Other : Match::Unseen;
+}
+
+struct Query {
+    uint64_t inode;
+    const std::set<pid_t>& expected;
+};
+
+// The inventory belongs to this verification batch only. Do not reuse a
+// negative ownership result on a later connect or refresh.
+inline std::vector<Match> findOwners(std::span<const Query> queries, pid_t ignoredPid) {
+    if (queries.empty())
+        return {};
+    if (queries.size() == 1)
+        return {findOwner(queries[0].inode, queries[0].expected, ignoredPid)};
+
+    std::vector<Match> matches(queries.size(), Match::Unseen);
+    std::unordered_map<uint64_t, std::vector<size_t>> unresolved;
+    for (size_t i = 0; i < queries.size(); ++i) {
+        if (!queries[i].inode)
+            continue;
+        unresolved[queries[i].inode].push_back(i);
+    }
+    const auto scan = [&](pid_t pid) {
+        const auto path = "/proc/" + std::to_string(pid) + "/fd";
+        const Directory fds(opendir(path.c_str()));
+        if (!fds)
+            return;
+        const int fd = dirfd(fds.get());
+        while (const auto* entry = readdir(fds.get())) {
+            if (entry->d_name[0] == '.')
+                continue;
+            char target[64];
+            const auto n = readlinkat(fd, entry->d_name, target, sizeof(target));
+            if (n <= 0)
+                continue;
+            const std::string_view link(target, static_cast<size_t>(n));
+            if (link.size() < 10 || !link.starts_with("socket:[") || link.back() != ']')
+                continue;
+            uint64_t inode = 0;
+            const auto tail = link.data() + link.size() - 1;
+            const auto [end, ec] = std::from_chars(link.data() + 8, tail, inode);
+            if (ec != std::errc{} || end != tail)
+                continue;
+            auto hit = unresolved.find(inode);
+            if (hit == unresolved.end())
+                continue;
+            auto& users = hit->second;
+            std::erase_if(users, [&](size_t i) {
+                if (queries[i].expected.contains(pid)) {
+                    matches[i] = Match::Expected;
+                    return true;
+                }
+                matches[i] = Match::Other;
+                return false;
+            });
+            if (users.empty()) {
+                unresolved.erase(hit);
+                if (unresolved.empty())
+                    break;
+            }
+        }
+    };
+    std::set<pid_t> preferred;
+    for (const auto& query : queries)
+        preferred.insert(query.expected.begin(), query.expected.end());
+    for (const pid_t pid : preferred)
+        if (pid > 0 && pid != ignoredPid && !unresolved.empty())
+            scan(pid);
+    if (unresolved.empty())
+        return matches;
+    const Directory proc(opendir("/proc"));
+    bool complete = false;
+    if (proc) {
+        while (!unresolved.empty()) {
+            errno = 0;
+            const auto* entry = readdir(proc.get());
+            if (!entry) {
+                complete = errno == 0;
+                break;
+            }
+            const std::string_view name(entry->d_name);
+            pid_t pid = 0;
+            const auto [end, ec] = std::from_chars(name.data(), name.data() + name.size(), pid);
+            if (ec != std::errc{} || end != name.end() || pid <= 0 || pid == ignoredPid)
+                continue;
+            // Recheck preferred PIDs in the walk as the single query does:
+            // an expected owner can become visible during this batch.
+            scan(pid);
+        }
+    }
+    if (!complete)
+        for (const auto& [inode, users] : unresolved) {
+            (void)inode;
+            for (const size_t i : users)
+                matches[i] = Match::Unavailable;
+        }
+    return matches;
 }
 
 } // namespace td::observer_owners

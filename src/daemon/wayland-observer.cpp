@@ -658,6 +658,7 @@ namespace td {
         closeWatchDegraded_.store(false, std::memory_order_release);
         closeTargetsRetired_ = closeRecoveryRuns_ = 0;
         acceptWakeCount_ = drainWakeCount_ = controlWakeCount_ = 0;
+        connectOwnerBatches_ = connectOwnerRequests_ = largestOwnerBatch_ = 0;
         refreshRetryPending_ = false;
         refreshRetries_      = 0;
         retryPendingCount_ = retryAbsentSkipped_ = retryNoPeerCount_ = retryOtherCount_ = 0;
@@ -1004,7 +1005,7 @@ namespace td {
         return pid == getpid() || pid == excludedPid_.load(std::memory_order_acquire) || pid == x11Server_;
     }
 
-    EbpfWaylandObserver::PeerCheck EbpfWaylandObserver::checkPeer(uint64_t clientInode, bool isX11, const char** reason) {
+    EbpfWaylandObserver::PeerCheck EbpfWaylandObserver::checkPeerSocket(uint64_t clientInode, bool isX11, uint64_t& serverInode, const char** reason) {
         const auto setReason = [reason](const char* text) {
             if (reason != nullptr)
                 *reason = text;
@@ -1037,7 +1038,7 @@ namespace td {
             setReason("client socket already closed");
             return PeerCheck::Rejected;
         }
-        const uint64_t serverInode = client.entry.peer;
+        serverInode = client.entry.peer;
         if (serverInode == 0U) {
             setReason("peer not accepted yet");
             return PeerCheck::Pending;
@@ -1053,146 +1054,46 @@ namespace td {
             setReason("peer socket is not bound to the display path");
             return PeerCheck::Rejected;
         }
-        // Confirm only an owner already identified as a display server.
-        // The query ignores the daemon's own duplicate and returns Other
-        // separately, preserving the accepted-inode fallback below.
-        std::set<pid_t> serverPids;
-        if (isX11) {
-            if (x11Server_ > 0)
-                serverPids.insert(x11Server_);
-        } else {
-            if (compositor_ > 0)
-                serverPids.insert(compositor_);
-            if (const pid_t accepter = fdAcquireServerPid(); accepter > 0)
-                serverPids.insert(accepter);
-        }
-        observer_owners::Match owner;
-        {
-            StatTimer ownerTimer{statConnectOwnerNs_, statsEnabled_};
-            owner = observer_owners::findOwner(serverInode, serverPids, getpid());
-        }
-        if (owner == observer_owners::Match::Expected)
-            return PeerCheck::Confirmed;
-        if (owner == observer_owners::Match::Unavailable) {
-            setReason("display server owner census unavailable");
-            return PeerCheck::Pending;
-        }
-        if (owner == observer_owners::Match::Other) {
-            setReason("peer socket is owned by another process");
-            return PeerCheck::Rejected;
-        }
-        // The compositor is not dumpable (kwin_wayland): /proc cannot show the
-        // owner.  The accepted socket inode the fd source read out of the
-        // display server's fd table is the ground truth.
-        uint64_t accepted = 0;
-        {
-            std::scoped_lock lock(trackMutex_);
-            const auto       it = acceptedInodes_.find(clientInode);
-            if (it != acceptedInodes_.end())
-                accepted = it->second;
-        }
-        if (accepted != 0U) {
-            if (accepted == serverInode)
-                return PeerCheck::Confirmed;
-            setReason("peer differs from the display server's accepted socket");
-            return PeerCheck::Rejected;
-        }
-        setReason("display server accepted socket not yet known");
-        return PeerCheck::Pending;
+        return PeerCheck::Confirmed; // The live socket pair passed; check ownership next.
     }
 
     void EbpfWaylandObserver::noteAcceptedInode(uint64_t clientInode, uint64_t acceptedInode) {
         if (clientInode == 0U || acceptedInode == 0U)
             return;
-        PendingConnect pending{};
-        bool           hasPending = false;
+        bool pending = false;
         {
             std::scoped_lock lock(trackMutex_);
             acceptedInodes_[clientInode] = acceptedInode;
-            const auto it                = pendingConnects_.find(clientInode);
-            if (it != pendingConnects_.end()) {
-                hasPending = true;
-                pending    = it->second;
-            }
+            pending = pendingConnects_.contains(clientInode);
         }
-        if (hasPending)
-            resolveConnect(clientInode, pending.pid, pending.isX11);
+        if (pending)
+            requestRefresh();
     }
 
-    void EbpfWaylandObserver::resolveConnect(uint64_t clientInode, int32_t pid, bool isX11) {
+    void EbpfWaylandObserver::queueConnect(uint64_t clientInode, int32_t pid, bool isX11) {
         if (clientInode == 0U)
             return;
-        if (isExcludedClientPid(pid)) {
-            {
-                std::scoped_lock lock(trackMutex_);
-                pendingConnects_.erase(clientInode);
-            }
-            discardConnect(clientInode, pid);
-            return;
-        }
-        const char* reason = nullptr;
-        switch (checkPeer(clientInode, isX11, &reason)) {
-        case PeerCheck::Confirmed: {
-            std::chrono::steady_clock::time_point pendingSince{};
-            {
-                std::scoped_lock lock(trackMutex_);
-                const auto it = pendingConnects_.find(clientInode);
-                if (it != pendingConnects_.end()) {
-                    if (it->second.pid == pid && it->second.isX11 == isX11)
-                        pendingSince = it->second.since;
-                    pendingConnects_.erase(it);
-                }
-            }
-            if (pendingSince != std::chrono::steady_clock::time_point{}) {
-                TD_DEBUG("observer: fd verified pending_us=" << std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now() - pendingSince).count());
-            }
-            trackClientInode(clientInode, pid);
-            noteClientSocket(clientInode, pid, isX11);
-            TD_DEBUG("observer: client connect inode=" + std::to_string(clientInode) + " pid=" + std::to_string(pid) +
-                     " x11=" + std::to_string(isX11 ? 1 : 0));
-            return;
-        }
-        case PeerCheck::Rejected: {
-            {
-                std::scoped_lock lock(trackMutex_);
-                pendingConnects_.erase(clientInode);
-            }
-            discardConnect(clientInode, pid);
-            TD_DEBUG("observer: client connect inode=" + std::to_string(clientInode) + " pid=" + std::to_string(pid) +
-                     " rejected (" + (reason != nullptr ? reason : "peer is not the display server") + ")");
-            return;
-        }
-        case PeerCheck::Pending:
-            break;
-        }
-        bool fresh = false;
         {
             std::scoped_lock lock(trackMutex_);
-            auto&            entry = pendingConnects_[clientInode];
-            entry.pid              = pid;
-            entry.isX11            = isX11;
-            if (entry.since == std::chrono::steady_clock::time_point{}) {
-                entry.since = std::chrono::steady_clock::now();
-                fresh       = true;
-            }
+            const auto now = std::chrono::steady_clock::now();
+            auto& entry = pendingConnects_[clientInode];
+            if (entry.since == std::chrono::steady_clock::time_point{} ||
+                entry.pid != pid || entry.isX11 != isX11)
+                entry = {.pid = pid, .isX11 = isX11, .tracked = false, .since = now};
         }
-        if (fresh) {
-            // connect() returned but the peer is not verifiable yet (accept()
-            // has not run, or the non-dumpable compositor's accepted socket
-            // has not been reported by the fd source).  Keep the BPF capture
-            // entry alive so wl_seat.get_keyboard is not missed while waiting;
-            // verifyPendingConnects() decides once the peer is known.
-            trackClientInode(clientInode, pid);
-            requestRefresh();
-        }
+        // Queue only. The kernel is already observing this client, and
+        // waiting for /proc in the ring callback would delay unrelated input.
+        requestRefresh();
     }
 
     void EbpfWaylandObserver::verifyPendingConnects() {
         using Clock = std::chrono::steady_clock;
         struct Pending {
-            uint64_t               inode;
-            PendingConnect         entry;
+            uint64_t inode;
+            PendingConnect entry;
+            uint64_t server = 0;
+            PeerCheck result = PeerCheck::Pending;
+            const char* reason = nullptr;
         };
         std::vector<Pending> list;
         {
@@ -1201,18 +1102,99 @@ namespace td {
             for (const auto& [inode, entry] : pendingConnects_)
                 list.push_back({inode, entry});
         }
+        if (list.empty())
+            return;
+        StatTimer connectTimer{statConnectNs_, statsEnabled_};
+        std::set<pid_t> waylandPids;
+        std::set<pid_t> x11Pids;
+        {
+            std::scoped_lock lock(mutex_);
+            if (compositor_ > 0)
+                waylandPids.insert(compositor_);
+            if (x11Server_ > 0)
+                x11Pids.insert(x11Server_);
+        }
+        if (const pid_t accepter = fdAcquireServerPid(); accepter > 0)
+            waylandPids.insert(accepter);
         const auto now = Clock::now();
-        for (const auto& item : list) {
-            if (now - item.entry.since > std::chrono::seconds(5)) {
-                {
-                    std::scoped_lock lock(trackMutex_);
-                    pendingConnects_.erase(item.inode);
+        std::vector<observer_owners::Query> owners;
+        std::vector<Pending*> candidates;
+        for (auto& item : list) {
+            if (isExcludedClientPid(item.entry.pid) || item.entry.pid <= 0) {
+                item.result = PeerCheck::Rejected;
+                item.reason = "excluded display client";
+            } else if (now - item.entry.since > std::chrono::seconds(5)) {
+                item.result = PeerCheck::Rejected;
+                item.reason = "peer verification timed out";
+            } else {
+                item.result = checkPeerSocket(item.inode, item.entry.isX11, item.server, &item.reason);
+                if (item.result == PeerCheck::Confirmed) {
+                    owners.push_back({item.server, item.entry.isX11 ? x11Pids : waylandPids});
+                    candidates.push_back(&item);
                 }
+            }
+        }
+        if (!owners.empty()) {
+            StatTimer ownerTimer{statConnectOwnerNs_, statsEnabled_};
+            if (statsEnabled_) {
+                ++connectOwnerBatches_;
+                connectOwnerRequests_ += owners.size();
+                largestOwnerBatch_ = std::max(largestOwnerBatch_, static_cast<uint64_t>(owners.size()));
+            }
+            const auto matches = observer_owners::findOwners(owners, getpid());
+            for (size_t i = 0; i < matches.size(); ++i) {
+                auto& item = *candidates[i];
+                switch (matches[i]) {
+                case observer_owners::Match::Expected:
+                    break;
+                case observer_owners::Match::Unavailable:
+                    item.result = PeerCheck::Pending;
+                    item.reason = "display server owner census unavailable";
+                    break;
+                case observer_owners::Match::Other:
+                    item.result = PeerCheck::Rejected;
+                    item.reason = "peer socket is owned by another process";
+                    break;
+                case observer_owners::Match::Unseen: {
+                    std::scoped_lock lock(trackMutex_);
+                    const auto accepted = acceptedInodes_.find(item.inode);
+                    if (accepted == acceptedInodes_.end()) {
+                        item.result = PeerCheck::Pending;
+                        item.reason = "display server accepted socket not yet known";
+                    } else if (accepted->second != item.server) {
+                        item.result = PeerCheck::Rejected;
+                        item.reason = "peer differs from the display server's accepted socket";
+                    }
+                    break;
+                }
+                }
+            }
+        }
+        for (const auto& item : list) {
+            {
+                std::scoped_lock lock(trackMutex_);
+                const auto current = pendingConnects_.find(item.inode);
+                if (current == pendingConnects_.end() || current->second.since != item.entry.since)
+                    continue;
+                if (item.result != PeerCheck::Pending)
+                    pendingConnects_.erase(current);
+                else if (current->second.tracked)
+                    continue;
+                else
+                    current->second.tracked = true;
+            }
+            if (item.result == PeerCheck::Rejected) {
                 discardConnect(item.inode, item.entry.pid);
-                TD_DEBUG("observer: client connect inode=" + std::to_string(item.inode) + " timed out (peer unverified)");
+                TD_DEBUG("observer: client connect inode=" + std::to_string(item.inode) +
+                         " rejected (" + (item.reason ? item.reason : "peer is not the display server") + ")");
                 continue;
             }
-            resolveConnect(item.inode, item.entry.pid, item.entry.isX11);
+            trackClientInode(item.inode, item.entry.pid);
+            if (item.result == PeerCheck::Confirmed) {
+                TD_DEBUG("observer: fd verified pending_us=" << std::chrono::duration_cast<std::chrono::microseconds>(
+                    Clock::now() - item.entry.since).count());
+                noteClientSocket(item.inode, item.entry.pid, item.entry.isX11);
+            }
         }
     }
 
@@ -1465,6 +1447,9 @@ namespace td {
                     << " client_lock_ms=" << (st.clientLockNs / 1000000.0)
                     << " server_parse_ms=" << (st.serverParseNs / 1000000.0)
                     << " server_lock_ms=" << (st.serverLockNs / 1000000.0)
+                    << " owner_batches=" << connectOwnerBatches_
+                    << " owner_requests=" << connectOwnerRequests_
+                    << " owner_largest_batch=" << largestOwnerBatch_
                     << " connect_ms=" << (st.connectNs / 1000000.0)
                     << " connect_owner_ms=" << (st.connectOwnerNs / 1000000.0)
                     << " refresh_pending_ms=" << (st.refreshPendingNs / 1000000.0)
@@ -1638,7 +1623,7 @@ namespace td {
                 continue;
             // A connect whose peer is not verified yet keeps capturing bytes
             // (the BPF maps are already armed) but is not a focus target until
-            // checkPeer() confirms it.
+            // verifyPendingConnects() confirms it.
             if (pendingInodes.contains(inode))
                 continue;
             std::set<pid_t> clientPids;
@@ -1948,12 +1933,7 @@ namespace td {
                 return;
             const int32_t pid   = static_cast<int32_t>(event.tgid);
             const bool    isX11 = event.state != 0U;
-            // The BPF connect hook matched the display path.  Exclusions
-            // (fcitx5's own UI, Xwayland's Wayland connection) and the peer
-            // check happen in resolveConnect(); the BPF hook already added
-            // the inode to its maps, so a rejected peer is discarded there.
-            StatTimer connectTimer{statConnectNs_, statsEnabled_};
-            resolveConnect(event.inode, pid, isX11);
+            queueConnect(event.inode, pid, isX11);
             return;
         }
         if (event.kind == TD_WIRE_CLIENT_BYTES) {
