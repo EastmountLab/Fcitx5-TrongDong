@@ -71,6 +71,7 @@ class TD_EXPORT EbpfClient final {
     void publishActiveLocked();
     void publishLogLevelLocked();
     void startThreadsLocked();
+    void wakeLifecycleLocked();
     void lifecycleLoop();
     void completionLoop();
     bool spawnDaemon();
@@ -82,6 +83,7 @@ class TD_EXPORT EbpfClient final {
     std::shared_ptr<EbpfClientRegion> region_;
     std::unordered_map<uint64_t, Outstanding> outstanding_;
     std::thread lifecycleThread_;
+    int lifecycleWakeFd_ = -1;
     std::thread completionThread_;
     bool started_ = false;
     bool stopping_ = false;

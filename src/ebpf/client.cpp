@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -53,7 +54,22 @@ uint64_t requestTimeoutMs() {
 int futexWait(uint32_t* word, uint32_t expected, int timeoutMs) {
     struct timespec timeout{.tv_sec = timeoutMs / 1000,
                             .tv_nsec = (static_cast<long>(timeoutMs) % 1000) * 1000000L};
-    return static_cast<int>(syscall(SYS_futex, word, FUTEX_WAIT, expected, &timeout, nullptr, 0));
+    return static_cast<int>(syscall(SYS_futex, word, FUTEX_WAIT, expected,
+                                    timeoutMs < 0 ? nullptr : &timeout, nullptr, 0));
+}
+
+int openPidfd(pid_t pid) {
+#ifdef SYS_pidfd_open
+    return static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+#else
+    (void)pid;
+    return -1;
+#endif
+}
+
+void drainEvent(int fd) {
+    uint64_t signal = 0;
+    while (read(fd, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
 }
 
 void futexWake(uint32_t* word) {
@@ -63,8 +79,11 @@ void futexWake(uint32_t* word) {
 } // namespace
 
 struct EbpfClientRegion {
+    explicit EbpfClientRegion(pid_t child) : pidfd(openPidfd(child)) {}
+
     td_ebpf_shm_region* view = nullptr;
     int socket = -1;
+    ipc::Fd pidfd;
     uint32_t generation = 0;
 
     ~EbpfClientRegion() {
@@ -87,24 +106,37 @@ EbpfClient::~EbpfClient() { shutdown(); }
 void EbpfClient::startThreadsLocked() {
     if (started_)
         return;
+    lifecycleWakeFd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (lifecycleWakeFd_ < 0)
+        return;
     stopping_ = false;
     started_ = true;
     lifecycleThread_ = std::thread(&EbpfClient::lifecycleLoop, this);
     completionThread_ = std::thread(&EbpfClient::completionLoop, this);
 }
 
+void EbpfClient::wakeLifecycleLocked() {
+    if (lifecycleWakeFd_ < 0)
+        return;
+    const uint64_t signal = 1;
+    while (write(lifecycleWakeFd_, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
+}
+
 void EbpfClient::start() {
     std::scoped_lock lock(mutex_);
     startThreadsLocked();
-    desiredRunning_ = true;
-    cv_.notify_all();
+    if (started_ && !desiredRunning_) {
+        desiredRunning_ = true;
+        wakeLifecycleLocked();
+        cv_.notify_all();
+    }
 }
 
 bool EbpfClient::attachLocked(int socket, int fd, pid_t child) {
     if (stopping_ || !desiredRunning_ || region_ || ipc::peerDisconnected(socket) ||
         !ipc::validRegion(fd, sizeof(td_ebpf_shm_region)))
         return false;
-    auto region = std::make_shared<EbpfClientRegion>();
+    auto region = std::make_shared<EbpfClientRegion>(child);
     auto* view = static_cast<td_ebpf_shm_region*>(
         mmap(nullptr, sizeof(td_ebpf_shm_region), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
     if (view == MAP_FAILED)
@@ -245,8 +277,10 @@ void EbpfClient::setActive(bool active) {
     active_.store(active, std::memory_order_release);
     (void)setenv("TRONGDONG_EBPF_ACTIVE", active ? "1" : "0", 1);
     std::scoped_lock lock(mutex_);
-    if (!active)
+    if (!active && desiredRunning_) {
         desiredRunning_ = false;
+        wakeLifecycleLocked();
+    }
     publishActiveLocked();
     cv_.notify_all();
 }
@@ -409,17 +443,30 @@ bool EbpfClient::spawnDaemon() {
     childSocket.reset();
     spawnedPid_.store(pid, std::memory_order_release);
     const uint64_t deadline = nowMs() + 5000ULL;
-    while (nowMs() < deadline) {
+    for (;;) {
         {
             std::scoped_lock lock(mutex_);
             if (stopping_ || !desiredRunning_)
                 break;
         }
-        struct pollfd pfd{.fd = parent.get(), .events = POLLIN, .revents = 0};
-        int rc = poll(&pfd, 1, 50);
-        if (rc == 0 || (rc < 0 && errno == EINTR))
+        const uint64_t now = nowMs();
+        if (now >= deadline)
+            break;
+        pollfd fds[] = {
+            {.fd = parent.get(), .events = POLLIN, .revents = 0},
+            {.fd = lifecycleWakeFd_, .events = POLLIN, .revents = 0},
+        };
+        const int ready = poll(fds, 2, static_cast<int>(deadline - now));
+        if (ready < 0 && errno == EINTR)
             continue;
-        if (rc < 0 || !(pfd.revents & POLLIN))
+        if (ready <= 0)
+            break;
+        if (fds[1].revents != 0) {
+            drainEvent(lifecycleWakeFd_);
+            // Recheck desiredRunning_ before handling the socket.
+            continue;
+        }
+        if (!(fds[0].revents & POLLIN))
             break;
         ipc::Fd fd(ipc::receiveRegion(parent.get()));
         std::scoped_lock lock(mutex_);
@@ -440,16 +487,25 @@ bool EbpfClient::retireChild() {
     if (pid <= 0)
         return true;
 
-    auto reapWithin = [pid](uint64_t milliseconds) {
+    const ipc::Fd pidfd(openPidfd(pid));
+    auto reapWithin = [pid, &pidfd](uint64_t milliseconds) {
         const auto deadline = nowMs() + milliseconds;
         for (;;) {
             int status = 0;
             const pid_t result = waitpid(pid, &status, WNOHANG);
             if (result == pid || (result < 0 && errno == ECHILD))
                 return true;
-            if (nowMs() >= deadline || (result < 0 && errno != EINTR))
+            const uint64_t now = nowMs();
+            if (now >= deadline || (result < 0 && errno != EINTR))
                 return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (pidfd.get() >= 0) {
+                pollfd fd{.fd = pidfd.get(), .events = POLLIN, .revents = 0};
+                if (poll(&fd, 1, static_cast<int>(deadline - now)) < 0 && errno != EINTR)
+                    return false;
+            } else {
+                // Older kernels: use a bounded wait only during teardown.
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
     };
     if (!reapWithin(200)) {
@@ -466,21 +522,42 @@ bool EbpfClient::retireChild() {
 
 void EbpfClient::lifecycleLoop() {
     while (true) {
+        std::shared_ptr<EbpfClientRegion> region;
         {
             std::unique_lock lock(mutex_);
-            cv_.wait_for(lock, std::chrono::milliseconds(250),
-                         [&] { return stopping_ || (desiredRunning_ && !region_); });
+            cv_.wait(lock, [&] { return stopping_ || desiredRunning_ || region_; });
             if (stopping_)
                 return;
-            if (!desiredRunning_)
-                continue;
-            if (region_ && daemonAliveLocked())
-                continue;
-            if (region_)
-                detachLocked();
+            region = region_;
+        }
+        if (region) {
+            // The bootstrap socket has no post-handshake messages: any
+            // readability, half-close or HUP means this session must retire.
+            pollfd fds[] = {
+                {.fd = region->socket, .events = POLLIN | POLLRDHUP, .revents = 0},
+                {.fd = lifecycleWakeFd_, .events = POLLIN, .revents = 0},
+                {.fd = region->pidfd.get(), .events = POLLIN, .revents = 0},
+            };
+            int ready;
+            do {
+                ready = poll(fds, 3, -1);
+            } while (ready < 0 && errno == EINTR);
+            if (fds[1].revents != 0)
+                drainEvent(lifecycleWakeFd_);
+            if (ready < 0 || fds[0].revents != 0 || fds[2].revents != 0) {
+                {
+                    std::scoped_lock lock(mutex_);
+                    if (region_ == region)
+                        detachLocked();
+                }
+                // Reap children that disconnect while the addon is inactive too.
+                (void)retireChild();
+            }
+            continue;
         }
         if (!retireChild() || !spawnDaemon()) {
             std::unique_lock lock(mutex_);
+            // An actual launch failure still gets a bounded restart backoff.
             cv_.wait_for(lock, std::chrono::milliseconds(250),
                          [&] { return stopping_ || !desiredRunning_; });
         }
@@ -491,6 +568,7 @@ void EbpfClient::completionLoop() {
     while (true) {
         std::vector<std::pair<Completion, int>> callbacks;
         bool waitOnFutex = false;
+        uint64_t waitDeadline = UINT64_MAX;
         uint32_t expectedWake = 0;
         std::shared_ptr<EbpfClientRegion> region;
         {
@@ -510,11 +588,15 @@ void EbpfClient::completionLoop() {
                 lock.unlock();
                 invokeCallbacks(callbacks);
                 lock.lock();
-                cv_.wait_for(lock, std::chrono::milliseconds(250), [&] {
+                cv_.wait(lock, [&] {
                     return stopping_ || region_ != nullptr || !outstanding_.empty();
                 });
                 continue;
             }
+            region = region_;
+            // Read the sequence before testing readiness or inspecting slots.
+            // A daemon shutdown racing those checks then invalidates the wait.
+            expectedWake = __atomic_load_n(&region->view->control.wake, __ATOMIC_ACQUIRE);
             if (!daemonAliveLocked()) {
                 detachLocked();
                 for (auto& [id, record] : outstanding_) {
@@ -528,8 +610,6 @@ void EbpfClient::completionLoop() {
                 invokeCallbacks(callbacks);
                 continue;
             }
-            region = region_;
-            expectedWake = __atomic_load_n(&region->view->control.wake, __ATOMIC_ACQUIRE);
             const uint64_t now = nowMs();
             for (auto it = outstanding_.begin(); it != outstanding_.end();) {
                 auto& record = it->second;
@@ -571,24 +651,24 @@ void EbpfClient::completionLoop() {
                     detachLocked();
                     break;
                 }
+                waitDeadline = std::min(waitDeadline, record.deadlineMs);
                 ++it;
             }
-            if (callbacks.empty()) {
-                if (outstanding_.empty()) {
-                    lock.unlock();
-                    invokeCallbacks(callbacks);
-                    lock.lock();
-                    cv_.wait_for(lock, std::chrono::milliseconds(250), [&] {
-                        return stopping_ || !outstanding_.empty() || region_ == nullptr;
-                    });
-                    continue;
-                }
-                waitOnFutex = true;
-            }
+            waitOnFutex = callbacks.empty();
         }
         invokeCallbacks(callbacks);
-        if (waitOnFutex && region != nullptr)
-            futexWait(&region->view->control.wake, expectedWake, 100);
+        if (waitOnFutex && region != nullptr) {
+            // SHM readiness changes use the same wake word as completions.
+            // Without outstanding work, sleep indefinitely on that word.
+            if (waitDeadline == UINT64_MAX) {
+                futexWait(&region->view->control.wake, expectedWake, -1);
+            } else {
+                const uint64_t now = nowMs();
+                if (now < waitDeadline)
+                    futexWait(&region->view->control.wake, expectedWake,
+                              static_cast<int>(std::min<uint64_t>(waitDeadline - now, INT_MAX)));
+            }
+        }
     }
 }
 
@@ -600,6 +680,7 @@ void EbpfClient::shutdown() {
             return;
         stopping_ = true;
         desiredRunning_ = false;
+        wakeLifecycleLocked();
         if (region_ != nullptr && region_->view != nullptr) {
             __atomic_store_n(&region_->view->control.shutdown_requested, 1U, __ATOMIC_RELEASE);
             __atomic_add_fetch(&region_->view->control.wake, 1U, __ATOMIC_RELEASE);
@@ -626,6 +707,10 @@ void EbpfClient::shutdown() {
     (void)retireChild();
     {
         std::scoped_lock lock(mutex_);
+        if (lifecycleWakeFd_ >= 0) {
+            close(lifecycleWakeFd_);
+            lifecycleWakeFd_ = -1;
+        }
         started_ = false;
         stopping_ = false;
     }

@@ -23,6 +23,8 @@
 
 using namespace std::chrono_literals;
 
+static volatile std::sig_atomic_t disconnectIdle = 0;
+
 static int mockDaemon() {
     constexpr int socket = td::ipc::childSocket;
     const char* mode = std::getenv("TD_IPC_TEST_MODE");
@@ -32,6 +34,13 @@ static int mockDaemon() {
     td::ipc::Fd firstFile(open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
     const bool first = firstFile.get() >= 0;
     assert(first || errno == EEXIST);
+    const bool idle = std::strcmp(mode, "idle-disconnect") == 0;
+    if (first && idle)
+        assert(std::signal(SIGUSR1, [](int) { disconnectIdle = 1; }) != SIG_ERR);
+    if (!first && idle) {
+        std::ofstream restartFile(std::string(marker) + ".restarted");
+        assert(restartFile.good());
+    }
     if (first) {
         std::ofstream pidFile(std::string(marker) + ".pid");
         pidFile << getpid();
@@ -56,6 +65,13 @@ static int mockDaemon() {
 
     while (!td::ipc::peerDisconnected(socket) &&
            !__atomic_load_n(&region->control.shutdown_requested, __ATOMIC_ACQUIRE)) {
+        if (first && idle && disconnectIdle != 0) {
+            // Leave the process alive and READY set: socket half-close alone
+            // must wake the addon running without any outstanding edits.
+            assert(shutdown(socket, SHUT_WR) == 0);
+            std::this_thread::sleep_for(12s);
+            return 1;
+        }
         for (auto& slot : region->slots) {
             if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != TD_EBPF_SLOT_PENDING)
                 continue;
@@ -63,8 +79,12 @@ static int mockDaemon() {
                 assert(slot.id == 1U);
                 if (std::strcmp(mode, "exit") == 0)
                     return 0;
-                if (std::strcmp(mode, "stuck-exit") == 0)
+                if (std::strcmp(mode, "stuck-exit") == 0) {
                     __atomic_store_n(&region->control.ready, 0U, __ATOMIC_RELEASE);
+                    __atomic_add_fetch(&region->control.wake, 1U, __ATOMIC_RELEASE);
+                    (void)syscall(SYS_futex, &region->control.wake, FUTEX_WAKE,
+                                  std::numeric_limits<int>::max(), nullptr, nullptr, 0);
+                }
                 // Simulate a stalled request or a stalled shutdown.
                 std::this_thread::sleep_for(12s);
                 return 1;
@@ -107,6 +127,29 @@ static void waitForDaemon(td::EbpfClient& client) {
     while (!client.available() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(5ms);
     assert(client.available());
+}
+
+static void testIdleDisconnect(td::EbpfClient& client, const std::filesystem::path& marker) {
+    const auto idleMarker = marker.string() + ".idle";
+    assert(setenv("TD_IPC_TEST_MODE", "idle-disconnect", 1) == 0);
+    assert(setenv("TD_IPC_TEST_MARKER", idleMarker.c_str(), 1) == 0);
+    client.start();
+    waitForDaemon(client);
+    pid_t oldPid = 0;
+    assert(std::ifstream(idleMarker + ".pid") >> oldPid);
+    assert(oldPid > 0);
+    assert(kill(oldPid, SIGUSR1) == 0);
+
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (!std::filesystem::exists(idleMarker + ".restarted") &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    assert(std::filesystem::exists(idleMarker + ".restarted"));
+    siginfo_t info{};
+    assert(waitid(P_PID, static_cast<id_t>(oldPid), &info, WEXITED | WNOHANG | WNOWAIT) == -1 &&
+           errno == ECHILD);
+    waitForDaemon(client);
+    client.shutdown();
 }
 
 int main(int argc, char** argv) {
@@ -163,5 +206,7 @@ int main(int argc, char** argv) {
     }
     client.shutdown();
     assert(!client.available());
+    if (std::strcmp(mode, "exit") == 0)
+        testIdleDisconnect(client, marker);
     std::filesystem::remove_all(directory);
 }
