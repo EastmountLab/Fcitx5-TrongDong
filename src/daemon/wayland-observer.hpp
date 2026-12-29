@@ -181,6 +181,7 @@ namespace td {
             uint32_t format     = 0;
             uint32_t keymapSize = 0;
         };
+        friend struct ObserverProtocolTest;
         struct Connection {
             uint32_t                   pid              = 0;
             bool                       isX11            = false;
@@ -205,6 +206,22 @@ namespace td {
             uint32_t                   keymapSize       = 0;
             bool                       keymapKnown      = false;
             int                        missed           = 0;
+
+            bool promoteToScannedX11(const Connection& previous) {
+                if (!isX11 || previous.isX11)
+                    return false;
+
+                // X11 framing requires its initial setup packet. A stream
+                // already consumed as Wayland cannot safely start mid-frame.
+                boundaryKnown    = boundaryKnown && previous.boundaryKnown && previous.lastBytesNs == 0;
+                atBoundary       = false;
+                keymapKnown      = false;
+                keyboardObjectId = 0;
+                keymapFormat     = 0;
+                keymapSize       = 0;
+                lastBytesNs      = previous.lastBytesNs;
+                return true;
+            }
         };
         struct ClientParser {
             uint32_t      remaining    = 0;
@@ -274,6 +291,7 @@ namespace td {
         int                                      clientCaptureFd_  = -1;
         int                                      displayPathsFd_   = -1;
         int                                      lostEventsFd_     = -1;
+        const uint64_t*                          lostEventsMapped_ = nullptr;
         pid_t                                    compositor_       = 0;
         pid_t                                    x11Server_        = 0;
         uint64_t                                 lostCount_        = 0;
@@ -302,6 +320,8 @@ namespace td {
         std::unordered_set<uint64_t>               trackedServerInodes_;
         std::unordered_set<uint64_t>               baselineSet_;
         std::unordered_set<uint64_t>               boundaryLost_;
+
+        const bool statsEnabled_;
 
         std::atomic<uint64_t> statRefreshWakesRequested_{0};
         std::atomic<uint64_t> statRefreshWakesDeadline_{0};

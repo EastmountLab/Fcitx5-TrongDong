@@ -3,13 +3,54 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-#include "x11-frames.hpp"
+#include "wayland-observer.hpp"
 
 #include <cassert>
 #include <utility>
 
 using Bytes = std::vector<unsigned char>;
 using Frame = std::pair<unsigned char, std::size_t>;
+
+namespace td {
+struct ObserverProtocolTest {
+    static void scanPromotion(std::span<const unsigned char> wire) {
+        using Connection = EbpfWaylandObserver::Connection;
+
+        const Connection provisional{};
+        Connection scanned{};
+        scanned.isX11            = true;
+        scanned.keymapKnown      = true;
+        scanned.keyboardObjectId = 17;
+        assert(scanned.promoteToScannedX11(provisional));
+        assert(scanned.isX11 && scanned.boundaryKnown);
+        assert(!scanned.keymapKnown && scanned.keyboardObjectId == 0);
+        int events = 0;
+        assert(scanned.x11Frames.feed(wire, [&](auto) { ++events; }));
+        assert(events == 2 && scanned.x11Frames.atBoundary());
+
+        Connection consumed{};
+        consumed.lastBytesNs = 42;
+        Connection late{};
+        late.isX11 = true;
+        assert(late.promoteToScannedX11(consumed));
+        assert(late.isX11 && !late.boundaryKnown && !late.atBoundary);
+        assert(late.lastBytesNs == consumed.lastBytesNs);
+
+        Connection lost{};
+        lost.boundaryKnown = false;
+        Connection retry{};
+        retry.isX11 = true;
+        assert(retry.promoteToScannedX11(lost));
+        assert(!retry.boundaryKnown);
+
+        Connection inconclusive{};
+        assert(!inconclusive.promoteToScannedX11(scanned));
+        assert(!inconclusive.promoteToScannedX11(provisional));
+        assert(!late.promoteToScannedX11(scanned));
+    }
+};
+
+} // namespace td
 
 int main() {
     Bytes setup(40, 10);
@@ -34,6 +75,7 @@ int main() {
         wire.insert(wire.end(), data->begin(), data->end());
 
     const std::span<const unsigned char> input(wire);
+    td::ObserverProtocolTest::scanPromotion(input);
     for (std::size_t split = 0; split <= input.size(); ++split) {
         td::X11Frames decoder;
         std::vector<Frame> frames;

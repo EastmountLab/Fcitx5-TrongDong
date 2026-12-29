@@ -11,6 +11,8 @@
 #include <cstring>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unordered_map>
 #include <vector>
 
@@ -67,6 +69,48 @@ struct DumpBuilder {
     }
     void addError(int error) { addMessage(NLMSG_ERROR, 0, &error, sizeof(error)); }
 };
+
+void testExactLookup() {
+    using td::unixdiag::LookupStatus;
+    using td::unixdiag::lookupInode;
+    int sockets[2]{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
+    FdGuard client(sockets[0]), peer(sockets[1]);
+    const auto inode = [](int fd) {
+        struct stat st{};
+        assert(fstat(fd, &st) == 0);
+        return static_cast<uint64_t>(st.st_ino);
+    };
+    const auto clientInode = inode(client.get());
+    const auto peerInode = inode(peer.get());
+    const auto connected = lookupInode(clientInode);
+    assert(connected.status == LookupStatus::Found && connected.entry.peer == peerInode);
+    assert(lookupInode(peerInode).entry.peer == clientInode);
+    client.reset();
+    assert(lookupInode(clientInode).status == LookupStatus::Missing);
+
+    FdGuard unconnected(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    assert(unconnected.isValid());
+    const auto unpaired = lookupInode(inode(unconnected.get()));
+    assert(unpaired.status == LookupStatus::Found && unpaired.entry.peer == 0);
+    assert(lookupInode(static_cast<uint64_t>(UINT32_MAX) + 1).status == LookupStatus::Unavailable);
+
+    const auto name = "td-diag-test-" + std::to_string(getpid());
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path + 1, name.data(), name.size());
+    const auto len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+    const FdGuard listener(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    assert(listener.isValid());
+    assert(bind(listener.get(), reinterpret_cast<const sockaddr*>(&addr), len) == 0);
+    assert(listen(listener.get(), 1) == 0);
+    assert(connect(unconnected.get(), reinterpret_cast<const sockaddr*>(&addr), len) == 0);
+    const FdGuard accepted(accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC));
+    assert(accepted.isValid());
+    const auto server = lookupInode(inode(accepted.get()));
+    assert(server.status == LookupStatus::Found && server.entry.name == "@" + name);
+    assert(server.entry.peer == inode(unconnected.get()));
+}
 
 void testCompleteDump() {
     DumpBuilder builder;
@@ -149,6 +193,7 @@ void testMultiDatagram() {
 } // namespace
 
 int main() {
+    testExactLookup();
     testCompleteDump();
     testInterruptedDump();
     testDoneErrorStatus();

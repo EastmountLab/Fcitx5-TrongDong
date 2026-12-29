@@ -37,6 +37,7 @@
 #include <linux/sock_diag.h>
 #include <linux/unix_diag.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -89,8 +90,12 @@ namespace td {
 
         struct StatTimer {
             std::atomic<uint64_t>& target;
-            uint64_t               start = nowNs();
-            ~StatTimer() { target.fetch_add(nowNs() - start, std::memory_order_relaxed); }
+            bool                   enabled;
+            uint64_t               start = enabled ? nowNs() : 0;
+            ~StatTimer() {
+                if (enabled)
+                    target.fetch_add(nowNs() - start, std::memory_order_relaxed);
+            }
         };
 
         // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic,clang-diagnostic-sign-compare,cppcoreguidelines-narrowing-conversions)
@@ -337,7 +342,10 @@ namespace td {
         return *observer;
     }
 
-    EbpfWaylandObserver::EbpfWaylandObserver() {
+    EbpfWaylandObserver::EbpfWaylandObserver() : statsEnabled_([] {
+        const char* env = std::getenv("TRONGDONG_EBPF_STATS");
+        return env != nullptr && env[0] != '\0';
+    }()) {
         for (auto& counter : statRecordsByKind_)
             counter.store(0, std::memory_order_relaxed);
     }
@@ -472,6 +480,13 @@ namespace td {
         ring_ = ring_buffer__new(events, &EbpfWaylandObserver::ringCallback, this, nullptr);
         if (ring_ == nullptr)
             return -ENOMEM;
+        if (lostEventsFd_ >= 0) {
+            // Map the single generation counter before runtime restrictions.
+            // Old objects without a mappable array still use the lookup.
+            void* mapped = mmap(nullptr, sizeof(uint64_t), PROT_READ, MAP_SHARED, lostEventsFd_, 0);
+            if (mapped != MAP_FAILED)
+                lostEventsMapped_ = static_cast<const uint64_t*>(mapped);
+        }
         return 0;
     }
 
@@ -591,13 +606,18 @@ namespace td {
             return;
         uint32_t objectId = 0U, format = 0U, size = 0U;
         (void)EbpfFdSource::instance().keymapObjectForClientInode(clientInode, objectId, format, size);
-        const auto peers = unixPeers();
-        const auto peer  = peers.find(clientInode);
-        if (peer == peers.end() || peer->second.peer == 0U) {
+        const auto hit = unixdiag::lookupInode(clientInode);
+        uint64_t serverInode = hit.entry.peer;
+        if (hit.status == unixdiag::LookupStatus::Unavailable) {
+            const auto peers = unixPeers();
+            const auto peer  = peers.find(clientInode);
+            if (peer != peers.end())
+                serverInode = peer->second.peer;
+        }
+        if (serverInode == 0U) {
             requestRefresh();
             return;
         }
-        const uint64_t   serverInode = peer->second.peer;
         std::scoped_lock lock(mutex_);
         auto&            conn = connections_[serverInode];
         if (conn.clientInode != 0U && conn.clientInode != clientInode)
@@ -767,31 +787,42 @@ namespace td {
             setReason("no display socket in the environment");
             return PeerCheck::Rejected;
         }
-        bool       complete = false;
-        const auto peers    = unixPeers(&complete);
-        if (!complete) {
-            setReason("SOCK_DIAG dump incomplete");
-            return PeerCheck::Pending;
+        auto client = unixdiag::lookupInode(clientInode);
+        auto server = client.entry.peer != 0U ? unixdiag::lookupInode(client.entry.peer) : unixdiag::LookupResult{};
+        if (client.status == unixdiag::LookupStatus::Unavailable ||
+            (client.entry.peer != 0U && server.status == unixdiag::LookupStatus::Unavailable)) {
+            bool       complete = false;
+            const auto peers    = unixPeers(&complete);
+            if (!complete) {
+                setReason("SOCK_DIAG dump incomplete");
+                return PeerCheck::Pending;
+            }
+            const auto lookup = [&peers](uint64_t inode) -> unixdiag::LookupResult {
+                const auto it = peers.find(inode);
+                if (it == peers.end())
+                    return {.status = unixdiag::LookupStatus::Missing, .entry = {}};
+                return {.status = unixdiag::LookupStatus::Found, .entry = it->second};
+            };
+            client = lookup(clientInode);
+            server = lookup(client.entry.peer);
         }
-        const auto clientIt = peers.find(clientInode);
-        if (clientIt == peers.end()) {
+        if (client.status == unixdiag::LookupStatus::Missing) {
             setReason("client socket already closed");
             return PeerCheck::Rejected;
         }
-        if (clientIt->second.peer == 0U) {
+        const uint64_t serverInode = client.entry.peer;
+        if (serverInode == 0U) {
             setReason("peer not accepted yet");
             return PeerCheck::Pending;
         }
-        const uint64_t serverInode = clientIt->second.peer;
-        const auto     serverIt    = peers.find(serverInode);
-        if (serverIt == peers.end()) {
-            setReason("peer socket missing from SOCK_DIAG");
+        if (server.status != unixdiag::LookupStatus::Found || server.entry.peer != clientInode) {
+            setReason("peer socket missing or changed in SOCK_DIAG");
             return PeerCheck::Pending;
         }
         // The accepted socket inherits the listener's bound name: it must be
         // this display's socket, not some other listener.  unixPeers() reports
         // abstract sockets as "@/path", matching the "@" + path form.
-        if (serverIt->second.name != path && serverIt->second.name != ("@" + path)) {
+        if (server.entry.name != path && server.entry.name != ("@" + path)) {
             setReason("peer socket is not bound to the display path");
             return PeerCheck::Rejected;
         }
@@ -1053,6 +1084,10 @@ namespace td {
         for (auto* link : links_)
             bpf_link__destroy(link);
         links_.clear();
+        if (lostEventsMapped_ != nullptr) {
+            (void)munmap(const_cast<uint64_t*>(lostEventsMapped_), sizeof(uint64_t));
+            lostEventsMapped_ = nullptr;
+        }
         if (object_ != nullptr) {
             bpf_object__close(object_);
             object_ = nullptr;
@@ -1081,8 +1116,7 @@ namespace td {
         lostEventsFd_     = -1;
         compositor_       = 0;
         x11Server_        = 0;
-        if (const char* statsEnv = std::getenv("TRONGDONG_EBPF_STATS");
-            statsEnv != nullptr && statsEnv[0] != '\0') {
+        if (statsEnabled_) {
             const auto st = stats();
             TD_INFO("observer stats: refresh_runs=" << st.refreshRuns
                     << " req=" << st.refreshWakesRequested
@@ -1165,14 +1199,17 @@ namespace td {
             nextFullScan_ = now + std::chrono::seconds(5);
         OwnerTable owners;
         {
-            StatTimer timer(statRefreshListOwnersNs_);
-            statRefreshListOwnersCalls_.fetch_add(1, std::memory_order_relaxed);
+            StatTimer timer{statRefreshListOwnersNs_, statsEnabled_};
+            if (statsEnabled_)
+                statRefreshListOwnersCalls_.fetch_add(1, std::memory_order_relaxed);
             owners = fullScan ? listSocketOwners() : listSocketOwnersForPids(scanPids);
         }
-        if (fullScan)
-            statRefreshFullScans_.fetch_add(1, std::memory_order_relaxed);
-        else
-            statRefreshTargetedScans_.fetch_add(1, std::memory_order_relaxed);
+        if (statsEnabled_) {
+            if (fullScan)
+                statRefreshFullScans_.fetch_add(1, std::memory_order_relaxed);
+            else
+                statRefreshTargetedScans_.fetch_add(1, std::memory_order_relaxed);
+        }
         // A non-dumpable client's /proc/<pid>/fd is unreadable, but the fd
         // source already reported its pid.  Keep the tracked inode visible to
         // the connection builder; SOCK_DIAG still proves whether it is alive.
@@ -1183,8 +1220,9 @@ namespace td {
         bool                                    peersComplete = false;
         std::unordered_map<uint64_t, UnixEntry> peers;
         {
-            StatTimer timer(statRefreshDiagNs_);
-            statRefreshDiagCalls_.fetch_add(1, std::memory_order_relaxed);
+            StatTimer timer{statRefreshDiagNs_, statsEnabled_};
+            if (statsEnabled_)
+                statRefreshDiagCalls_.fetch_add(1, std::memory_order_relaxed);
             peers = unixPeers(&peersComplete);
         }
         // A client may close its display socket while the process stays
@@ -1318,6 +1356,13 @@ namespace td {
             for (auto& [ino, conn] : next) {
                 auto it = connections_.find(ino);
                 if (it != connections_.end() && it->second.clientInode == conn.clientInode && it->second.pid == conn.pid) {
+                    if (conn.promoteToScannedX11(it->second)) {
+                        if (focused_.socketInode == ino) {
+                            focused_ = {};
+                            bumpFocusLocked(&FocusGenerationCounts::connectionLost);
+                        }
+                        continue;
+                    }
                     conn.x11Frames         = std::move(it->second.x11Frames);
                     conn.isX11             = it->second.isX11;
                     conn.lastX11Window     = it->second.lastX11Window;
@@ -1437,7 +1482,7 @@ namespace td {
 
     int EbpfWaylandObserver::ringCallback(void* context, void* data, size_t size) {
         auto* observer = static_cast<EbpfWaylandObserver*>(context);
-        StatTimer callbackTimer(observer->statCallbackNs_);
+        StatTimer callbackTimer{observer->statCallbackNs_, observer->statsEnabled_};
         if (size < offsetof(td_wire_event, data))
             return 0;
         if (size == sizeof(td_wire_event)) {
@@ -1451,10 +1496,12 @@ namespace td {
     }
 
     void EbpfWaylandObserver::onObservation(const td_wire_event& event) {
-        StatTimer parseTimer(statParseNs_);
-        statRecords_.fetch_add(1, std::memory_order_relaxed);
-        if (event.kind < statRecordsByKind_.size())
-            statRecordsByKind_[event.kind].fetch_add(1, std::memory_order_relaxed);
+        StatTimer parseTimer{statParseNs_, statsEnabled_};
+        if (statsEnabled_) {
+            statRecords_.fetch_add(1, std::memory_order_relaxed);
+            if (event.kind < statRecordsByKind_.size())
+                statRecordsByKind_[event.kind].fetch_add(1, std::memory_order_relaxed);
+        }
         if (event.kind == TD_WIRE_LOST) {
             // A read failure on one connection invalidates only that
             // connection's cached byte-stream state.  It does not mean the
@@ -2043,11 +2090,13 @@ namespace td {
             const auto now = Clock::now();
             if (!requested && now < nextRefresh)
                 continue;
-            if (requested)
-                statRefreshWakesRequested_.fetch_add(1, std::memory_order_relaxed);
-            else
-                statRefreshWakesDeadline_.fetch_add(1, std::memory_order_relaxed);
-            const auto start = Clock::now();
+            if (statsEnabled_) {
+                if (requested)
+                    statRefreshWakesRequested_.fetch_add(1, std::memory_order_relaxed);
+                else
+                    statRefreshWakesDeadline_.fetch_add(1, std::memory_order_relaxed);
+            }
+            StatTimer  timer{statRefreshTotalNs_, statsEnabled_};
             bool       retry = false;
             refreshRetryPending_ = false;
             try {
@@ -2060,14 +2109,14 @@ namespace td {
                 focused_ = {};
                 bumpFocusLocked(&FocusGenerationCounts::refreshError);
             }
-            statRefreshRuns_.fetch_add(1, std::memory_order_relaxed);
-            statRefreshTotalNs_.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()),
-                                         std::memory_order_relaxed);
+            if (statsEnabled_)
+                statRefreshRuns_.fetch_add(1, std::memory_order_relaxed);
             refreshCount_.fetch_add(1, std::memory_order_release);
             const auto done = Clock::now();
             nextRefresh     = done + kWatchdog;
             if (retry) {
-                statRefreshRetries_.fetch_add(1, std::memory_order_relaxed);
+                if (statsEnabled_)
+                    statRefreshRetries_.fetch_add(1, std::memory_order_relaxed);
                 nextRefresh = std::min(nextRefresh, done + kRetryDelay);
             }
         }
@@ -2077,13 +2126,15 @@ namespace td {
         uint64_t lastLostGeneration = 0;
         while (!stop_.load(std::memory_order_acquire)) {
             const int pollResult = ring_buffer__poll(ring_, 100);
-            statPollCalls_.fetch_add(1, std::memory_order_relaxed);
-            if (pollResult > 0) {
-                statPollWithRecords_.fetch_add(1, std::memory_order_relaxed);
-            } else if (pollResult == 0) {
-                statPollTimeouts_.fetch_add(1, std::memory_order_relaxed);
-            } else if (pollResult != -EINTR) {
-                statPollErrors_.fetch_add(1, std::memory_order_relaxed);
+            if (statsEnabled_) {
+                statPollCalls_.fetch_add(1, std::memory_order_relaxed);
+                if (pollResult > 0) {
+                    statPollWithRecords_.fetch_add(1, std::memory_order_relaxed);
+                } else if (pollResult == 0) {
+                    statPollTimeouts_.fetch_add(1, std::memory_order_relaxed);
+                } else if (pollResult != -EINTR) {
+                    statPollErrors_.fetch_add(1, std::memory_order_relaxed);
+                }
             }
             if (pollResult < 0 && pollResult != -EINTR) {
                 std::scoped_lock lock(mutex_);
@@ -2096,24 +2147,25 @@ namespace td {
              * clients keep theirs.  The BPF side bumps lost_events on every
              * loss so an idle poll can skip the hash walk without delaying
              * loss detection. */
-            const auto drainStart = nowNs();
-            bool       scanLost   = true;
-            if (lostEventsFd_ >= 0) {
-                const __u32 zero       = 0;
-                uint64_t    generation = 0;
-                if (bpf_map_lookup_elem(lostEventsFd_, &zero, &generation) == 0) {
-                    if (generation == lastLostGeneration) {
-                        scanLost = false;
-                    } else {
-                        lastLostGeneration = generation;
-                    }
-                }
+            uint64_t generation = 0;
+            bool     haveGeneration = false;
+            if (lostEventsMapped_ != nullptr) {
+                generation     = __atomic_load_n(lostEventsMapped_, __ATOMIC_ACQUIRE);
+                haveGeneration = true;
+            } else if (lostEventsFd_ >= 0) {
+                const __u32 zero = 0;
+                haveGeneration = bpf_map_lookup_elem(lostEventsFd_, &zero, &generation) == 0;
             }
-            if (!scanLost) {
-                statLostDrainSkipped_.fetch_add(1, std::memory_order_relaxed);
+            if (haveGeneration && generation == lastLostGeneration) {
+                if (statsEnabled_)
+                    statLostDrainSkipped_.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            statLostMapScans_.fetch_add(1, std::memory_order_relaxed);
+            if (haveGeneration)
+                lastLostGeneration = generation;
+            const auto drainStart = statsEnabled_ ? nowNs() : 0;
+            if (statsEnabled_)
+                statLostMapScans_.fetch_add(1, std::memory_order_relaxed);
             bool     anyLoss = false;
             uint64_t lostKey = 0;
             bool     first   = true;
@@ -2152,14 +2204,16 @@ namespace td {
                 }
                 (void)bpf_map_delete_elem(lostFd_, &lostKey);
             }
-            const uint64_t drainNs = nowNs() - drainStart;
-            statLostDrainCalls_.fetch_add(1, std::memory_order_relaxed);
-            if (anyLoss) {
-                statLostDrainWithLoss_.fetch_add(1, std::memory_order_relaxed);
-                statLostDrainLossNs_.fetch_add(drainNs, std::memory_order_relaxed);
-            } else {
-                statLostDrainEmpty_.fetch_add(1, std::memory_order_relaxed);
-                statLostDrainEmptyNs_.fetch_add(drainNs, std::memory_order_relaxed);
+            if (statsEnabled_) {
+                const uint64_t drainNs = nowNs() - drainStart;
+                statLostDrainCalls_.fetch_add(1, std::memory_order_relaxed);
+                if (anyLoss) {
+                    statLostDrainWithLoss_.fetch_add(1, std::memory_order_relaxed);
+                    statLostDrainLossNs_.fetch_add(drainNs, std::memory_order_relaxed);
+                } else {
+                    statLostDrainEmpty_.fetch_add(1, std::memory_order_relaxed);
+                    statLostDrainEmptyNs_.fetch_add(drainNs, std::memory_order_relaxed);
+                }
             }
         }
     }
