@@ -193,6 +193,7 @@ val buildNativeAddon = tasks.register<BuildNativeAddon>("buildNativeAddon") {
     sourceRoot.set(source)
     nativeInputs.from(source.asFileTree.matching {
         include("meson.build", "meson_options.txt", "android/meson.build", "src/**", "data/**",
+            "LICENSE", "licenses/**",
             "subprojects/*.wrap", "subprojects/packagefiles/**")
     })
     prefab.set(layout.dir(providers.gradleProperty("fcitxSdk").map(::file).orElse(

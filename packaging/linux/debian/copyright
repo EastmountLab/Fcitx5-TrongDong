@@ -1,0 +1,33 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Trống Đồng
+Source: https://github.com/EastmountLab/Fcitx5-TrongDong
+
+Files: *
+Copyright: 2026 Kazoku <k4zoku@disr.it>
+License: GPL-3.0-or-later
+
+Files: src/daemon/fd-guard.hpp
+Copyright:
+ 2025 Võ Ngô Hoàng Thành <thanhpy2009@gmail.com>
+ 2026 Nguyễn Hoàng Kỳ <nhktmdzhg@gmail.com>
+License: GPL-3.0-or-later
+
+Files: subprojects/bronzecore/*
+Copyright: 2026 EastmountLab contributors
+License: Apache-2.0
+Comment: This package uses BronzeCore under its Apache-2.0 option.
+
+Files: subprojects/bronzecore/data/vi-common.txt
+Copyright: Mozilla Common Voice contributors
+License: CC0-1.0
+
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 is available at /usr/share/common-licenses/GPL-3.
+
+License: Apache-2.0
+ The full text is installed as /usr/share/trongdong/licenses/LICENSE-APACHE.
+
+License: CC0-1.0
+ The CC0 1.0 legal text for vi-common.txt is installed as
+ /usr/share/trongdong/CC0-1.0.txt.

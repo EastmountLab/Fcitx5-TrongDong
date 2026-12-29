@@ -1,26 +1,31 @@
-# Gói Linux
+# Gói desktop
 
-| Asset | Distro | Kiến trúc | eBPF |
+| Distro | Recipe | Gói | eBPF |
 | --- | --- | --- | --- |
-| `*.deb` | Debian 13 | `amd64`, `arm64` | Có |
-| `*.rpm` | Fedora 43 | `x86_64`, `aarch64` | Có |
-| `*.tar.gz` | Debian 13 (glibc), Alpine 3.23 (musl) | `x86_64`, `aarch64` | Có |
+| Debian 13 | [debian/](debian/) | `.deb`, amd64 và arm64 | Có |
+| Fedora 43 | [fedora/fcitx5-trongdong.spec](fedora/fcitx5-trongdong.spec) | `.rpm`, x86_64 và aarch64 | Có |
+| Alpine 3.23 | [alpine/APKBUILD](alpine/APKBUILD) | `.apk`, x86_64 và aarch64 | Có |
+| Arch Linux | [archlinux/PKGBUILD](archlinux/PKGBUILD) | `.pkg.tar.zst`; CI x86_64 | Có |
+| FreeBSD 15.1 | [Makefile và manifest](../freebsd/) | `.pkg`, amd64 | Không |
 
-Dùng gói native nếu distro khớp. Các gói chứa addon Fcitx5 và plugin Qt;
-không coi tarball hay RPM là bản nhị phân dùng được trên mọi distro.
-Tên asset dùng `x86_64` và `aarch64`; bên trong gói Debian ghi kiến trúc
-theo quy ước `amd64` và `arm64`.
+Build bằng công cụ của từng hệ: copy recipe Debian thành `debian/` ở gốc
+cây nguồn rồi chạy `dpkg-buildpackage -b -us -uc`; Fedora chạy
+`rpmbuild -bb` với source tarball `fcitx5-trongdong.tar.gz` có thư mục gốc
+`fcitx5-trongdong/`. Alpine đặt source tarball `trongdong-src.tar.gz`
+(có thư mục gốc `trongdong-src/`) cạnh `APKBUILD`, sau đó chạy
+`abuild checksum && abuild -r` với user build đã tạo khóa abuild.
+Arch chạy `makepkg` trong `packaging/linux/archlinux`. FreeBSD chạy
+`make -f packaging/freebsd/Makefile package` từ gốc repo.
 
-```sh
-sudo apt install ./TrongDong-desktop-glibc-x86_64-debian13.deb
-# Hoặc trên Fedora:
-sudo dnf install ./TrongDong-desktop-glibc-x86_64-fedora43.rpm
-```
+CI build và test trực tiếp bằng các recipe trên. Release dùng phiên bản
+của tag; dispatch lại tag cũ vẫn dùng recipe từ commit chạy workflow.
+Debian, Alpine và FreeBSD vẫn có tarball bên cạnh package native.
+Không dùng tarball làm bản nhị phân chung cho mọi distro.
 
-Gói native tự cấp file capability cho `trongdongd` khi cài hoặc nâng cấp;
-không tự restart phiên Fcitx5. Bản có daemon mặc định eBPF và dùng Preedit
-khi eBPF không sẵn sàng. Tarball không chạy post-install. Flatpak là
-extension riêng, không kèm eBPF.
+Gói Linux giữ eBPF và cấp file capability cho riêng `trongdongd` khi
+cài/nâng cấp; không restart Fcitx5. Tarball không chạy hook cài đặt.
+Flatpak vẫn là extension riêng, không kèm eBPF.
 
-Build và release dùng cùng matrix. Release từ tag dùng phiên bản của tag
-cho metadata gói và chỉ publish khi nhận đủ asset.
+Trống Đồng phát hành theo GPL-3.0-or-later và dùng BronzeCore theo
+Apache-2.0. Meson cài văn bản giấy phép cho mọi bản phát hành qua
+`share/trongdong/licenses/`; không cần copy riêng trong recipe từng distro.

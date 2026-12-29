@@ -1,0 +1,10 @@
+name: "fcitx5-trongdong"
+origin: "textproc/fcitx5-trongdong"
+comment: "Vietnamese input method for Fcitx5"
+desc: "Trống Đồng Vietnamese input method with a Qt 6 dictionary editor."
+maintainer: "k4zoku@disr.it"
+www: "https://github.com/EastmountLab/Fcitx5-TrongDong"
+prefix: "/usr/local"
+categories: ["textproc"]
+licenselogic: "and"
+licenses: ["GPLv3+"]

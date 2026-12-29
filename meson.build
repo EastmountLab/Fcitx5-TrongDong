@@ -163,6 +163,8 @@ if fcitx.found()
   endif
   install_data(bc_dictionary, bc_dictionary_license,
     install_dir: get_option('datadir') / 'trongdong')
+  install_data('LICENSE', 'licenses/BronzeCore/LICENSE-APACHE',
+    install_dir: get_option('datadir') / 'trongdong' / 'licenses')
   if not is_android
     smoke = executable('addon-smoke', 'tests/addon_smoke.cpp',
       include_directories: td_includes,
@@ -242,6 +244,8 @@ if fcitx.found()
         output: observer_name,
         command: [bpf_clang, '-target', 'bpf', '-O2', '-g',
           '-D__TARGET_ARCH_' + bpf_arch,
+          '-ffile-prefix-map=' + meson.project_source_root() + '=.',
+          '-ffile-prefix-map=' + meson.project_build_root() + '=.',
           '-I' + meson.project_source_root() / 'src/ebpf',
           '-I' + meson.project_source_root() / 'src/daemon',
           '-c', '@INPUT@', '-o', '@OUTPUT@'],

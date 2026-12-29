@@ -1,0 +1,68 @@
+# Maintainer: Kazoku <k4zoku@disr.it>
+pkgname=fcitx5-trongdong
+_version=${TD_PACKAGE_VERSION:-0.1.0-dev}
+pkgver=${_version%%-*}
+if [ "$_version" != "$pkgver" ]; then
+	_pre=${_version#*-}
+	_stage=$(printf '%s\n' "$_pre" | sed -nE 's/^(alpha|beta|pre|rc)[.]?([0-9]+)$/\1\2/p')
+	if [ -n "$_stage" ]; then
+		pkgver="${pkgver}_$_stage"
+	else
+		_encoded=$(printf '%s' "$_pre" | od -An -v -tu1 | awk '{ for (i = 1; i <= NF; i++) printf "%03d", $i }')
+		pkgver="${pkgver}_pre$_encoded"
+	fi
+fi
+pkgrel=0
+pkgdesc="Vietnamese input method for Fcitx5"
+url="https://github.com/EastmountLab/Fcitx5-TrongDong"
+arch="x86_64 aarch64"
+license="GPL-3.0-or-later"
+depends="fcitx5>=5.1.2 libcap-setcap"
+makedepends="
+	clang
+	cmake
+	fcitx5-dev
+	fcitx5-qt-dev
+	git
+	libbpf-dev
+	libxcb-dev
+	libxkbcommon-dev
+	linux-headers
+	meson
+	ninja
+	pkgconf
+	qt6-qtbase-dev
+	utf8proc-dev
+	wayland-dev
+	"
+install="$pkgname.post-install $pkgname.post-upgrade"
+options="!strip"
+source="trongdong-src.tar.gz"
+builddir="$srcdir/trongdong-src"
+
+build() {
+	meson setup build --prefix=/usr --libdir=lib \
+		-Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=enabled
+	meson compile -C build
+}
+
+check() {
+	meson test -C build --print-errorlogs
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install -C build --no-rebuild
+
+	test -x "$pkgdir/usr/bin/trongdongd"
+	test -s "$pkgdir/usr/lib/trongdong/trongdong-observer.bpf.o"
+	test -s "$pkgdir/usr/lib/fcitx5/qt6/libtrongdong-dictionary.so"
+
+	if [ -n "${TD_TARBALL:-}" ]; then
+		tar -C "$pkgdir" -czf "$TD_TARBALL" usr
+	fi
+	if [ -n "${TD_SMOKE_BIN:-}" ]; then
+		install -m755 build/addon-smoke "$TD_SMOKE_BIN"
+	fi
+}
+
+sha512sums=""

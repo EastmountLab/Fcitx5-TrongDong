@@ -59,10 +59,8 @@ jobs:
             image: alpine:3.23
             artifact_baseline: alpine3.23
     env:
-      TARGET_LIBC: ${{ matrix.libc }}
       TARGET_ARCH: ${{ matrix.arch }}
       BUILD_IMAGE: ${{ matrix.image }}
-      DISTRO: ${{ matrix.artifact_baseline }}
       PACKAGE_VERSION: ${{ inputs.package_version || '0.1.0-dev' }}
       DESKTOP_ARTIFACT: TrongDong-desktop-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.artifact_baseline }}
     steps:
@@ -77,104 +75,162 @@ jobs:
           path: ${{ runner.temp }}/trongdong-ccache
           key: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-${{ inputs.source_sha || github.sha }}
           restore-keys: td-ccache-v1-${{ matrix.artifact_baseline }}-${{ matrix.arch }}-
-      - name: Build, test and package desktop addon
+      - name: Checkout packaging recipes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: build-packaging/recipes
+          persist-credentials: false
+      - name: Prepare native source and output directories
         run: |
-          mkdir -p "$RUNNER_TEMP/trongdong-ccache"
-          docker run --rm --volume "$PWD:/src" --workdir /src \
-            --volume "$RUNNER_TEMP/trongdong-ccache:/ccache" \
-            --env TARGET_LIBC --env TARGET_ARCH --env DESKTOP_ARTIFACT --env DISTRO --env PACKAGE_VERSION \
-            "$BUILD_IMAGE" sh -eu -c '
+          version='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          [[ "$PACKAGE_VERSION" =~ $version ]]
+          mkdir -p "$RUNNER_TEMP/trongdong-ccache" build
+          git archive --prefix=trongdong-src/ --format=tar.gz HEAD > build-packaging/trongdong-src.tar.gz
+
+      - name: Build and verify Debian packages
+        if: matrix.artifact_baseline == 'debian13'
+        run: |
+          docker run --rm --volume "$PWD/build-packaging:/packaging" --volume "$PWD/build:/out"             --volume "$RUNNER_TEMP/trongdong-ccache:/ccache"             --env TARGET_ARCH --env DESKTOP_ARTIFACT --env PACKAGE_VERSION             "$BUILD_IMAGE" sh -eu -c '
               test "$(uname -m)" = "$TARGET_ARCH"
-              libdir=lib
-              case "$DISTRO" in
-                debian13)
-                  apt-get update
-                  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                    ca-certificates build-essential ccache git meson ninja-build cmake pkgconf \
-                    fcitx5 libfcitx5core-dev libfcitx5-qt6-dev qt6-base-dev \
-                    libutf8proc-dev libxkbcommon-dev libwayland-dev \
-                    clang libbpf-dev libxcb1-dev libxcb-xinput-dev libxcb-xtest0-dev dpkg-dev libcap2-bin
-                  multiarch=$(cc -print-multiarch)
-                  export C_INCLUDE_PATH="/usr/include/$multiarch"
-                  addon_dir="/usr/lib/$multiarch/fcitx5"
-                  package=deb
-                  ;;
-                fedora43)
-                  dnf -y install gcc gcc-c++ ccache git meson ninja-build cmake pkgconf-pkg-config \
-                    fcitx5 fcitx5-devel fcitx5-qt-devel qt6-qtbase-devel utf8proc-devel \
-                    libxkbcommon-devel wayland-devel clang libbpf-devel libxcb-devel \
-                    kernel-headers rpm-build findutils tar gzip binutils
-                  libdir=$(rpm --eval "%{_lib}")
-                  addon_dir="/usr/$libdir/fcitx5"
-                  package=rpm
-                  ;;
-                alpine3.23)
-                  addon_dir=/usr/lib/fcitx5
-                  package=tar.gz
-                  apk add --no-cache build-base ccache git meson ninja cmake pkgconf \
-                    fcitx5 fcitx5-dev fcitx5-qt-dev qt6-qtbase-dev utf8proc-dev libxkbcommon-dev \
-                    clang linux-headers libbpf-dev libxcb-dev wayland-dev
-                  ;;
-              esac
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                ca-certificates build-essential ccache git meson ninja-build cmake pkgconf debhelper \
+                fcitx5 libfcitx5core-dev libfcitx5-qt6-dev qt6-base-dev \
+                libutf8proc-dev libxkbcommon-dev libwayland-dev \
+                clang libbpf-dev libxcb1-dev libxcb-xinput-dev libxcb-xtest0-dev dpkg-dev libcap2-bin
               export CC="ccache cc" CXX="ccache c++"
-              export CCACHE_DIR=/ccache CCACHE_BASEDIR=/src CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
-              meson setup build --prefix=/usr --libdir="$libdir" -Dfcitx_addon_dir="$addon_dir" \
-                -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=enabled
-              meson compile -C build
-              meson test -C build --print-errorlogs
-              if [ "$DISTRO" = debian13 ] && [ "$TARGET_ARCH" = x86_64 ]; then
+              export CCACHE_DIR=/ccache CCACHE_BASEDIR=/work CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
+              mkdir /work
+              tar -xzf /packaging/trongdong-src.tar.gz -C /work
+              cd /work/trongdong-src
+              meson subprojects download bronzecore
+              cp -a /packaging/recipes/packaging/linux/debian ./debian
+              base=${PACKAGE_VERSION%%-*}
+              version=$base
+              if [ "$base" != "$PACKAGE_VERSION" ]; then version="$base~${PACKAGE_VERSION#*-}"; fi
+              sed -i "1s/(.*)/($version-1)/" debian/changelog
+              dpkg-buildpackage -b -us -uc
+              set -- /work/fcitx5-trongdong_*_"$(dpkg --print-architecture)".deb
+              test "$#" -eq 1
+              cp "$1" "/out/$DESKTOP_ARTIFACT.deb"
+              dpkg -i "/out/$DESKTOP_ARTIFACT.deb"
+              test -x /usr/bin/trongdongd
+              readelf -h /usr/lib/trongdong/trongdong-observer.bpf.o | grep -F BPF
+              readelf -SW /usr/lib/trongdong/trongdong-observer.bpf.o | grep -F .BTF.ext
+              readelf -d /usr/bin/trongdongd | grep -F libwayland-client.so
+              addon_dir="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/fcitx5"
+              readelf -d "$addon_dir/libtrongdong.so" | grep -F libc.so.6
+              test -s "$addon_dir/qt6/libtrongdong-dictionary.so"
+              caps=$(getcap /usr/bin/trongdongd)
+              for cap in cap_net_admin cap_sys_ptrace cap_perfmon cap_bpf; do
+                printf "%s\n" "$caps" | grep -F "$cap"
+              done
+              printf "%s\n" "$caps" | grep -E "=ep$"
+              tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+              for theme in breeze breeze-dark; do
+                test -f "/usr/share/icons/$theme/status/24/fcitx-trongdong.svg"
+              done
+              test -f /usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
+              if [ "$TARGET_ARCH" = x86_64 ]; then
+                FCITX_OVERRIDE_FLATPAK=1 TD_EXPECT_EXPORTED_ICON=1 \
+                  XDG_DATA_DIRS="$PWD/debian/fcitx5-trongdong/usr/share:/usr/share" \
+                  FCITX_ADDON_DIRS="$PWD/debian/fcitx5-trongdong$addon_dir" \
+                  FCITX_DATA_DIRS="$PWD/debian/fcitx5-trongdong/usr/share/fcitx5" \
+                  tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
                 meson setup build-android-test -Dfcitx5=enabled \
                   -Ddictionary_gui=disabled -Debpf=disabled -Dcpp_args=-DTD_ANDROID_CONFIG=1
                 meson test -C build-android-test --print-errorlogs fcitx5-addon-smoke
               fi
-              meson install -C build --no-rebuild --destdir "$PWD/stage"
-              addon="$PWD/stage/$addon_dir/libtrongdong.so"
-              daemon="$PWD/stage/usr/bin/trongdongd"
-              observer="$PWD/stage/usr/$libdir/trongdong/trongdong-observer.bpf.o"
-              test -x "$daemon"
-              test -s "$observer"
-              readelf -h "$observer" | grep -F "BPF"
-              readelf -d "$daemon" | grep -F "libwayland-client.so"
-              case "$TARGET_LIBC" in
-                glibc) readelf -d "$addon" | grep -F "libc.so.6" ;;
-                musl) readelf -d "$addon" | grep -F "libc.musl-$TARGET_ARCH.so.1" ;;
-              esac
-              license_dir="stage/usr/share/licenses/fcitx5-trongdong"
-              install -Dm644 LICENSE "$license_dir/LICENSE"
-              install -m644 subprojects/bronzecore/LICENSE-APACHE subprojects/bronzecore/LICENSE-MIT "$license_dir/"
-              if [ "$package" = tar.gz ]; then
-                FCITX_ADDON_DIRS="$PWD/stage/$addon_dir" \
-                  FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
-                  tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
-              else
-                sh packaging/linux/package.sh "$package" stage "build/$DESKTOP_ARTIFACT.$package" "$PACKAGE_VERSION" "$addon_dir"
-                if [ "$package" = deb ]; then
-                  dpkg -i "build/$DESKTOP_ARTIFACT.deb"
-                else
-                  dnf -y install "build/$DESKTOP_ARTIFACT.rpm"
-                fi
-                caps=$(getcap /usr/bin/trongdongd)
-                for cap in cap_sys_ptrace cap_bpf cap_perfmon cap_net_admin; do
-                  printf "%s\n" "$caps" | grep -F "$cap"
-                done
-                printf "%s\n" "$caps" | grep -E "=ep$"
-                tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
+              tar -C debian/fcitx5-trongdong -czf "/out/$DESKTOP_ARTIFACT.tar.gz" usr
+            '
+
+      - name: Build and verify Fedora RPM
+        if: matrix.artifact_baseline == 'fedora43'
+        run: |
+          docker run --rm --volume "$PWD/build-packaging:/packaging" --volume "$PWD/build:/out"             --volume "$RUNNER_TEMP/trongdong-ccache:/ccache"             --env TARGET_ARCH --env DESKTOP_ARTIFACT --env PACKAGE_VERSION             "$BUILD_IMAGE" sh -eu -c '
+              test "$(uname -m)" = "$TARGET_ARCH"
+              dnf -y install gcc gcc-c++ ccache git meson ninja-build cmake pkgconf-pkg-config \
+                fcitx5 fcitx5-devel fcitx5-qt-devel qt6-qtbase-devel utf8proc-devel \
+                libxkbcommon-devel wayland-devel clang libbpf-devel libxcb-devel \
+                kernel-headers rpm-build findutils tar gzip binutils libcap
+              export CC="ccache cc" CXX="ccache c++"
+              export CCACHE_DIR=/ccache CCACHE_BASEDIR=/work CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
+              mkdir -p /work/rpm/SOURCES
+              tar -xzf /packaging/trongdong-src.tar.gz -C /work
+              mv /work/trongdong-src /work/fcitx5-trongdong
+              (cd /work/fcitx5-trongdong && meson subprojects download bronzecore)
+              rm -rf /work/fcitx5-trongdong/subprojects/bronzecore/.git
+              tar -C /work -czf /work/rpm/SOURCES/fcitx5-trongdong.tar.gz fcitx5-trongdong
+              base=${PACKAGE_VERSION%%-*}
+              release=1
+              if [ "$base" != "$PACKAGE_VERSION" ]; then
+                release=0.$(printf "%s" "${PACKAGE_VERSION#*-}" | tr "-" ".")
               fi
-              if [ "$DISTRO" = debian13 ] && [ "$TARGET_ARCH" = x86_64 ]; then
-                FCITX_OVERRIDE_FLATPAK=1 TD_EXPECT_EXPORTED_ICON=1 \
-                  XDG_DATA_DIRS="$PWD/stage/usr/share:/usr/share" \
-                  FCITX_ADDON_DIRS="$PWD/stage/$addon_dir" \
-                  FCITX_DATA_DIRS="$PWD/stage/usr/share/fcitx5" \
-                  tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
-              fi
-              for theme in breeze breeze-dark; do
-                test -f "stage/usr/share/icons/$theme/status/24/fcitx-trongdong.svg"
+              rpmbuild -bb --noclean --define "_topdir /work/rpm" --define "td_version $base" \
+                --define "td_release $release" /packaging/recipes/packaging/linux/fedora/fcitx5-trongdong.spec
+              set -- /work/rpm/RPMS/"$TARGET_ARCH"/fcitx5-trongdong-*.rpm
+              test "$#" -eq 1
+              cp "$1" "/out/$DESKTOP_ARTIFACT.rpm"
+              dnf -y install "/out/$DESKTOP_ARTIFACT.rpm"
+              libdir=$(rpm --eval "%{_libdir}")
+              test -x /usr/bin/trongdongd
+              readelf -h "$libdir/trongdong/trongdong-observer.bpf.o" | grep -F BPF
+              readelf -SW "$libdir/trongdong/trongdong-observer.bpf.o" | grep -F .BTF.ext
+              readelf -d /usr/bin/trongdongd | grep -F libwayland-client.so
+              readelf -d "$libdir/fcitx5/libtrongdong.so" | grep -F libc.so.6
+              test -s "$libdir/fcitx5/qt6/libtrongdong-dictionary.so"
+              caps=$(getcap /usr/bin/trongdongd)
+              for cap in cap_net_admin cap_sys_ptrace cap_perfmon cap_bpf; do
+                printf "%s\n" "$caps" | grep -F "$cap"
               done
-              test -f stage/usr/share/icons/hicolor/scalable/status/fcitx-trongdong.svg
-              if [ "$DISTRO" != fedora43 ]; then
-                tar -C stage -czf "build/$DESKTOP_ARTIFACT.tar.gz" usr
-              fi
-              ccache --show-stats
+              printf "%s\n" "$caps" | grep -E "=ep$"
+              smoke=$(find /work/rpm/BUILD -type f -name addon-smoke -print -quit)
+              test -x "$smoke"
+              /work/fcitx5-trongdong/tests/run-smoke.sh "$smoke" --discover
+            '
+
+      - name: Build and verify Alpine APK
+        if: matrix.artifact_baseline == 'alpine3.23'
+        run: |
+          docker run --rm --volume "$PWD/build-packaging:/packaging" --volume "$PWD/build:/out" \
+            --volume "$RUNNER_TEMP/trongdong-ccache:/ccache" --volume "$PWD/tests:/tests:ro" \
+            --env TARGET_ARCH --env DESKTOP_ARTIFACT --env PACKAGE_VERSION \
+            "$BUILD_IMAGE" sh -eu -c '
+              test "$(uname -m)" = "$TARGET_ARCH"
+              apk add --no-cache alpine-sdk build-base ccache git meson ninja cmake pkgconf \
+                fcitx5 fcitx5-dev fcitx5-qt-dev qt6-qtbase-dev utf8proc-dev libxkbcommon-dev \
+                clang linux-headers libbpf-dev libxcb-dev wayland-dev libcap-getcap libcap-setcap
+              adduser -D builder
+              addgroup builder abuild
+              mkdir -p /work/recipe /work/packages
+              cp -a /packaging/recipes/packaging/linux/alpine/. /work/recipe/
+              cp /packaging/trongdong-src.tar.gz /work/recipe/
+              chown -R builder:builder /work /ccache
+              export CC="ccache cc" CXX="ccache c++"
+              export CCACHE_DIR=/ccache CCACHE_BASEDIR=/work CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
+              export REPODEST=/work/packages TD_PACKAGE_VERSION="$PACKAGE_VERSION"
+              export TD_TARBALL="/work/$DESKTOP_ARTIFACT.tar.gz" TD_SMOKE_BIN=/work/addon-smoke
+              su builder -c "abuild-keygen -an"
+              cp /home/builder/.abuild/*.rsa.pub /etc/apk/keys/
+              su builder -c "cd /work/recipe && abuild checksum && abuild -r"
+              set -- /work/packages/*/"$TARGET_ARCH"/fcitx5-trongdong-*.apk
+              test "$#" -eq 1
+              cp "$1" "/out/$DESKTOP_ARTIFACT.apk"
+              cp "$TD_TARBALL" "/out/$DESKTOP_ARTIFACT.tar.gz"
+              apk add "/out/$DESKTOP_ARTIFACT.apk"
+              test -x /usr/bin/trongdongd
+              readelf -h /usr/lib/trongdong/trongdong-observer.bpf.o | grep -F BPF
+              readelf -SW /usr/lib/trongdong/trongdong-observer.bpf.o | grep -F .BTF.ext
+              readelf -d /usr/bin/trongdongd | grep -F libwayland-client.so
+              readelf -d /usr/lib/fcitx5/libtrongdong.so | grep -F "libc.musl-$TARGET_ARCH.so.1"
+              test -s /usr/lib/fcitx5/qt6/libtrongdong-dictionary.so
+              caps=$(getcap /usr/bin/trongdongd)
+              for cap in cap_net_admin cap_sys_ptrace cap_perfmon cap_bpf; do
+                printf "%s\n" "$caps" | grep -F "$cap"
+              done
+              printf "%s\n" "$caps" | grep -E "=ep$"
+              /tests/run-smoke.sh "$TD_SMOKE_BIN" --discover
             '
       - name: Make desktop cache readable by the runner
         if: ${{ always() }}
@@ -203,7 +259,50 @@ jobs:
           archive: false
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.artifact_baseline == 'alpine3.23'
+        with:
+          path: build/${{ env.DESKTOP_ARTIFACT }}.apk
+          archive: false
+          if-no-files-found: error
+
+  archlinux:
+    name: Desktop (Arch Linux, x86_64)
+    if: ${{ !inputs.source_sha }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build Arch package from this checkout
+        run: |
+          mkdir -p build
+          docker run --rm --volume "$PWD:/src:ro" --volume "$PWD/build:/out" \
+            archlinux:base-devel bash -eu -c '
+              pacman -Syu --noconfirm --needed clang cmake git meson ninja pkgconf linux-api-headers \
+                fcitx5 fcitx5-qt libbpf libcap libgcc libstdc++ libutf8proc libxcb libxkbcommon qt6-base wayland
+              useradd -m builder
+              cp -a /src/packaging/linux/archlinux /home/builder/package
+              chown -R builder:builder /home/builder/package
+              export GIT_CONFIG_COUNT=2
+              export GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/src
+              export GIT_CONFIG_KEY_1=url.file:///src.insteadOf
+              export GIT_CONFIG_VALUE_1=https://github.com/EastmountLab/Fcitx5-TrongDong.git
+              runuser -u builder -- bash -eu -c "cd /home/builder/package && makepkg --noconfirm"
+              set -- /home/builder/package/fcitx5-trongdong-git-*.pkg.tar.zst
+              test "$#" -eq 1
+              pacman -Qlp "$1" | grep -F /usr/lib/trongdong/trongdong-observer.bpf.o
+              cp "$1" /out/
+            '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/fcitx5-trongdong-git-*.pkg.tar.zst
+          if-no-files-found: error
+
   freebsd:
+    env:
+      PACKAGE_VERSION: ${{ inputs.package_version || '0.1.0-dev' }}
     name: Desktop (FreeBSD, x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -212,6 +311,12 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
+      - name: Checkout FreeBSD packaging recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          path: build-packaging/recipes
       - name: Cache FreeBSD compiler output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -222,7 +327,7 @@ jobs:
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: '15.1'
-          usesh: true
+          envs: PACKAGE_VERSION
           prepare: |
             pkg install -y ca_root_nss ccache git meson ninja cmake pkgconf \
               fcitx5 fcitx5-qt6 qt6-base utf8proc libxkbcommon
@@ -233,19 +338,20 @@ jobs:
             export CC="ccache cc" CXX="ccache c++"
             export CCACHE_DIR="$PWD/.ccache-freebsd" CCACHE_BASEDIR="$PWD"
             export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M
-            meson setup build --prefix=/usr/local --libdir=lib \
-              -Dfcitx5=enabled -Ddictionary_gui=enabled -Debpf=disabled
-            meson compile -C build
-            meson test -C build --print-errorlogs
-            meson install -C build --no-rebuild --destdir "$PWD/stage"
-            FCITX_ADDON_DIRS="$PWD/stage/usr/local/lib/fcitx5" \
-              FCITX_DATA_DIRS="$PWD/stage/usr/local/share/fcitx5" \
-              tests/run-smoke.sh "$PWD/build/addon-smoke" --discover
-            tar -C stage -czf build/TrongDong-desktop-freebsd-x86_64.tar.gz usr
-            ccache --show-stats
+            make -f build-packaging/recipes/packaging/freebsd/Makefile package \
+              TD_PACKAGE_VERSION="$PACKAGE_VERSION" \
+              TD_TARBALL="$PWD/build/TrongDong-desktop-freebsd-x86_64.tar.gz"
+            set -- build/fcitx5-trongdong-*.pkg
+            test "$#" -eq 1
+            cp "$1" build/TrongDong-desktop-freebsd-x86_64.pkg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: build/TrongDong-desktop-freebsd-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/TrongDong-desktop-freebsd-x86_64.pkg
           archive: false
           if-no-files-found: error
 
@@ -308,6 +414,8 @@ jobs:
           fi
           test "$(unzip -Z1 "$apk" 'lib/*')" = "lib/$BUILD_ABI/libtrongdong.so"
           unzip -p "$apk" assets/descriptor.json | grep -F 'usr/share/fcitx5/addon/trongdong.conf' >/dev/null
+          unzip -p "$apk" assets/usr/share/trongdong/licenses/LICENSE | cmp - LICENSE
+          unzip -p "$apk" assets/usr/share/trongdong/licenses/LICENSE-APACHE | cmp - licenses/BronzeCore/LICENSE-APACHE
           cp "$apk" "build-android/$ANDROID_ARTIFACT.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -358,6 +466,8 @@ jobs:
           location="$(flatpak info --user --show-location org.fcitx.Fcitx5.Addon.TrongDong stable)"
           test -f "$location/files/lib/fcitx5/libtrongdong.so"
           test -f "$location/files/share/fcitx5/addon/trongdong.conf"
+          cmp LICENSE "$location/files/share/trongdong/licenses/LICENSE"
+          cmp licenses/BronzeCore/LICENSE-APACHE "$location/files/share/trongdong/licenses/LICENSE-APACHE"
           for icon in fcitx-trongdong fcitx-trongdong-mono fcitx-trongdong-v; do
             for context in apps status; do
               icon_dir="$location/files/share/icons/hicolor/scalable/$context"

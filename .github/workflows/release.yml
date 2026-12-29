@@ -164,9 +164,10 @@ jobs:
             files+=("TrongDong-desktop-glibc-$arch-debian13.deb")
             files+=("TrongDong-desktop-glibc-$arch-fedora43.rpm")
             files+=("TrongDong-desktop-musl-$arch-alpine3.23.tar.gz")
+            files+=("TrongDong-desktop-musl-$arch-alpine3.23.apk")
             files+=("TrongDong-flatpak-$arch.flatpak")
           done
-          files+=(TrongDong-desktop-freebsd-x86_64.tar.gz)
+          files+=(TrongDong-desktop-freebsd-x86_64.tar.gz TrongDong-desktop-freebsd-x86_64.pkg)
           for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
             files+=("TrongDong-android-$abi.apk")
           done

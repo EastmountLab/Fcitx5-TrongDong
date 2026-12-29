@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = configure ]; then
+    /usr/sbin/setcap cap_sys_ptrace,cap_bpf,cap_perfmon,cap_net_admin+ep /usr/bin/trongdongd
+fi
+
+#DEBHELPER#
