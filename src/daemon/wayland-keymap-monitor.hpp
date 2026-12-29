@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
-#include "keymap.hpp"
+#include <string>
 #include <memory>
 #include <optional>
 
@@ -25,5 +25,4 @@ private:
     struct State;
     std::unique_ptr<State> state_;
 };
-WaylandKeymap buildAutoKeymap(std::string_view original);
 } // namespace td

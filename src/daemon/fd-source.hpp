@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
-#include "auto-keymap.hpp"
+#include "wayland-keymap-monitor.hpp"
 
 #include "ebpf/keymap-c.h"
 

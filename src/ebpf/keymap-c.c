@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "ebpf/keymap-c.h"
-#include "ebpf/unicode-table.h"
+#include "auto-keymap/unicode-table.h"
 
 #include <stdbool.h>
 #include <stdio.h>

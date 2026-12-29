@@ -29,3 +29,14 @@ Flatpak vẫn là extension riêng, không kèm eBPF.
 Trống Đồng phát hành theo GPL-3.0-or-later và dùng BronzeCore theo
 Apache-2.0. Meson cài văn bản giấy phép cho mọi bản phát hành qua
 `share/trongdong/licenses/`; không cần copy riêng trong recipe từng distro.
+
+Gói Linux kèm layout Wayland **Trống Đồng (trongdong_us)** dạng extension
+XKB trong thư mục `xkeyboard-config.d/trongdong`. Cài gói không đổi layout
+đang dùng. Máy có libxkbcommon 1.13+ và xkeyboard-config 2.45+ có thể chọn
+layout này qua trình cấu hình đọc XKB registry. Với bản XKB cũ hơn, có thể
+đăng ký một layout riêng cho user:
+`td-keymap install us --name trongdong_us_local`.
+
+Dữ liệu US đi kèm gói sinh từ xkeyboard-config 2.49; giấy phép nguồn nằm cùng extension.
+Để tạo lại dữ liệu trên máy build có XKB:
+`sh packaging/linux/regenerate-us-keymap.sh build/src/auto-keymap/td-keymap`.

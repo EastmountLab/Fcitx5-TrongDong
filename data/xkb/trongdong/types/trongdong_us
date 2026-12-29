@@ -1,0 +1,131 @@
+default xkb_types "basic" {
+	virtual_modifiers NumLock,Alt,LevelThree,Super,LevelFive,Meta,Hyper=0x4000,ScrollLock=0x8000;
+
+	type "ONE_LEVEL" {
+		modifiers= none;
+		level_name[1]= "Any";
+	};
+	type "TWO_LEVEL" {
+		modifiers= Shift;
+		map[Shift]= 2;
+		level_name[1]= "Base";
+		level_name[2]= "Shift";
+	};
+	type "ALPHABETIC" {
+		modifiers= Shift+Lock;
+		map[Shift]= 2;
+		map[Lock]= 2;
+		level_name[1]= "Base";
+		level_name[2]= "Caps";
+	};
+	type "PC_ALT_LEVEL2" {
+		modifiers= Alt;
+		map[Alt]= 2;
+		level_name[1]= "Base";
+		level_name[2]= "Alt";
+	};
+	type "PC_SHIFT_SUPER_LEVEL2" {
+		modifiers= Shift+Super;
+		map[Shift+Super]= 2;
+		map[Shift]= 1;
+		preserve[Shift]= Shift;
+		map[Super]= 1;
+		preserve[Super]= Super;
+		level_name[1]= "Base";
+		level_name[2]= "Super";
+	};
+	type "PC_CONTROL_LEVEL2" {
+		modifiers= Control;
+		map[Control]= 2;
+		level_name[1]= "Base";
+		level_name[2]= "Control";
+	};
+	type "PC_CONTROL_SUPER_LEVEL2" {
+		modifiers= Control+Super;
+		map[Control+Super]= 2;
+		map[Control]= 1;
+		preserve[Control]= Control;
+		map[Super]= 1;
+		preserve[Super]= Super;
+		level_name[1]= "Base";
+		level_name[2]= "Control + Super";
+	};
+	type "CTRL+ALT" {
+		modifiers= Shift+Control+Alt+LevelThree;
+		map[Shift]= 2;
+		preserve[Shift]= Shift;
+		map[LevelThree]= 3;
+		map[Shift+LevelThree]= 4;
+		preserve[Shift+LevelThree]= Shift;
+		map[Control]= 1;
+		preserve[Control]= Control;
+		map[Shift+Control]= 2;
+		preserve[Shift+Control]= Shift+Control;
+		map[Control+LevelThree]= 3;
+		preserve[Control+LevelThree]= Control;
+		map[Shift+Control+LevelThree]= 4;
+		preserve[Shift+Control+LevelThree]= Shift+Control;
+		map[Alt]= 1;
+		preserve[Alt]= Alt;
+		map[Shift+Alt]= 2;
+		preserve[Shift+Alt]= Shift+Alt;
+		map[Alt+LevelThree]= 3;
+		preserve[Alt+LevelThree]= Alt;
+		map[Shift+Alt+LevelThree]= 4;
+		preserve[Shift+Alt+LevelThree]= Shift+Alt;
+		map[Control+Alt]= 5;
+		map[Shift+Control+Alt]= 2;
+		preserve[Shift+Control+Alt]= Shift+Control+Alt;
+		map[Control+Alt+LevelThree]= 3;
+		preserve[Control+Alt+LevelThree]= Control+Alt;
+		map[Shift+Control+Alt+LevelThree]= 4;
+		preserve[Shift+Control+Alt+LevelThree]= Shift+Control+Alt;
+		level_name[1]= "Base";
+		level_name[2]= "Shift";
+		level_name[3]= "AltGr";
+		level_name[4]= "Shift AltGr";
+		level_name[5]= "Ctrl+Alt";
+	};
+	type "FOUR_LEVEL" {
+		modifiers= Shift+LevelThree;
+		map[Shift]= 2;
+		map[LevelThree]= 3;
+		map[Shift+LevelThree]= 4;
+		level_name[1]= "Base";
+		level_name[2]= "Shift";
+		level_name[3]= "AltGr";
+		level_name[4]= "Shift AltGr";
+	};
+	type "KEYPAD" {
+		modifiers= NumLock;
+		map[NumLock]= 2;
+		level_name[1]= "Base";
+		level_name[2]= "Number";
+	};
+ type "TD_AUTO_12" { modifiers=Shift+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; };
+ type "TD_AUTO_15" { modifiers=Shift+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Mod3+Mod5]= 1; map[Shift+Mod3+Mod5]= 2; };
+ type "TD_AUTO_16" { modifiers=Shift+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; };
+ type "TD_AUTO_17" { modifiers=Shift+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Mod5]= 1; map[Shift+Mod5]= 2; map[Mod3+Mod5]= 1; map[Shift+Mod3+Mod5]= 2; };
+ type "TD_AUTO_18" { modifiers=Shift+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; };
+ type "TD_AUTO_19" { modifiers=Shift+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; };
+ type "TD_AUTO_24" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_25" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_26" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_27" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_28" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_29" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_30" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_31" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_32" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_33" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_38" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_39" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_40" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_44" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_45" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 1; map[Shift+Mod3+Mod5]= 2; map[Lock+Mod3+Mod5]= 2; map[Shift+Lock+Mod3+Mod5]= 1; };
+ type "TD_AUTO_46" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_52" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 7; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 7; map[Shift+Lock+Mod3+Mod5]= 8; };
+ type "TD_AUTO_53" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 4; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 4; map[Mod5]= 5; map[Shift+Mod5]= 6; map[Lock+Mod5]= 5; map[Shift+Lock+Mod5]= 6; map[Mod3+Mod5]= 1; map[Shift+Mod3+Mod5]= 2; map[Lock+Mod3+Mod5]= 2; map[Shift+Lock+Mod3+Mod5]= 1; };
+ type "TD_AUTO_57" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 2; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 1; map[Mod5]= 4; map[Shift+Mod5]= 2; map[Lock+Mod5]= 4; map[Shift+Lock+Mod5]= 1; map[Mod3+Mod5]= 1; map[Shift+Mod3+Mod5]= 2; map[Lock+Mod3+Mod5]= 2; map[Shift+Lock+Mod3+Mod5]= 1; };
+ type "TD_AUTO_58" { modifiers=Shift+Lock+Mod3+Mod5; map[none]= 1; map[Shift]= 2; map[Lock]= 2; map[Shift+Lock]= 1; map[Mod3]= 3; map[Shift+Mod3]= 6; map[Lock+Mod3]= 3; map[Shift+Lock+Mod3]= 6; map[Mod5]= 4; map[Shift+Mod5]= 7; map[Lock+Mod5]= 4; map[Shift+Lock+Mod5]= 7; map[Mod3+Mod5]= 5; map[Shift+Mod3+Mod5]= 8; map[Lock+Mod3+Mod5]= 5; map[Shift+Lock+Mod3+Mod5]= 8; };
+};

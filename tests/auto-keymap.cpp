@@ -2,9 +2,10 @@
  * SPDX-FileCopyrightText: 2026 Kazoku <k4zoku@disr.it>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-#include "auto-keymap.hpp"
+#include "auto-keymap/auto-keymap.hpp"
 #include "ebpf/keymap-c.h"
-#include "ebpf/unicode-table.h"
+#include "wayland-keymap-monitor.hpp"
+#include "auto-keymap/unicode-table.h"
 #include <xkbcommon/xkbcommon.h>
 
 #include <cstdlib>
@@ -27,6 +28,13 @@ static std::string stock(const char* layout, const char* variant) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string_view(argv[1]) == "--stock") {
+        const auto map = stock(argv[2], argv[3]);
+        if (map.empty())
+            return 77;
+        std::cout << map;
+        return !std::cout;
+    }
     if (argc == 5 && std::string_view(argv[1]) == "--dump") {
         const auto map = td::buildAutoKeymap(stock(argv[2], argv[3]));
         if (map.keys.size() != TD_EBPF_UNICODE_COUNT)

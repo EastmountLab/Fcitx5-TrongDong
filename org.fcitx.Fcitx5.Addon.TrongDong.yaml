@@ -28,6 +28,7 @@ modules:
       - -Dfcitx5=enabled
       - -Ddictionary_gui=enabled
       - -Debpf=disabled
+      - -Dsystem_xkb=false
       - -Dbundled_utf8proc=true
     sources:
       - type: dir
@@ -41,7 +42,6 @@ modules:
           - build-android-test
           - android
           - stage
-          - src/ebpf
           - subprojects/bronzecore
           - subprojects/packagecache
           - subprojects/utf8proc

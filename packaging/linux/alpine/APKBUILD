@@ -54,6 +54,8 @@ package() {
 	DESTDIR="$pkgdir" meson install -C build --no-rebuild
 
 	test -x "$pkgdir/usr/bin/trongdongd"
+	test -x "$pkgdir/usr/bin/td-keymap"
+	test -s "$pkgdir/usr/share/xkeyboard-config.d/trongdong/rules/evdev.xml"
 	test -s "$pkgdir/usr/lib/trongdong/trongdong-observer.bpf.o"
 	test -s "$pkgdir/usr/lib/fcitx5/qt6/libtrongdong-dictionary.so"
 

@@ -97,7 +97,7 @@ jobs:
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 ca-certificates build-essential ccache git meson ninja-build cmake pkgconf debhelper \
                 fcitx5 libfcitx5core-dev libfcitx5-qt6-dev qt6-base-dev \
-                libutf8proc-dev libxkbcommon-dev libwayland-dev \
+                libutf8proc-dev libxkbcommon-dev libxkbregistry-dev libwayland-dev \
                 clang libbpf-dev libxcb1-dev libxcb-xinput-dev libxcb-xtest0-dev dpkg-dev libcap2-bin
               export CC="ccache cc" CXX="ccache c++"
               export CCACHE_DIR=/ccache CCACHE_BASEDIR=/work CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=256M

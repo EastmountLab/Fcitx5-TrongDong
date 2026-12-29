@@ -1,0 +1,562 @@
+default xkb_symbols "basic" {
+	name[1]="English (US)";
+
+	replace key <ESC> {	[ 0xff1b ] };
+	replace key <AE01> {	[ 0x31, 0x21 ] };
+	replace key <AE02> {	[ 0x32, 0x40 ] };
+	replace key <AE03> { type="TD_AUTO_12", repeat=yes, [ 3, numbersign, ecircumflexgrave, Ecircumflexgrave, ecircumflexacute, Ecircumflexacute, ecircumflexbelowdot, Ecircumflexbelowdot ] };
+	replace key <AE04> {	[ 0x34, 0x24 ] };
+	replace key <AE05> {	[ 0x35, 0x25 ] };
+	replace key <AE06> { type="TD_AUTO_15", repeat=yes, [ 6, asciicircum, ytilde, Ytilde, ybelowdot, Ybelowdot ] };
+	replace key <AE07> { type="TD_AUTO_16", repeat=yes, [ 7, ampersand, ubelowdot, Ubelowdot, uhorn, Uhorn, uhornhook, Uhornhook ] };
+	replace key <AE08> { type="TD_AUTO_17", repeat=yes, [ 8, asterisk, uhornbelowdot, Uhornbelowdot ] };
+	replace key <AE09> { type="TD_AUTO_18", repeat=yes, [ 9, parenleft, ocircumflexgrave, Ocircumflexgrave, ocircumflexacute, Ocircumflexacute, ocircumflexbelowdot, Ocircumflexbelowdot ] };
+	replace key <AE10> { type="TD_AUTO_19", repeat=yes, [ 0, parenright, ohorngrave, Ohorngrave, ohornacute, Ohornacute, ohornbelowdot, Ohornbelowdot ] };
+	replace key <AE11> {	[ 0x2d, 0x5f ] };
+	replace key <AE12> {	[ 0x3d, 0x2b ] };
+	replace key <BKSP> {	[ 0xff08, 0xff08 ] };
+	replace key <TAB> {	[ 0xff09, 0xfe20 ] };
+	replace key <AD01> { type="TD_AUTO_24", repeat=yes, [ q, Q, abrevegrave, Abrevegrave, abreveacute, Abreveacute, abrevebelowdot, Abrevebelowdot ] };
+	replace key <AD02> { type="TD_AUTO_25", repeat=yes, [ w, W, acircumflexgrave, Acircumflexgrave, acircumflexacute, Acircumflexacute, acircumflexhook, Acircumflexhook ] };
+	replace key <AD03> { type="TD_AUTO_26", repeat=yes, [ e, E, egrave, Egrave, eacute, Eacute, ehook, Ehook ] };
+	replace key <AD04> { type="TD_AUTO_27", repeat=yes, [ r, R, etilde, Etilde, ebelowdot, Ebelowdot, ecircumflex, Ecircumflex ] };
+	replace key <AD05> { type="TD_AUTO_28", repeat=yes, [ t, T, ygrave, Ygrave, yacute, Yacute, yhook, Yhook ] };
+	replace key <AD06> { type="TD_AUTO_29", repeat=yes, [ y, Y, uacute, Uacute, uhook, Uhook, utilde, Utilde ] };
+	replace key <AD07> { type="TD_AUTO_30", repeat=yes, [ u, U, itilde, Itilde, ibelowdot, Ibelowdot, ugrave, Ugrave ] };
+	replace key <AD08> { type="TD_AUTO_31", repeat=yes, [ i, I, igrave, Igrave, iacute, Iacute, ihook, Ihook ] };
+	replace key <AD09> { type="TD_AUTO_32", repeat=yes, [ o, O, ograve, Ograve, oacute, Oacute, ohook, Ohook ] };
+	replace key <AD10> { type="TD_AUTO_33", repeat=yes, [ p, P, otilde, Otilde, obelowdot, Obelowdot, ocircumflex, Ocircumflex ] };
+	replace key <AD11> {	[ 0x5b, 0x7b ] };
+	replace key <AD12> {	[ 0x5d, 0x7d ] };
+	replace key <RTRN> {	[ 0xff0d ] };
+	replace key <LCTL> {	[ 0xffe3 ] };
+	replace key <AC01> { type="TD_AUTO_38", repeat=yes, [ a, A, agrave, Agrave, aacute, Aacute, ahook, Ahook ] };
+	replace key <AC02> { type="TD_AUTO_39", repeat=yes, [ s, S, atilde, Atilde, abelowdot, Abelowdot, abreve, Abreve ] };
+	replace key <AC03> { type="TD_AUTO_40", repeat=yes, [ d, D, ecircumflexhook, Ecircumflexhook, ecircumflextilde, Ecircumflextilde, dstroke, Dstroke ] };
+	replace key <AC04> {	[ 0x66, 0x46 ] };
+	replace key <AC05> {	[ 0x67, 0x47 ] };
+	replace key <AC06> {	[ 0x68, 0x48 ] };
+	replace key <AC07> { type="TD_AUTO_44", repeat=yes, [ j, J, uhorngrave, Uhorngrave, uhornacute, Uhornacute, uhorntilde, Uhorntilde ] };
+	replace key <AC08> { type="TD_AUTO_45", repeat=yes, [ k, K, ohornhook, Ohornhook, ohorntilde, Ohorntilde ] };
+	replace key <AC09> { type="TD_AUTO_46", repeat=yes, [ l, L, ocircumflexhook, Ocircumflexhook, ocircumflextilde, Ocircumflextilde, ohorn, Ohorn ] };
+	replace key <AC10> {	[ 0x3b, 0x3a ] };
+	replace key <AC11> {	[ 0x27, 0x22 ] };
+	replace key <TLDE> {	[ 0x60, 0x7e ] };
+	replace key <LFSH> {	[ 0xffe1 ] };
+	replace key <BKSL> {	[ 0x5c, 0x7c ] };
+	replace key <AB01> { type="TD_AUTO_52", repeat=yes, [ z, Z, abrevehook, Abrevehook, abrevetilde, Abrevetilde, acircumflex, Acircumflex ] };
+	replace key <AB02> { type="TD_AUTO_53", repeat=yes, [ x, X, acircumflextilde, Acircumflextilde, acircumflexbelowdot, Acircumflexbelowdot ] };
+	replace key <AB03> {	[ 0x63, 0x43 ] };
+	replace key <AB04> {	[ 0x76, 0x56 ] };
+	replace key <AB05> {	[ 0x62, 0x42 ] };
+	replace key <AB06> { type="TD_AUTO_57", repeat=yes, [ n, N, U0306, U031B ] };
+	replace key <AB07> { type="TD_AUTO_58", repeat=yes, [ m, M, combining_grave, combining_acute, combining_hook, combining_tilde, combining_belowdot, U0302 ] };
+	replace key <AB08> {	[ 0x2c, 0x3c ] };
+	replace key <AB09> {	[ 0x2e, 0x3e ] };
+	replace key <AB10> {	[ 0x2f, 0x3f ] };
+	replace key <RTSH> {	[ 0xffe2 ] };
+	replace key <KPMU> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffaa, 0xffaa, 0xffaa, 0xffaa, 0x1008fe21 ]
+	};
+	replace key <LALT> {	[ 0xffe9 ] };
+	replace key <SPCE> {	[ 0x20 ] };
+	replace key <CAPS> {	[ 0xffe5 ] };
+	replace key <FK01> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffbe, 0xffbe, 0xffbe, 0xffbe, 0x1008fe01 ]
+	};
+	replace key <FK02> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffbf, 0xffbf, 0xffbf, 0xffbf, 0x1008fe02 ]
+	};
+	replace key <FK03> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0x1008fe03 ]
+	};
+	replace key <FK04> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc1, 0xffc1, 0xffc1, 0xffc1, 0x1008fe04 ]
+	};
+	replace key <FK05> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc2, 0xffc2, 0xffc2, 0xffc2, 0x1008fe05 ]
+	};
+	replace key <FK06> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc3, 0xffc3, 0xffc3, 0xffc3, 0x1008fe06 ]
+	};
+	replace key <FK07> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc4, 0xffc4, 0xffc4, 0xffc4, 0x1008fe07 ]
+	};
+	replace key <FK08> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc5, 0xffc5, 0xffc5, 0xffc5, 0x1008fe08 ]
+	};
+	replace key <FK09> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc6, 0xffc6, 0xffc6, 0xffc6, 0x1008fe09 ]
+	};
+	replace key <FK10> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc7, 0xffc7, 0xffc7, 0xffc7, 0x1008fe0a ]
+	};
+	replace key <NMLK> {	[ 0xff7f ] };
+	replace key <SCLK> {	[ 0xff14 ] };
+	replace key <KP7> {	[ 0xff95, 0xffb7 ] };
+	replace key <KP8> {	[ 0xff97, 0xffb8 ] };
+	replace key <KP9> {	[ 0xff9a, 0xffb9 ] };
+	replace key <KPSU> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffad, 0xffad, 0xffad, 0xffad, 0x1008fe23 ]
+	};
+	replace key <KP4> {	[ 0xff96, 0xffb4 ] };
+	replace key <KP5> {	[ 0xff9d, 0xffb5 ] };
+	replace key <KP6> {	[ 0xff98, 0xffb6 ] };
+	replace key <KPAD> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffab, 0xffab, 0xffab, 0xffab, 0x1008fe22 ]
+	};
+	replace key <KP1> {	[ 0xff9c, 0xffb1 ] };
+	replace key <KP2> {	[ 0xff99, 0xffb2 ] };
+	replace key <KP3> {	[ 0xff9b, 0xffb3 ] };
+	replace key <KP0> {	[ 0xff9e, 0xffb0 ] };
+	replace key <KPDL> {	[ 0xff9f, 0xffae ] };
+	replace key <LVL3> {	[ 0xfe03 ] };
+	replace key <ZEHA> {
+		type= "PC_CONTROL_SUPER_LEVEL2",
+		symbols[1]= [ 0xffd5, 0x1008ffa9 ]
+	};
+	replace key <LSGT> {	[ 0x3c, 0x3e, 0x7c, 0xa6 ] };
+	replace key <FK11> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc8, 0xffc8, 0xffc8, 0xffc8, 0x1008fe0b ]
+	};
+	replace key <FK12> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffc9, 0xffc9, 0xffc9, 0xffc9, 0x1008fe0c ]
+	};
+	replace key <KATA> {	[ 0xff26 ] };
+	replace key <HIRA> {	[ 0xff25 ] };
+	replace key <HENK> {	[ 0xff23 ] };
+	replace key <HKTG> {	[ 0xff27 ] };
+	replace key <MUHE> {	[ 0xff22 ] };
+	replace key <KPEN> {	[ 0xff8d ] };
+	replace key <RCTL> {	[ 0xffe4 ] };
+	replace key <KPDV> {
+		type= "CTRL+ALT",
+		symbols[1]= [ 0xffaf, 0xffaf, 0xffaf, 0xffaf, 0x1008fe20 ]
+	};
+	replace key <PRSC> {
+		type= "PC_ALT_LEVEL2",
+		symbols[1]= [ 0xff61, 0xff15 ]
+	};
+	replace key <RALT> {	[ 0xffea ] };
+	replace key <LNFD> {	[ 0xff0a ] };
+	replace key <HOME> {	[ 0xff50 ] };
+	replace key <UP> {	[ 0xff52 ] };
+	replace key <PGUP> {	[ 0xff55 ] };
+	replace key <LEFT> {	[ 0xff51 ] };
+	replace key <RGHT> {	[ 0xff53 ] };
+	replace key <END> {	[ 0xff57 ] };
+	replace key <DOWN> {	[ 0xff54 ] };
+	replace key <PGDN> {	[ 0xff56 ] };
+	replace key <INS> {	[ 0xff63 ] };
+	replace key <DELE> {	[ 0xffff ] };
+	replace key <MUTE> {	[ 0x1008ff12 ] };
+	replace key <VOL-> {	[ 0x1008ff11 ] };
+	replace key <VOL+> {	[ 0x1008ff13 ] };
+	replace key <POWR> {	[ 0x1008ff2a ] };
+	replace key <KPEQ> {	[ 0xffbd ] };
+	replace key <I126> {	[ 0xb1 ] };
+	replace key <PAUS> {
+		type= "PC_CONTROL_LEVEL2",
+		symbols[1]= [ 0xff13, 0xff6b ]
+	};
+	replace key <I128> {	[ 0x1008ff4a ] };
+	replace key <I129> {	[ 0xffae, 0xffae ] };
+	replace key <HNGL> {	[ 0xff31 ] };
+	replace key <HJCV> {	[ 0xff34 ] };
+	replace key <LWIN> {	[ 0xffeb ] };
+	replace key <RWIN> {	[ 0xffec ] };
+	replace key <COMP> {	[ 0xff67 ] };
+	replace key <STOP> {	[ 0xff69 ] };
+	replace key <AGAI> {	[ 0xff66 ] };
+	replace key <PROP> {	[ 0x1005ff70 ] };
+	replace key <UNDO> {	[ 0xff65 ] };
+	replace key <FRNT> {	[ 0x1005ff71 ] };
+	replace key <COPY> {	[ 0x1008ff57 ] };
+	replace key <OPEN> {	[ 0x1008ff6b ] };
+	replace key <PAST> {	[ 0x1008ff6d ] };
+	replace key <FIND> {	[ 0xff68 ] };
+	replace key <CUT> {	[ 0x1008ff58 ] };
+	replace key <HELP> {	[ 0xff6a ] };
+	replace key <I147> {	[ 0x1008ff65 ] };
+	replace key <I148> {	[ 0x1008ff1d ] };
+	replace key <I150> {	[ 0x1008ff2f ] };
+	replace key <I151> {	[ 0x1008ff2b ] };
+	replace key <I152> {	[ 0x1008ff5d ] };
+	replace key <I153> {	[ 0x1008ff7b ] };
+	replace key <I155> {	[ 0x1008ff8a ] };
+	replace key <I156> {	[ 0x1008ff41 ] };
+	replace key <I157> {	[ 0x1008ff42 ] };
+	replace key <I158> {	[ 0x1008ff2e ] };
+	replace key <I159> {	[ 0x1008ff5a ] };
+	replace key <I160> {	[ 0x1008ff2d ] };
+	replace key <I161> {	[ 0x1008ff74 ] };
+	replace key <I162> {	[ 0x1008ff7f ] };
+	replace key <I163> {	[ 0x1008ff19 ] };
+	replace key <I164> {	[ 0x1008ff30 ] };
+	replace key <I165> {	[ 0x1008ff33 ] };
+	replace key <I166> {	[ 0x1008ff26 ] };
+	replace key <I167> {	[ 0x1008ff27 ] };
+	replace key <I169> {	[ 0x1008ff2c ] };
+	replace key <I170> {	[ 0x1008ff2c ] };
+	replace key <I171> {	[ 0x1008ff17 ] };
+	replace key <I172> {	[ 0x1008ff14, 0x1008ff31 ] };
+	replace key <I173> {	[ 0x1008ff16 ] };
+	replace key <I174> {	[ 0x1008ff15, 0x1008ff2c ] };
+	replace key <I175> {	[ 0x1008ff1c ] };
+	replace key <I176> {	[ 0x1008ff3e ] };
+	replace key <I177> {	[ 0x1008ff6e ] };
+	replace key <I179> {	[ 0x1008ff81 ] };
+	replace key <I180> {	[ 0x1008ff18 ] };
+	replace key <I181> {	[ 0x1008ff73 ] };
+	replace key <I182> {	[ 0x1008ff56 ] };
+	replace key <I185> {	[ 0x1008ff78 ] };
+	replace key <I186> {	[ 0x1008ff79 ] };
+	replace key <I187> {	[ 0x28 ] };
+	replace key <I188> {	[ 0x29 ] };
+	replace key <I189> {	[ 0x1008ff68 ] };
+	replace key <I190> {	[ 0xff66 ] };
+	replace key <FK13> {	[ 0x1008ff81 ] };
+	replace key <FK14> {	[ 0x1008ff45 ] };
+	replace key <FK15> {	[ 0x1008ff46 ] };
+	replace key <FK16> {	[ 0x1008ff47 ] };
+	replace key <FK17> {	[ 0x1008ff48 ] };
+	replace key <FK18> {	[ 0x1008ff49 ] };
+	replace key <FK19> {	[ 0xffd0 ] };
+	replace key <FK20> {	[ 0x1008ffb2 ] };
+	replace key <FK21> {	[ 0x1008ffa9 ] };
+	replace key <FK22> {	[ 0x1008ffb0 ] };
+	replace key <FK23> {
+		type= "PC_SHIFT_SUPER_LEVEL2",
+		symbols[1]= [ 0x1008ffb1, 0x10081247 ]
+	};
+	replace key <FK24> {
+		type= "PC_CONTROL_SUPER_LEVEL2",
+		symbols[1]= [ 0xffd5, 0x1008ffa9 ]
+	};
+	replace key <LVL5> {	[ 0xfe11 ] };
+	replace key <ALT> {	[ VoidSymbol, 0xffe9 ] };
+	replace key <META> {	[ VoidSymbol, 0xffe7 ] };
+	replace key <SUPR> {	[ VoidSymbol, 0xffeb ] };
+	replace key <HYPR> {	[ VoidSymbol, 0xffed ] };
+	replace key <I208> {	[ 0x1008ff14 ] };
+	replace key <I209> {	[ 0x1008ff31 ] };
+	replace key <I210> {	[ 0x1008ff43 ] };
+	replace key <I211> {	[ 0x1008ff44 ] };
+	replace key <I212> {	[ 0x1008ff4b ] };
+	replace key <I213> {	[ 0x1008ffa7 ] };
+	replace key <I214> {	[ 0x1008ff56 ] };
+	replace key <I215> {	[ 0x1008ff14 ] };
+	replace key <I216> {	[ 0x1008ff97 ] };
+	replace key <I217> {	[ 0x100810d1 ] };
+	replace key <I218> {	[ 0xff61 ] };
+	replace key <I220> {	[ 0x1008ff8f ] };
+	replace key <I221> {	[ 0x1008ffb6 ] };
+	replace key <I223> {	[ 0x1008ff19 ] };
+	replace key <I224> {	[ 0x1008ff8e ] };
+	replace key <I225> {	[ 0x1008ff1b ] };
+	replace key <I226> {	[ 0x1008ff5f ] };
+	replace key <I227> {	[ 0x1008ff3c ] };
+	replace key <I228> {	[ 0x1008ff5e ] };
+	replace key <I229> {	[ 0x1008ff36 ] };
+	replace key <I231> {	[ 0xff69 ] };
+	replace key <I232> {	[ 0x1008ff03 ] };
+	replace key <I233> {	[ 0x1008ff02 ] };
+	replace key <I234> {	[ 0x1008ff32 ] };
+	replace key <I235> {	[ 0x1008ff59 ] };
+	replace key <I236> {	[ 0x1008ff04 ] };
+	replace key <I237> {	[ 0x1008ff06 ] };
+	replace key <I238> {	[ 0x1008ff05 ] };
+	replace key <I239> {	[ 0x1008ff7b ] };
+	replace key <I240> {	[ 0x1008ff72 ] };
+	replace key <I241> {	[ 0x1008ff90 ] };
+	replace key <I242> {	[ 0x1008ff77 ] };
+	replace key <I243> {	[ 0x1008ff5b ] };
+	replace key <I244> {	[ 0x1008ff93 ] };
+	replace key <I245> {	[ 0x1008ff94 ] };
+	replace key <I246> {	[ 0x1008ff95 ] };
+	replace key <I247> {	[ 0x1008ff96 ] };
+	replace key <I249> {	[ 0x1008fe22 ] };
+	replace key <I250> {	[ 0x1008fe23 ] };
+	replace key <I251> {	[ 0x1008ff07 ] };
+	replace key <I252> {	[ 0x100810f4 ] };
+	replace key <I253> {	[ 0x100810f5 ] };
+	replace key <I254> {	[ 0x1008ffb4 ] };
+	replace key <I255> {	[ 0x1008ffb5 ] };
+	replace key <I256> {	[ 0x1008ffb2 ] };
+	replace key <I360> {	[ 0x10081160 ] };
+	replace key <I361> {	[ 0x1008ffa0 ] };
+	replace key <I362> {	[ 0x10081162 ] };
+	replace key <I363> {	[ 0x1008ff55 ] };
+	replace key <I365> {	[ 0x1008ff6c ] };
+	replace key <I366> {	[ 0x10081166 ] };
+	replace key <I367> {	[ 0x1008ff9f ] };
+	replace key <I368> {	[ 0x10081168 ] };
+	replace key <I370> {	[ 0x1008116a ] };
+	replace key <I371> {	[ 0x10081270 ] };
+	replace key <I372> {	[ 0x1008ff30 ] };
+	replace key <I373> {	[ 0x1008116a ] };
+	replace key <I374> {	[ 0x1008116e ] };
+	replace key <I376> {	[ 0x10081170 ] };
+	replace key <I377> {	[ 0x10081171 ] };
+	replace key <I378> {	[ 0x1008ff9a ] };
+	replace key <I379> {	[ 0x1008ff9c ] };
+	replace key <I380> {	[ 0x1008ffb8 ] };
+	replace key <I381> {	[ 0x10081175 ] };
+	replace key <I382> {	[ 0x1008ffb3 ] };
+	replace key <I383> {	[ 0x10081177 ] };
+	replace key <I384> {	[ 0x10081178 ] };
+	replace key <I385> {	[ 0x10081179 ] };
+	replace key <I386> {	[ 0x1008117a ] };
+	replace key <I387> {	[ 0x1008117b ] };
+	replace key <I388> {	[ 0x1008117c ] };
+	replace key <I389> {	[ 0x1008117d ] };
+	replace key <I391> {	[ 0x1008ff53 ] };
+	replace key <I392> {	[ 0x10081180 ] };
+	replace key <I393> {	[ 0x10081181 ] };
+	replace key <I394> {	[ 0x10081182 ] };
+	replace key <I395> {	[ 0x10081183 ] };
+	replace key <I396> {	[ 0x10081184 ] };
+	replace key <I397> {	[ 0x10081185 ] };
+	replace key <I398> {	[ 0x10081186 ] };
+	replace key <I400> {	[ 0x10081188 ] };
+	replace key <I401> {	[ 0x1008ff87 ] };
+	replace key <I404> {	[ 0x1008ff1e ] };
+	replace key <I405> {	[ 0x1008ff20 ] };
+	replace key <I406> {	[ 0x1008ffa3 ] };
+	replace key <I407> {	[ 0x1008ffa4 ] };
+	replace key <I408> {	[ 0x1008ffa5 ] };
+	replace key <I409> {	[ 0x1008ffa6 ] };
+	replace key <I410> {	[ 0x10081192 ] };
+	replace key <I411> {	[ 0x10081193 ] };
+	replace key <I417> {	[ 0x10081199 ] };
+	replace key <I418> {	[ 0x1008ff99 ] };
+	replace key <I419> {	[ 0x1008119b ] };
+	replace key <I421> {	[ 0x1008119d ] };
+	replace key <I424> {	[ 0x100811a0 ] };
+	replace key <I425> {	[ 0x1008ff5e ] };
+	replace key <I426> {	[ 0x1008ff8b ] };
+	replace key <I427> {	[ 0x1008ff8c ] };
+	replace key <I428> {	[ 0x100811a4 ] };
+	replace key <I429> {	[ 0x1008ff89 ] };
+	replace key <I430> {	[ 0x100811a6 ] };
+	replace key <I431> {	[ 0x1008ff5c ] };
+	replace key <I432> {	[ 0x100811a8 ] };
+	replace key <I433> {	[ 0x100811a9 ] };
+	replace key <I434> {	[ 0x100811aa ] };
+	replace key <I435> {	[ 0x1008ff69 ] };
+	replace key <I436> {	[ 0x100811ac ] };
+	replace key <I437> {	[ 0x100811ad ] };
+	replace key <I438> {	[ 0x1008ff8e ] };
+	replace key <I439> {	[ 0x100811af ] };
+	replace key <I440> {	[ 0x100811b0 ] };
+	replace key <I441> {	[ 0x1008ff61 ] };
+	replace key <I442> {	[ 0x24 ] };
+	replace key <I443> {	[ 0x20ac ] };
+	replace key <I444> {	[ 0x1008ff9d ] };
+	replace key <I445> {	[ 0x1008ff9e ] };
+	replace key <I446> {	[ 0x100811b6 ] };
+	replace key <I447> {	[ 0x100811b7 ] };
+	replace key <I448> {	[ 0x100811b8 ] };
+	replace key <I449> {	[ 0x100811b9 ] };
+	replace key <I450> {	[ 0x100811ba ] };
+	replace key <I452> {	[ 0x100811bc ] };
+	replace key <I453> {	[ 0x100811bd ] };
+	replace key <I454> {	[ 0x100811be ] };
+	replace key <I455> {	[ 0x100811bf ] };
+	replace key <I472> {	[ 0x100811d0 ] };
+	replace key <I473> {	[ 0x100811d1 ] };
+	replace key <I474> {	[ 0x100811d2 ] };
+	replace key <I475> {	[ 0x100811d3 ] };
+	replace key <I476> {	[ 0x100811d4 ] };
+	replace key <I477> {	[ 0x100811d5 ] };
+	replace key <I478> {	[ 0x100811d6 ] };
+	replace key <I479> {	[ 0x100811d7 ] };
+	replace key <I480> {	[ 0x100811d8 ] };
+	replace key <I481> {	[ 0x100811d9 ] };
+	replace key <I482> {	[ 0x100811da ] };
+	replace key <I483> {	[ 0x100811db ] };
+	replace key <I484> {	[ 0x100811dc ] };
+	replace key <I485> {	[ 0x100811dd ] };
+	replace key <I486> {	[ 0x100811de ] };
+	replace key <I487> {	[ 0x100811df ] };
+	replace key <I488> {	[ 0x100811e0 ] };
+	replace key <I489> {	[ 0x100811e1 ] };
+	replace key <I490> {	[ 0x100811e2 ] };
+	replace key <I491> {	[ 0x100811e3 ] };
+	replace key <I492> {	[ 0x100811e4 ] };
+	replace key <I493> {	[ 0x100811e5 ] };
+	replace key <I505> {	[ 0xfff1 ] };
+	replace key <I506> {	[ 0xfff2 ] };
+	replace key <I507> {	[ 0xfff3 ] };
+	replace key <I508> {	[ 0xfff4 ] };
+	replace key <I509> {	[ 0xfff5 ] };
+	replace key <I510> {	[ 0xfff6 ] };
+	replace key <I511> {	[ 0xfff7 ] };
+	replace key <I512> {	[ 0xfff8 ] };
+	replace key <I513> {	[ 0xfff9 ] };
+	replace key <I514> {	[ 0xfff1 ] };
+	replace key <I520> {	[ 0x10081200 ] };
+	replace key <I521> {	[ 0x10081201 ] };
+	replace key <I522> {	[ 0x10081202 ] };
+	replace key <I523> {	[ 0x10081203 ] };
+	replace key <I524> {	[ 0x10081204 ] };
+	replace key <I525> {	[ 0x10081205 ] };
+	replace key <I526> {	[ 0x10081206 ] };
+	replace key <I527> {	[ 0x10081207 ] };
+	replace key <I528> {	[ 0x10081208 ] };
+	replace key <I529> {	[ 0x10081209 ] };
+	replace key <I530> {	[ 0x1008120a ] };
+	replace key <I531> {	[ 0x1008120b ] };
+	replace key <I532> {	[ 0x1008120c ] };
+	replace key <I533> {	[ 0x1008120d ] };
+	replace key <I534> {	[ 0x1008120e ] };
+	replace key <I535> {	[ 0x1008120f ] };
+	replace key <I536> {	[ 0x10081210 ] };
+	replace key <I537> {	[ 0x10081211 ] };
+	replace key <I538> {	[ 0x1008ffa9 ] };
+	replace key <I539> {	[ 0x1008ffb0 ] };
+	replace key <I540> {	[ 0x1008ffb1 ] };
+	replace key <I541> {	[ 0x10081215 ] };
+	replace key <I542> {	[ 0x10081216 ] };
+	replace key <I543> {	[ 0x10081217 ] };
+	replace key <I544> {	[ 0x10081218 ] };
+	replace key <I545> {	[ 0x10081219 ] };
+	replace key <I546> {	[ 0x1008121a ] };
+	replace key <I547> {	[ 0x1008121b ] };
+	replace key <I548> {	[ 0x1008121c ] };
+	replace key <I549> {	[ 0x1008121d ] };
+	replace key <I550> {	[ 0x1008121e ] };
+	replace key <I568> {	[ 0x10081230 ] };
+	replace key <I569> {	[ 0x1008ffb7 ] };
+	replace key <I570> {	[ 0x10081232 ] };
+	replace key <I584> {	[ 0x10081240 ] };
+	replace key <I585> {	[ 0x10081241 ] };
+	replace key <I586> {	[ 0x10081242 ] };
+	replace key <I587> {	[ 0x10081243 ] };
+	replace key <I588> {	[ 0x10081244 ] };
+	replace key <I589> {	[ 0x10081245 ] };
+	replace key <I590> {	[ 0x10081246 ] };
+	replace key <I591> {	[ 0x10081247 ] };
+	replace key <I592> {	[ 0xfe08 ] };
+	replace key <I593> {	[ 0x10081249 ] };
+	replace key <I594> {	[ 0x1008124a ] };
+	replace key <I595> {	[ 0x1008124b ] };
+	replace key <I596> {	[ 0x1008124c ] };
+	replace key <I597> {	[ 0x1008124d ] };
+	replace key <I598> {	[ 0x1008124e ] };
+	replace key <I599> {	[ 0x1008124f ] };
+	replace key <I600> {	[ 0x10081250 ] };
+	replace key <I601> {	[ 0x10081251 ] };
+	replace key <I602> {	[ 0x10081252 ] };
+	replace key <I603> {	[ 0x10081253 ] };
+	replace key <I604> {	[ 0x10081254 ] };
+	replace key <I605> {	[ 0x10081255 ] };
+	replace key <I606> {	[ 0x10081256 ] };
+	replace key <I616> {	[ 0x10081260 ] };
+	replace key <I617> {	[ 0x10081261 ] };
+	replace key <I618> {	[ 0x10081262 ] };
+	replace key <I619> {	[ 0x10081263 ] };
+	replace key <I620> {	[ 0x10081264 ] };
+	replace key <I621> {	[ 0x10081265 ] };
+	replace key <I622> {	[ 0x10081266 ] };
+	replace key <I623> {	[ 0x10081267 ] };
+	replace key <I624> {	[ 0x10081268 ] };
+	replace key <I625> {	[ 0x10081269 ] };
+	replace key <I626> {	[ 0x1008126a ] };
+	replace key <I627> {	[ 0x1008126b ] };
+	replace key <I628> {	[ 0x1008126c ] };
+	replace key <I629> {	[ 0x1008126d ] };
+	replace key <I630> {	[ 0x1008126e ] };
+	replace key <I631> {	[ 0x1008126f ] };
+	replace key <I632> {	[ 0x10081270 ] };
+	replace key <I633> {	[ 0x10081271 ] };
+	replace key <I634> {	[ 0x10081272 ] };
+	replace key <I635> {	[ 0x10081273 ] };
+	replace key <I636> {	[ 0x10081274 ] };
+	replace key <I637> {	[ 0x10081275 ] };
+	replace key <I638> {	[ 0x10081276 ] };
+	replace key <I639> {	[ 0x10081277 ] };
+	replace key <I640> {	[ 0x10081278 ] };
+	replace key <I641> {	[ 0x10081279 ] };
+	replace key <I642> {	[ 0x1008127a ] };
+	replace key <I643> {	[ 0x1008127b ] };
+	replace key <I644> {	[ 0x1008127c ] };
+	replace key <I645> {	[ 0x1008127d ] };
+	replace key <I646> {	[ 0x1008127e ] };
+	replace key <I647> {	[ 0x1008127f ] };
+	replace key <I648> {	[ 0x10081280 ] };
+	replace key <I649> {	[ 0x10081281 ] };
+	replace key <I650> {	[ 0x10081282 ] };
+	replace key <I651> {	[ 0x10081283 ] };
+	replace key <I652> {	[ 0x10081284 ] };
+	replace key <I653> {	[ 0x10081285 ] };
+	replace key <I654> {	[ 0x10081286 ] };
+	replace key <I655> {	[ 0x10081287 ] };
+	replace key <I656> {	[ 0x10081288 ] };
+	replace key <I657> {	[ 0x1008ff3b ] };
+	replace key <I664> {	[ 0x10081290 ] };
+	replace key <I665> {	[ 0x10081291 ] };
+	replace key <I666> {	[ 0x10081292 ] };
+	replace key <I667> {	[ 0x10081293 ] };
+	replace key <I668> {	[ 0x10081294 ] };
+	replace key <I669> {	[ 0x10081295 ] };
+	replace key <I670> {	[ 0x10081296 ] };
+	replace key <I671> {	[ 0x10081297 ] };
+	replace key <I672> {	[ 0x10081298 ] };
+	replace key <I673> {	[ 0x10081299 ] };
+	replace key <I674> {	[ 0x1008129a ] };
+	replace key <I675> {	[ 0x1008129b ] };
+	replace key <I676> {	[ 0x1008129c ] };
+	replace key <I677> {	[ 0x1008129d ] };
+	replace key <I678> {	[ 0x1008129e ] };
+	replace key <I679> {	[ 0x1008129f ] };
+	replace key <I680> {	[ 0x100812a0 ] };
+	replace key <I681> {	[ 0x100812a1 ] };
+	replace key <I682> {	[ 0x100812a2 ] };
+	replace key <I683> {	[ 0x100812a3 ] };
+	replace key <I684> {	[ 0x100812a4 ] };
+	replace key <I685> {	[ 0x100812a5 ] };
+	replace key <I686> {	[ 0x100812a6 ] };
+	replace key <I687> {	[ 0x100812a7 ] };
+	replace key <I688> {	[ 0x100812a8 ] };
+	replace key <I689> {	[ 0x100812a9 ] };
+	replace key <I690> {	[ 0x100812aa ] };
+	replace key <I691> {	[ 0x100812ab ] };
+	replace key <I692> {	[ 0x100812ac ] };
+	replace key <I693> {	[ 0x100812ad ] };
+	replace key <I696> {	[ 0x100812b0 ] };
+	replace key <I697> {	[ 0x100812b1 ] };
+	replace key <I698> {	[ 0x100812b2 ] };
+	replace key <I699> {	[ 0x100812b3 ] };
+	replace key <I700> {	[ 0x100812b4 ] };
+	replace key <I701> {	[ 0x100812b5 ] };
+	replace key <I704> {	[ 0x100812b8 ] };
+	replace key <I705> {	[ 0x100812b9 ] };
+	replace key <I706> {	[ 0x100812ba ] };
+	replace key <I707> {	[ 0x100812bb ] };
+	replace key <I708> {	[ 0x100812bc ] };
+	replace key <I709> {	[ 0x100812bd ] };
+	modifier_map Shift { <LFSH>, <RTSH> };
+	modifier_map Lock { <CAPS> };
+	modifier_map Control { <LCTL>, <RCTL> };
+	modifier_map Mod1 { <LALT>, <RALT>, <ALT>, <META> };
+	modifier_map Mod2 { <NMLK> };
+	modifier_map Mod3 { <LVL5> };
+	modifier_map Mod4 { <LWIN>, <RWIN>, <SUPR> };
+	modifier_map Mod5 { <LVL3> };
+};

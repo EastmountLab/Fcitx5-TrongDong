@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "fd-source.hpp"
-#include "auto-keymap.hpp"
+#include "auto-keymap/auto-keymap.hpp"
 #include "ebpf/fd-protocol.h"
 #include "ebpf/keymap-c.h"
-#include "ebpf/unicode-table.h"
+#include "auto-keymap/unicode-table.h"
 #include "fcitx/log.hpp"
 #include "fd-acquire.hpp"
 #include "keymap.hpp"
