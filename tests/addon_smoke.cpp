@@ -4,9 +4,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "fcitx/context.hpp"
-#if TD_WITH_UINPUT
-#include "fcitx/input_layout.hpp"
-#endif
 #include "android/editors.hpp"
 #if TD_WITH_EBPF
 #include "ebpf/ipc-bootstrap.hpp"
@@ -2248,26 +2245,6 @@ int main(int argc, char** argv) {
         CHECK(global.preedit() == "as" && global.text.empty());
         r.unfocus(global);
         r.settings({{"Output/Mode", "Preedit"}});
-    }
-#endif
-#if TD_WITH_UINPUT
-    if (discover) {
-        auto& manager = instance.inputMethodManager();
-        auto group = manager.currentGroup();
-        const auto defaultLayout = group.defaultLayout();
-        if (std::ranges::find(group.inputMethodList(), "trongdong", &InputMethodGroupItem::name) ==
-            group.inputMethodList().end()) {
-            group.inputMethodList().emplace_back("trongdong");
-            manager.setGroup(std::move(group));
-        }
-        CHECK(addon->call<IAddon::setInputLayout>(std::string("us")));
-        CHECK(addon->call<IAddon::inputLayout>() == "us");
-        CHECK(manager.currentGroup().defaultLayout() == defaultLayout);
-        CHECK(!addon->call<IAddon::setInputLayout>(std::string("invalid/not-xkb")));
-        CHECK(addon->call<IAddon::inputLayout>() == "us");
-        CHECK(addon->call<IAddon::setInputLayout>(std::string{}));
-        CHECK(addon->call<IAddon::inputLayout>().empty());
-        CHECK(manager.currentGroup().defaultLayout() == defaultLayout);
     }
 #endif
     std::cout << "Fcitx5 entry point: UTF-8, maps, focus, buffer, native mode chooser, hotkey and "

@@ -30,7 +30,6 @@ Client::Client(fcitx::EventLoop& loop, std::function<void()> changed)
             if (flags.testAny(fcitx::IOEventFlags{fcitx::IOEventFlag::Err, fcitx::IOEventFlag::Hup}) ||
                 !monitor_.dispatch()) {
                 compositorRoutes_.clear();
-                fcitxRoutes_.clear();
                 event->setEnabled(false);
                 updateWorker();
             } else {
@@ -55,17 +54,8 @@ void Client::refreshRoutes() {
     updateWorker();
 }
 
-const Routes& Client::activeRoutes() const {
-    return compositorRoutes_.empty() ? fcitxRoutes_ : compositorRoutes_;
-}
-
-void Client::setFcitxRoutes(Routes routes) {
-    fcitxRoutes_ = std::move(routes);
-    updateWorker();
-}
-
 void Client::updateWorker() {
-    if (activeRoutes().empty()) {
+    if (compositorRoutes_.empty()) {
         stop();
         startAttempted_ = false;
     } else if (!startAttempted_) {
@@ -148,11 +138,11 @@ void Client::stop() {
 }
 
 bool Client::matchesPhysicalPress(char32_t cp, uint32_t xkbCode, bool shift) const {
-    return td::uinput::matchesPhysicalPress(activeRoutes(), cp, xkbCode, shift);
+    return td::uinput::matchesPhysicalPress(compositorRoutes_, cp, xkbCode, shift);
 }
 
 bool Client::available() {
-    if (activeRoutes().empty() || !region_ || child_ <= 0)
+    if (compositorRoutes_.empty() || !region_ || child_ <= 0)
         return false;
     if (waitpid(child_, nullptr, WNOHANG) == child_) {
         child_ = -1;
@@ -166,7 +156,7 @@ Result Client::submit(unsigned erase, std::u32string_view text, std::vector<uint
     if (!available() || erase > maxErase || text.size() > maxKeys)
         return Result::Rejected;
     echo.assign(erase, KEY_BACKSPACE);
-    const auto& routes = activeRoutes();
+    const auto& routes = compositorRoutes_;
     for (size_t i = 0; i < text.size(); ++i) {
         const auto pos = routes.find(text[i]);
         if (pos == routes.end()) {

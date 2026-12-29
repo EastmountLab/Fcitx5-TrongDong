@@ -48,8 +48,4 @@ mở quyền thiết bị đại trà và không tự cấp capability cho `td-u
 Daemon chỉ dùng nhánh mở thiết bị bằng capability nếu quyền thường bị
 từ chối và quản trị viên đã cấp capability. Sau khi mở, nó hạ quyền
 trước khi xử lý request; không có binary launcher riêng.
-Mục **Assign a Fcitx layout to Trống Đồng…** chỉ gán layout cho entry
-Trống Đồng trong group hiện tại; không thay layout mặc định của group.
-Nếu chọn uinput khi keymap Wayland chưa tương thích, Trống Đồng kiểm tra
-layout riêng trong Fcitx và tự gán `trongdong_us` nếu cần. uinput ưu tiên
-route từ compositor; nếu không có, thử route từ layout riêng của Fcitx.
+uinput dùng keymap hệ thống do compositor gửi cho client và lấy route trực tiếp từ keymap đó.

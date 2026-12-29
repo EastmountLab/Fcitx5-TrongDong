@@ -67,7 +67,6 @@ a Qt dictionary editor and the native Linux eBPF backend.
 %{_bindir}/trongdongd
 %{_bindir}/td-keymap
 %{_bindir}/td-uinputd
-%{_includedir}/trongdong/input_layout.hpp
 %{_datadir}/xkeyboard-config.d/trongdong/
 %{_libdir}/fcitx5/libtrongdong.so
 %{_libdir}/fcitx5/qt6/libtrongdong-dictionary.so

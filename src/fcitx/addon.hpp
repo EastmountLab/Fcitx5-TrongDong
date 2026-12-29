@@ -5,7 +5,6 @@
  */
 #pragma once
 #if TD_WITH_UINPUT
-#include "input_layout.hpp"
 #include "uinput/client.hpp"
 #endif
 #include "config/settings.hpp"
@@ -68,14 +67,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void updateAllModeActions();
     bool setMode(InputContext* ic, uint8_t mode);
 #if TD_WITH_UINPUT
-    bool setInputLayout(const std::string&);
-    FCITX_ADDON_EXPORT_FUNCTION(Addon, setInputLayout);
-    std::string inputLayout();
-    FCITX_ADDON_EXPORT_FUNCTION(Addon, inputLayout);
     bool uinputAvailable();
-    void scheduleUinputLayout();
-    std::unique_ptr<fcitx::EventSource> uinputLayoutUpdate_;
-    std::optional<std::pair<std::string, std::string>> uinputLayoutAttempt_;
     std::optional<bool> applyUinput(InputContext& ic, Context& s, const TdPlan& p, HeldKey key);
     std::unique_ptr<td::uinput::Client> uinput_;
 #endif

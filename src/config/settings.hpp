@@ -176,22 +176,12 @@ inline constexpr auto defaultOutputMode = Mode::Preedit;
 #else
 #define TD_FALLBACK_OPTION
 #endif
-#if TD_WITH_UINPUT
-#define TD_INPUT_LAYOUT_OPTION                                                                     \
-    fcitx::SubConfigOption assignLayout{                                                           \
-        this, "AssignInputLayout",                                                                 \
-        ui::translate(ui::schemaLanguage(), "Assign a Fcitx layout to Trống Đồng…"),               \
-        "fcitx://config/addon/trongdong/input-layout"};
-#else
-#define TD_INPUT_LAYOUT_OPTION
-#endif
 FCITX_CONFIGURATION(
     OutputSettings,
     OptionWithAnnotation<Mode, EnumAnnotation> mode{this, "Mode", "Output mode", defaultOutputMode};
     OptionWithAnnotation<OutputCodec, EnumAnnotation> codec{
         this, "OutputCodec", "Default output encoding", OutputCodec::Unicode};
-    TD_FALLBACK_OPTION TD_INPUT_LAYOUT_OPTION TD_APP_PROFILES_EDITOR);
-#undef TD_INPUT_LAYOUT_OPTION
+    TD_FALLBACK_OPTION TD_APP_PROFILES_EDITOR);
 #undef TD_FALLBACK_OPTION
 #undef TD_APP_PROFILES_EDITOR
 

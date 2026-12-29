@@ -51,7 +51,6 @@
 {"Explicit path to export auxiliary data", "Đường dẫn tuyệt đối tới tệp xuất danh sách"},
 {"Select eBPF preference", "Chọn chế độ eBPF"},
 {"Default fallback when the output backend is unavailable", "Chế độ dự phòng mặc định khi không dùng được đường xuất"},
-{"Assign a Fcitx layout to Trống Đồng…", "Gán layout Fcitx cho Trống Đồng…"},
 {"App ID", "Mã ứng dụng"},
 {"App: ", "Ứng dụng: "},
 {"Global settings", "Cài đặt chung"},

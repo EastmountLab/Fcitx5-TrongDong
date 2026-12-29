@@ -128,7 +128,7 @@ if fcitx.found()
     uinputd_path = get_option('prefix') / get_option('bindir') / 'td-uinputd'
     td_uinput_args = ['-DTD_UINPUT_DAEMON_PATH="' + uinputd_path + '"',
       '-DTD_UINPUT_FCITX_PATH="' + get_option('fcitx5_executable') + '"']
-    addon_sources += files('src/uinput/client.cpp', 'src/uinput/routes.cpp', 'src/fcitx/input_layout.cpp',
+    addon_sources += files('src/uinput/client.cpp', 'src/uinput/routes.cpp',
       'src/daemon/wayland-keymap-monitor.cpp')
     td_addon_args += td_uinput_args + wayland_keymap_args
     executable('td-uinputd', ['src/uinput/daemon.cpp', 'src/uinput/device.cpp'],
@@ -139,8 +139,6 @@ if fcitx.found()
       include_directories: include_directories('src'),
       dependencies: auto_keymap_dep, cpp_args: ['-UNDEBUG'])
     test('native-uinput-routes-and-sandbox', td_uinput_test)
-    install_headers('src/fcitx/input_layout.hpp', subdir: 'trongdong')
-
   endif
   td_policy = static_library('td-policy', policy_sources,
     include_directories: td_includes,

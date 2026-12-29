@@ -134,8 +134,6 @@ bool Addon::uinputAvailable() {
     if (!uinput_)
         uinput_ = std::make_unique<td::uinput::Client>(instance_->eventLoop(),
                                                        [this] { updateAllModeActions(); });
-    if (uinput_->hasWayland() && !uinput_->hasOutputRoutes())
-        scheduleUinputLayout();
     return uinput_->available();
 }
 
