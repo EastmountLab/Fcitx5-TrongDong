@@ -28,6 +28,7 @@ modules:
       - -Dfcitx5=enabled
       - -Ddictionary_gui=enabled
       - -Debpf=disabled
+      - -Duinput=disabled
       - -Dsystem_xkb=false
       - -Dbundled_utf8proc=true
     sources:

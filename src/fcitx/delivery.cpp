@@ -36,8 +36,15 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
         return false;
     }
     auto f = frame(ic, s, explicitEcho);
+#if TD_WITH_DIRECT
 #if TD_WITH_EBPF
     markDaemonAvailability(f, s);
+#endif
+#if TD_WITH_UINPUT
+    if ((f.flags & (TD_FOCUS | TD_SENSITIVE)) == TD_FOCUS &&
+        requestedMode(&ic) == Mode::Uinput && !uinputAvailable())
+        f.flags |= TD_DAEMON_UNAVAILABLE;
+#endif
     if (fallbackOnly)
         f.flags |= TD_DAEMON_UNAVAILABLE;
     const auto origin = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
@@ -96,6 +103,21 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
         return false;
     }
 #endif
+#if TD_WITH_UINPUT
+    if (p.from_uinput) {
+        if (origin == Lane::Uinput && requestedMode(&ic) == Mode::Uinput &&
+            !p.surrounding_edit && !p.erase_after && !p.preedit_len) {
+            if (const auto result = applyUinput(ic, s, p, key); result.has_value())
+                return *result;
+        }
+        if (!fallbackOnly) {
+            retryFallback = true;
+            return false;
+        }
+        clear(ic, s);
+        return false;
+    }
+#endif
     const bool replacesText = p.surrounding_edit || p.erase || p.erase_after || p.replace_selection;
     const auto completionApp = p.replace_selection && p.wait_snapshot
         ? std::optional{copy(f.app)} : std::nullopt;
@@ -110,6 +132,59 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     }
     return consumed;
 }
+
+#if TD_WITH_UINPUT
+bool Addon::uinputAvailable() {
+    if (!uinput_)
+        uinput_ = std::make_unique<td::uinput::Client>(instance_->eventLoop(), [this] {
+            updateAllModeActions();
+        });
+    if (uinput_->hasWayland() && !uinput_->hasOutputRoutes())
+        scheduleUinputLayout();
+    return uinput_->available();
+}
+
+std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPlan& plan, HeldKey key) {
+    if (key.token == TD_FLUSH) {
+        clear(ic, s);
+        return false;
+    }
+    if (!plan.erase && !plan.commit_len)
+        return plan.consume != 0;
+    if (key.raw && key.raw->states().testAny(KeyStates{KeyState::Ctrl, KeyState::Alt, KeyState::Super,
+                                            KeyState::CapsLock, KeyState::Hyper, KeyState::Mod5}))
+        return std::nullopt;
+    const bool shift = key.raw && key.raw->states().test(KeyState::Shift);
+    // Unlike eBPF, uinput re-enters the same seat. Re-emitting an unchanged
+    // key can collide with the original press while it is still held.
+    if (key.raw && plan.consume && !plan.erase && plan.commit_len == 1 &&
+        key.token >= 32 && key.token <= 126 &&
+        static_cast<unsigned char>(plan.commit[0]) == key.token &&
+        Key::keySymToUnicode(key.raw->sym()) == key.token &&
+        uinput_->matchesPhysicalPress(static_cast<char32_t>(key.token), key.raw->code(), shift))
+        return false;
+    if (shift)
+        return std::nullopt;
+    const std::string_view commit(plan.commit, plan.commit_len);
+    std::u32string text;
+    for (auto cp : fcitx::utf8::MakeUTF8CharRange(commit))
+        text.push_back(static_cast<char32_t>(cp));
+    std::vector<uint16_t> echo;
+    const auto result = uinput_->submit(plan.erase, text, echo);
+    if (result == td::uinput::Result::Rejected)
+        return std::nullopt;
+    if (result == td::uinput::Result::Uncertain) {
+        clear(ic, s);
+        return plan.consume != 0;
+    }
+    if (s.uinputEcho.size() + echo.size() > td::uinput::maxErase + td::uinput::maxKeys)
+        s.uinputEcho.clear();
+    s.uinputEcho.insert(s.uinputEcho.end(), echo.begin(), echo.end());
+    s.uinputEchoUntilNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()) + 250000000;
+    return plan.consume != 0;
+}
+#endif
 
 #if TD_WITH_EBPF
 std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p,

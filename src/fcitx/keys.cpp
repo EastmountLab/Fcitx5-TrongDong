@@ -27,7 +27,7 @@ void showStatus(T& instance, InputContext& context, const std::string& message) 
 void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
     auto& ic = *e.inputContext();
     const auto key = e.key();
-    if (!ic.hasFocus() || e.isRelease() || key.isModifier()) {
+    if (!ic.hasFocus() || e.isRelease()) {
         return;
     }
     auto& s = *ic.propertyFor(&factory_);
@@ -35,6 +35,28 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
         return;
     }
     syncPrivacy(ic, s);
+#if TD_WITH_UINPUT
+    if (!s.uinputEcho.empty()) {
+        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (now > s.uinputEchoUntilNs) {
+            s.uinputEcho.clear();
+        } else {
+            const auto code = e.rawKey().code();
+            if (code == s.uinputEcho.front() + 8) {
+                s.uinputEcho.pop_front();
+                return;
+            }
+            // With a Fcitx-only layout, the compositor may not identify
+            // these generated level keys as modifiers. They are not user
+            // commands and must not flush the active syllable.
+            if (code == td::uinput::keyLevel3 + 8 || code == td::uinput::keyLevel5 + 8)
+                return;
+        }
+    }
+#endif
+    if (key.isModifier())
+        return;
 #if TD_WITH_EBPF
     if (!s.ebpfEcho.empty()) {
         uint32_t token = 0;

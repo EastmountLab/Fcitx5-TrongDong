@@ -13,15 +13,13 @@
 
 namespace td {
 
-inline bool limitSetupCapabilities() {
+inline bool limitSetupCapabilities(uint64_t mask) {
     __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
     __user_cap_data_struct allowed[2]{};
     if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0L, 0L, 0L) != 0 ||
         syscall(SYS_capget, &header, allowed) != 0)
         return false;
 
-    constexpr uint64_t mask = (uint64_t{1} << CAP_BPF) | (uint64_t{1} << CAP_PERFMON) |
-                              (uint64_t{1} << CAP_NET_ADMIN);
     for (unsigned i = 0; i < 2; ++i) {
         const auto bits = static_cast<uint32_t>(mask >> (i * 32));
         allowed[i].effective &= bits;
@@ -40,6 +38,11 @@ inline bool limitSetupCapabilities() {
         }
     }
     return true;
+}
+
+inline bool limitSetupCapabilities() {
+    return limitSetupCapabilities((uint64_t{1} << CAP_BPF) | (uint64_t{1} << CAP_PERFMON) |
+                                  (uint64_t{1} << CAP_NET_ADMIN));
 }
 
 inline bool dropRuntimePrivileges() {

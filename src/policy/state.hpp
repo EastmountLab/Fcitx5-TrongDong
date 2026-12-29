@@ -33,7 +33,7 @@ struct TdContext {
     RawPreedit rawPreedit{RawPreedit::Off};
     std::optional<td::Lane> lane;
     td::Codec codec{};
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     bool literal{}, outputEdited{}, graphemeErase{};
 #else
     bool literal{}, outputEdited{};
@@ -75,7 +75,7 @@ struct TdContext {
 
 struct TdEngine {
     BronzeCoreConfig cfg{};
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     uint8_t map{}, mode{}, codec{}, fallback{1};
 #else
     uint8_t map{}, mode{}, codec{};
@@ -95,7 +95,7 @@ struct TdEngine {
     int feed(BronzeCore&, BronzeCoreConfig, uint32_t) const;
     TdTyping typingFor(std::string_view app) const;
     uint8_t requested(const TdFrame& f) const;
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     uint8_t requestedFallback(const TdFrame&) const;
     bool graphemeErase(const TdFrame&) const;
 #endif

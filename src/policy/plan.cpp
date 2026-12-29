@@ -46,7 +46,7 @@ size_t previousScalar(string_view text, size_t offset) {
     return offset;
 }
 
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
 size_t graphemeCount(string_view text) {
     size_t count = 0;
     for (size_t i = 0; i < text.size();) {
@@ -60,7 +60,7 @@ size_t graphemeCount(string_view text) {
 }
 #endif
 
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
 enum class EditBoundary { Scalar, AnchorInsertedMark, AnchorEitherMark };
 #else
 enum class EditBoundary { Scalar, AnchorInsertedMark };
@@ -81,7 +81,7 @@ SuffixEdit suffixEdit(string_view oldText, string_view newText, EditBoundary bou
         ++prefix;
     while (prefix && prefix < newText.size() && continuation(newText[prefix]))
         --prefix;
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     if (prefix && boundary != EditBoundary::Scalar &&
         (combiningMarkAt(newText, prefix) ||
          (boundary == EditBoundary::AnchorEitherMark && combiningMarkAt(oldText, prefix)))) {
@@ -117,8 +117,8 @@ bool ownedPlan(TdContext& c, Lane lane, const std::optional<Snapshot>& snap, str
     };
     if (finalWord.size() + next.size() > maxExpansion)
         return fail();
-#if TD_WITH_EBPF
-    const bool useSnapshot = lane != Lane::Ebpf;
+#if TD_WITH_DIRECT
+    const bool useSnapshot = !isDirect(lane);
 #else
     constexpr bool useSnapshot = true;
 #endif
@@ -136,7 +136,7 @@ bool ownedPlan(TdContext& c, Lane lane, const std::optional<Snapshot>& snap, str
     if (preserved == c.owned)
         return true;
     const bool nfd = outputNfd(c.codec, unicodeNfd);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     const auto boundary = useSnapshot
                               ? (nfd ? EditBoundary::Scalar : EditBoundary::AnchorInsertedMark)
                               : (nfd && !c.graphemeErase ? EditBoundary::Scalar
@@ -145,7 +145,7 @@ bool ownedPlan(TdContext& c, Lane lane, const std::optional<Snapshot>& snap, str
     const auto boundary = nfd ? EditBoundary::Scalar : EditBoundary::AnchorInsertedMark;
 #endif
     const auto edit = suffixEdit(*actual, preserved, boundary);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     const auto count = [](string_view text, bool grapheme) {
         return grapheme ? graphemeCount(text) : scalarCount(text);
     };
@@ -218,8 +218,8 @@ bool literalCommit(Lane lane, uint32_t key, TdPlan& final, TdPlan& plan) {
 void cancelWord(TdContext& c, Lane lane, const std::optional<Snapshot>& snap, TdPlan& plan) {
     if (c.owned.empty())
         return;
-#if TD_WITH_EBPF
-    if ((lane == Lane::Surrounding || lane == Lane::Ebpf) &&
+#if TD_WITH_DIRECT
+    if ((lane == Lane::Surrounding || isDirect(lane)) &&
 #else
     if (lane == Lane::Surrounding &&
 #endif

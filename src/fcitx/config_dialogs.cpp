@@ -8,6 +8,9 @@
 #include "log.hpp"
 #include "policy/text.hpp"
 #include "policy/word_file.hpp"
+#if TD_WITH_UINPUT
+#include <fcitx/inputmethodmanager.h>
+#endif
 #include <algorithm>
 #include <charconv>
 #include <optional>
@@ -18,6 +21,11 @@ using fcitx::Configuration;
 using fcitx::RawConfig;
 
 namespace {
+#if TD_WITH_UINPUT
+FCITX_CONFIGURATION(InputLayoutSettings,
+    fcitx::Option<std::string> layout{
+        this, "Layout", "Fcitx layout override for Trống Đồng (empty uses the group layout)", {}};);
+#endif
 std::vector<std::string> wordsForEditor(const LexiconSettings& settings, const TdEngine& engine) {
     if (*settings.commonDictionary)
         return dictionaryWords(td::dictionaryEntries(engine));
@@ -109,6 +117,14 @@ bool Addon::loadAndroidEditors(RawConfig& raw) const {
 
 const Configuration* Addon::getSubConfig(const std::string& path) const {
     const ui::SchemaLanguageScope scope(ui::resolve(*settings_.appearance->language));
+#if TD_WITH_UINPUT
+    if (path == "input-layout") {
+        auto dialog = std::make_unique<InputLayoutSettings>();
+        dialog->layout.setValue(instance_->inputMethodManager().currentGroup().layoutFor("trongdong"));
+        displayDialog_ = std::move(dialog);
+        return displayDialog_.get();
+    }
+#endif
     if (path == customKeymapPath) {
 #if TD_ANDROID_CONFIG
         return nullptr;
@@ -166,6 +182,13 @@ const Configuration* Addon::getSubConfig(const std::string& path) const {
 }
 
 void Addon::setSubConfig(const std::string& path, const RawConfig& raw) {
+#if TD_WITH_UINPUT
+    if (path == "input-layout") {
+        if (const auto* layout = raw.valueByPath("Layout"); !layout || !setInputLayout(*layout))
+            TD_WARN("config: cannot assign the requested Fcitx layout to Trống Đồng");
+        return;
+    }
+#endif
     RawConfig change;
     std::optional<std::vector<std::string>> savedWords;
     bool refreshPages = true;

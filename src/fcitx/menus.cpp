@@ -16,11 +16,14 @@ namespace td::frontend {
 using namespace fcitx;
 
 namespace {
+constexpr auto modeNames = std::to_array<const char*>({"Preedit", "Surrounding",
 #if TD_WITH_EBPF
-constexpr std::array<const char*, 3> modeNames{"Preedit", "Surrounding", "eBPF"};
-#else
-constexpr std::array<const char*, 2> modeNames{"Preedit", "Surrounding"};
+    "eBPF",
 #endif
+#if TD_WITH_UINPUT
+    "uinput",
+#endif
+});
 const char* modeName(Mode mode) {
     const auto index = static_cast<size_t>(mode);
     return index < modeNames.size() ? modeNames[index] : "Unknown";
@@ -34,6 +37,10 @@ const char* laneName(Lane lane) {
 #if TD_WITH_EBPF
     case Lane::Ebpf:
         return "eBPF";
+#endif
+#if TD_WITH_UINPUT
+    case Lane::Uinput:
+        return "uinput";
 #endif
     case Lane::Passthrough:
         return "Pass-through";
@@ -75,6 +82,11 @@ Lane Addon::effectiveLane(InputContext* ic) {
 #if TD_WITH_EBPF
     markDaemonAvailability(f, s);
 #endif
+#if TD_WITH_UINPUT
+    if ((f.flags & (TD_FOCUS | TD_SENSITIVE)) == TD_FOCUS &&
+        requestedMode(ic) == Mode::Uinput && !uinputAvailable())
+        f.flags |= TD_DAEMON_UNAVAILABLE;
+#endif
     return static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
 }
 
@@ -100,6 +112,7 @@ void Addon::updateAllModeActions() {
             updateLane(*ic, s, true);
             updateMapActions(*ic);
             updatePreferenceActions(*ic);
+            syncMenuActions(*ic, true);
             codecAction_.update(ic);
             for (auto& choice : codecChoices_)
                 choice.update(ic);
@@ -137,6 +150,11 @@ bool Addon::setMode(InputContext* ic, uint8_t mode) {
     }
 #endif
     const TdFrame global{};
+#if TD_WITH_UINPUT
+    s.uinputEcho.clear();
+    if (requestedMode(ic) == Mode::Uinput)
+        uinputAvailable();
+#endif
     settings_.output.mutableValue()->mode.setValue(static_cast<Mode>(td_mode(engine_.get(), nullptr, &global)));
 #if TD_WITH_EBPF
     syncEbpf();
@@ -225,6 +243,9 @@ void Addon::setupModeActions() {
 #if TD_WITH_EBPF
         "trongdong-mode-ebpf",
 #endif
+#if TD_WITH_UINPUT
+        "trongdong-mode-uinput",
+#endif
         "trongdong-mode-global",
     };
     constexpr std::array<const char*, td::modes.size() + 1> icons{
@@ -232,6 +253,9 @@ void Addon::setupModeActions() {
         menuIcon("edit-find-replace", "edit-find"),
 #if TD_WITH_EBPF
         "system-run",
+#endif
+#if TD_WITH_UINPUT
+        "input-keyboard",
 #endif
         defaultMenuIcon,
     };

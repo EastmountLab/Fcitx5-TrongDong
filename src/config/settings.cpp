@@ -80,12 +80,16 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
 #if TD_WITH_EBPF
         } else if (*value == "Auto" || *value == "Ebpf") {
             config.setValueByPath("Output/Mode", "eBPF");
-#else
-        } else if (*value != "Preedit" && *value != "Surrounding") {
-            config.setValueByPath("Output/Mode", "Preedit");
 #endif
         }
+        if (std::ranges::find(td::modes, *config.valueByPath("Output/Mode")) == td::modes.end())
+            config.setValueByPath("Output/Mode", "Preedit");
     }
+#if TD_WITH_DIRECT
+    if (!config.valueByPath("Output/DefaultFallback"))
+        if (const auto* oldFallback = config.valueByPath("Ebpf/DefaultFallback"))
+            config.setValueByPath("Output/DefaultFallback", *oldFallback);
+#endif
     next.load(config, true);
 #if TD_ANDROID_CONFIG
     next.appearance.mutableValue()->language.setValue(ui::Language::System);
@@ -132,8 +136,8 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
     c.lexicon = bytes(lex);
     c.app_profiles = bytes(profiles);
     c.codec = static_cast<uint8_t>(*next.output->codec);
-#if TD_WITH_EBPF
-    c.fallback = static_cast<uint8_t>(*next.ebpf->fallback);
+#if TD_WITH_DIRECT
+    c.fallback = static_cast<uint8_t>(*next.output->fallback);
 #endif
     if (allowIO) {
         c.import_path = bytes(*next.lexicon->importPath);

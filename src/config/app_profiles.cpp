@@ -37,8 +37,10 @@ static_assert(matchChoices(_ProfileMode_Names, modes));
 static_assert(matchChoices(_ProfileEncoding_Names, codecNames));
 static_assert(matchChoices(_ProfileToggle_Names, profileToggles));
 static_assert(matchChoices(_ProfileRestore_Names, restoreModes));
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
 static_assert(matchChoices(_ProfileFallback_Names, fallbacks));
+#endif
+#if TD_WITH_EBPF
 static_assert(matchChoices(_ProfileKeymap_Names, keymaps));
 static_assert(matchChoices(_ProfileErase_Names, eraseUnits));
 #endif
@@ -113,9 +115,11 @@ std::vector<AppProfile> profileRows(const AppProfiles& profiles) {
             row.typing.mutableValue()->restore.setValue(static_cast<ProfileRestore>(*prefs.restore + 1));
         if (prefs.encoding)
             row.encoding.setValue(static_cast<ProfileEncoding>(*prefs.encoding + 1));
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         if (prefs.fallback)
-            row.ebpf.mutableValue()->fallback.setValue(static_cast<ProfileFallback>(*prefs.fallback + 1));
+            row.fallback.setValue(static_cast<ProfileFallback>(*prefs.fallback + 1));
+#endif
+#if TD_WITH_EBPF
         if (prefs.keymap)
             row.ebpf.mutableValue()->keymap.setValue(static_cast<ProfileKeymap>(*prefs.keymap + 1));
         if (prefs.erase)
@@ -134,8 +138,10 @@ AppProfiles profilesFromConfig(const fcitx::RawConfig& config, const AppProfiles
             profile.mode = readChoice(row, "Mode", modes);
             profile.allowPrivateInput = readChoice(row, "AllowPrivateInput", profileToggles);
             profile.encoding = readChoice(row, "Encoding", codecNames);
+#if TD_WITH_DIRECT
+            profile.fallback = readChoice(row, row.valueByPath("Fallback") ? "Fallback" : "Ebpf/Fallback", fallbacks);
+#endif
 #if TD_WITH_EBPF
-            profile.fallback = readChoice(row, "Ebpf/Fallback", fallbacks);
             profile.keymap = readChoice(row, "Ebpf/Keymap", keymaps);
             profile.erase = readChoice(row, "Ebpf/Erase", eraseUnits);
 #endif

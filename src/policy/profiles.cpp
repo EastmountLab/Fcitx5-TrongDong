@@ -20,6 +20,10 @@ constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
 enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
 constexpr std::array<string_view, ColumnCount> columnNames{
     "app_id", "mode", "encoding", "fallback", "keymap", "erase", "suggestions", "macros_auto", "restore", "allow_private_input"};
+#elif TD_WITH_UINPUT
+constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
+enum ProfileColumn { AppId, Mode, Encoding, Fallback, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
+constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding", "fallback", "suggestions", "macros_auto", "restore", "allow_private_input"};
 #else
 constexpr std::string_view header = "app_id,mode,encoding";
 enum ProfileColumn { AppId, Mode, Encoding, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
@@ -148,8 +152,10 @@ AppProfiles readAppProfiles(string_view input) {
         AppPreference profile;
         profile.mode = choice(fields[Mode], modes);
         profile.encoding = choice(fields[Encoding], codecNames);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         profile.fallback = choice(fields[Fallback], fallbacks);
+#endif
+#if TD_WITH_EBPF
         profile.keymap = choice(fields[Keymap], keymaps);
         profile.erase = choice(fields[Erase], eraseUnits);
 #endif
@@ -173,6 +179,8 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
         return row.second.erase.has_value();
     });
     std::string result(hasErase ? header : hasKeymap ? previousHeader : fallbackHeader);
+#elif TD_WITH_UINPUT
+    std::string result(fallbackHeader);
 #else
     std::string result(header);
 #endif
@@ -193,14 +201,14 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
             (selection.macrosAuto && *selection.macrosAuto >= profileToggles.size()) ||
             (selection.restore && *selection.restore >= restoreModes.size()) ||
             (selection.allowPrivateInput && *selection.allowPrivateInput >= profileToggles.size()) ||
-#if TD_WITH_EBPF
-            (selection.encoding && *selection.encoding >= codecNames.size()) ||
+#if TD_WITH_DIRECT
             (selection.fallback && *selection.fallback >= fallbacks.size()) ||
-            (selection.keymap && *selection.keymap >= keymaps.size()) ||
-            (selection.erase && *selection.erase >= eraseUnits.size()))
-#else
-            (selection.encoding && *selection.encoding >= codecNames.size()))
 #endif
+#if TD_WITH_EBPF
+            (selection.keymap && *selection.keymap >= keymaps.size()) ||
+            (selection.erase && *selection.erase >= eraseUnits.size()) ||
+#endif
+            (selection.encoding && *selection.encoding >= codecNames.size()))
             throw std::invalid_argument("Invalid app profile");
         if (selection.empty())
             continue;
@@ -211,10 +219,12 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
         result += ',';
         if (selection.encoding)
             writeField(result, codecNames[*selection.encoding]);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         result += ',';
         if (selection.fallback)
             writeField(result, fallbacks[*selection.fallback]);
+#endif
+#if TD_WITH_EBPF
         if (hasKeymap || hasErase) {
             result += ',';
             if (selection.keymap)

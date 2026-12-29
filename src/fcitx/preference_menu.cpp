@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "addon.hpp"
+#include "policy/snapshot.hpp"
 #include "config/app_profiles.hpp"
 #include "policy/snapshot.hpp"
 #include <algorithm>
@@ -191,11 +192,14 @@ void Addon::setupPreferenceActions() {
     addScoped("trongdong-suggestions", "Word suggestions", "edit-find",
               td::profileToggles, &AppPreference::suggestions, "Lexicon/Suggestions",
               [this] { return static_cast<size_t>(*settings_.lexicon->suggestions); }, boolNames);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     addScoped(
         "trongdong-fallback", "Fallback", "go-previous", td::fallbacks, &AppPreference::fallback,
-        "Ebpf/DefaultFallback", [this] { return static_cast<size_t>(*settings_.ebpf->fallback); },
-        _Fallback_Names, true);
+        "Output/DefaultFallback", [this] { return static_cast<size_t>(*settings_.output->fallback); },
+        _Fallback_Names);
+    preferenceActions_.back()->directOnly = true;
+#endif
+#if TD_WITH_EBPF
     addScoped(
         "trongdong-keymap", "eBPF Wayland keymap", "input-keyboard", td::keymaps, &AppPreference::keymap,
         "Ebpf/EbpfKeymap", [this] { return static_cast<size_t>(*settings_.ebpf->ebpfKeymap); },
@@ -243,8 +247,13 @@ void Addon::setAppMenuValue(InputContext* ic, AppField field, std::optional<uint
                         field == &AppPreference::suggestions;
     if (!ic || !ic->hasFocus())
         return;
+#if TD_WITH_DIRECT
+    if (!typing && field == &AppPreference::fallback &&
+        !td::isDirectMode(static_cast<uint8_t>(requestedMode(ic))))
+        return;
+#endif
 #if TD_WITH_EBPF
-    if (!typing && requestedMode(ic) != Mode::Ebpf)
+    if (!typing && field != &AppPreference::fallback && requestedMode(ic) != Mode::Ebpf)
         return;
 #endif
     auto& context = *ic->propertyFor(&factory_);
@@ -287,6 +296,10 @@ void Addon::syncMenuActions(InputContext& ic, bool active) {
     auto& output = hasApp ? local : global;
     output.insert(output.begin(), {&modeAction_, &codecAction_});
     for (auto& group : preferenceActions_) {
+#if TD_WITH_DIRECT
+        if (group->directOnly && (!active || !td::isDirectMode(static_cast<uint8_t>(requestedMode(&ic)))))
+            continue;
+#endif
 #if TD_WITH_EBPF
         if (group->ebpfOnly && !showEbpf)
             continue;

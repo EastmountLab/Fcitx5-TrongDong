@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
+#include <cstdint>
 #include <string>
 #include <memory>
 #include <optional>
@@ -20,6 +21,7 @@ public:
     [[nodiscard]] int fd() const;
     bool dispatch();
     std::optional<std::string> take();
+    [[nodiscard]] std::optional<uint32_t> group() const;
 
 private:
     struct State;

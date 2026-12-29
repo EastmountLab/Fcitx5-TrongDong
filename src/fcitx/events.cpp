@@ -30,6 +30,9 @@ void Addon::syncPrivacy(InputContext& ic, Context& s) {
     if (current == s.privacyState)
         return;
     s.privacyState = current;
+#if TD_WITH_UINPUT
+    s.uinputEcho.clear();
+#endif
 #if TD_WITH_EBPF
     cancelEbpf(s);
     s.ebpfLastInjectionNs = 0;
@@ -46,6 +49,9 @@ void Addon::handleFrontendUpdate(Event& e) {
     auto& ic = *static_cast<InputContextEvent&>(e).inputContext();
     auto& s = *ic.propertyFor(&factory_);
     if (e.type() == EventType::InputContextFocusOut) {
+#if TD_WITH_UINPUT
+        s.uinputEcho.clear();
+#endif
 #if TD_WITH_EBPF
         cancelEbpf(s);
 #endif
@@ -121,6 +127,15 @@ void Addon::reset(const InputMethodEntry&, InputContextEvent& e) {
     if (s.applying) {
         return;
     }
+#if TD_WITH_UINPUT
+    if (!s.uinputEcho.empty()) {
+        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (now <= s.uinputEchoUntilNs)
+            return;
+        s.uinputEcho.clear();
+    }
+#endif
 #if TD_WITH_EBPF
     if (s.ebpfRequestId != 0 || !s.ebpfEcho.empty()) {
         if (!isPrivate(ic))

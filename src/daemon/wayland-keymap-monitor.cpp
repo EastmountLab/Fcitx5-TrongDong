@@ -27,6 +27,7 @@ struct Wayland {
     uint32_t seatCount = 0;
     std::string text;
     bool changed = false;
+    std::optional<uint32_t> group;
     ~Wayland() {
         if (keyboard)
             wl_keyboard_destroy(keyboard);
@@ -60,6 +61,7 @@ void keymap(void* data, wl_keyboard*, uint32_t format, int fd, uint32_t size) {
             if (text != state.text) {
                 state.text = std::move(text);
                 state.changed = true;
+                state.group.reset();
             }
         }
     }
@@ -70,7 +72,9 @@ const wl_keyboard_listener keyboardListener{
     .enter = [](void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {},
     .leave = [](void*, wl_keyboard*, uint32_t, wl_surface*) {},
     .key = [](void*, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t) {},
-    .modifiers = [](void*, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {},
+    .modifiers = [](void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t group) {
+        static_cast<Wayland*>(data)->group = group;
+    },
     .repeat_info = nullptr
     // Bind seat v1: repeat_info and newer keyboard events cannot be sent.
 };
@@ -188,6 +192,10 @@ bool WaylandKeymapMonitor::dispatch() {
     return wl_display_read_events(display) >= 0 && wl_display_dispatch_pending(display) >= 0;
 }
 
+std::optional<uint32_t> WaylandKeymapMonitor::group() const {
+    return state_ ? state_->group : std::nullopt;
+}
+
 std::optional<std::string> WaylandKeymapMonitor::take() {
     if (!state_ || !std::exchange(state_->changed, false))
         return std::nullopt;
@@ -204,6 +212,7 @@ bool WaylandKeymapMonitor::start() { return false; }
 void WaylandKeymapMonitor::stop() {}
 int WaylandKeymapMonitor::fd() const { return -1; }
 bool WaylandKeymapMonitor::dispatch() { return false; }
+std::optional<uint32_t> WaylandKeymapMonitor::group() const { return std::nullopt; }
 std::optional<std::string> WaylandKeymapMonitor::take() { return std::nullopt; }
 } // namespace td
 #endif

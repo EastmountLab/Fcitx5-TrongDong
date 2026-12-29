@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
+#if TD_WITH_UINPUT
+#include "uinput/client.hpp"
+#include "input_layout.hpp"
+#endif
 #include "config/settings.hpp"
 #include "context.hpp"
 #include "menu_action.hpp"
@@ -62,6 +66,18 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void updateLane(InputContext& ic, Context& s, bool force = false);
     void updateAllModeActions();
     bool setMode(InputContext* ic, uint8_t mode);
+#if TD_WITH_UINPUT
+    bool setInputLayout(const std::string&);
+    FCITX_ADDON_EXPORT_FUNCTION(Addon, setInputLayout);
+    std::string inputLayout();
+    FCITX_ADDON_EXPORT_FUNCTION(Addon, inputLayout);
+    bool uinputAvailable();
+    void scheduleUinputLayout();
+    std::unique_ptr<fcitx::EventSource> uinputLayoutUpdate_;
+    std::optional<std::pair<std::string, std::string>> uinputLayoutAttempt_;
+    std::optional<bool> applyUinput(InputContext& ic, Context& s, const TdPlan& p, HeldKey key);
+    std::unique_ptr<td::uinput::Client> uinput_;
+#endif
     uint8_t requestedCodec(InputContext* ic) const;
     void setCodec(InputContext* ic, uint8_t value);
     void setupCodecActions();
@@ -135,6 +151,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     mutable DictionaryEditorSession dictionaryEditor_;
     struct PreferenceActions {
         bool ebpfOnly = false;
+        bool directOnly = false;
         bool appScoped = false;
         bool hasGlobal = true;
         std::unique_ptr<Menu> globalMenu;

@@ -164,7 +164,7 @@ td::Codec TdEngine::outputCodec(const TdFrame& f) const {
     return static_cast<td::Codec>(codec);
 }
 
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
 uint8_t TdEngine::requestedFallback(const TdFrame& f) const {
     if (const auto it = profiles.find(td::application(f));
         it != profiles.end() && it->second.fallback)
@@ -173,18 +173,22 @@ uint8_t TdEngine::requestedFallback(const TdFrame& f) const {
 }
 
 bool TdEngine::graphemeErase(const TdFrame& f) const {
+#if TD_WITH_EBPF
     if (const auto it = profiles.find(td::application(f));
         it != profiles.end() && it->second.erase)
         return *it->second.erase == 1U;
+#else
+    (void)f;
+#endif
     return true;
 }
 #endif
 
 bool TdEngine::wantsSurrounding(const TdFrame& f) const {
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     const auto mode = requested(f);
     return mode == 1 ||
-           (mode == 2 && (f.flags & TD_DAEMON_UNAVAILABLE) && requestedFallback(f) == 2);
+           (td::isDirectMode(mode) && (f.flags & TD_DAEMON_UNAVAILABLE) && requestedFallback(f) == 2);
 #else
     return requested(f) == 1;
 #endif
@@ -193,8 +197,8 @@ bool TdEngine::wantsSurrounding(const TdFrame& f) const {
 td::Lane TdEngine::delivery(const TdContext& c, const TdFrame& f) const {
     if (!td::focused(f))
         return td::Lane::Pass;
-#if TD_WITH_EBPF
-    if (c.lane && !(c.lane == td::Lane::Ebpf && (f.flags & TD_DAEMON_UNAVAILABLE)))
+#if TD_WITH_DIRECT
+    if (c.lane && !(td::isDirect(*c.lane) && (f.flags & TD_DAEMON_UNAVAILABLE)))
 #else
     if (c.lane)
 #endif
@@ -209,10 +213,22 @@ td::Lane TdEngine::delivery(const TdContext& c, const TdFrame& f) const {
         if ((f.flags & TD_ANDROID_EDITOR) && td::hasPreedit(f))
             return td::Lane::Preedit;
         return td::snapshot(f) ? td::Lane::Surrounding : td::Lane::Pass;
+#if TD_WITH_DIRECT
 #if TD_WITH_EBPF
-    case 2:
-        if (!(f.flags & TD_DAEMON_UNAVAILABLE))
+    case TD_MODE_EBPF:
+#endif
+#if TD_WITH_UINPUT
+    case TD_MODE_UINPUT:
+#endif
+        if (!(f.flags & TD_DAEMON_UNAVAILABLE)) {
+#if TD_WITH_UINPUT
+            if (requested(f) == TD_MODE_UINPUT)
+                return td::Lane::Uinput;
+#endif
+#if TD_WITH_EBPF
             return td::Lane::Ebpf;
+#endif
+        }
         switch (requestedFallback(f)) {
         case 1:
             return td::hasPreedit(f) ? td::Lane::Preedit : td::Lane::Pass;

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "fcitx/context.hpp"
+#if TD_WITH_UINPUT
+#include "fcitx/input_layout.hpp"
+#endif
 #include "android/editors.hpp"
 #if TD_WITH_EBPF
 #include "linux-preflight.hpp"
@@ -401,7 +404,11 @@ int main(int argc,char **argv) {
         auto& ui = instance.userInterfaceManager();
 #if TD_WITH_EBPF
         CHECK(ui.lookupAction("trongdong-mode-ebpf")->isChecked(&firstRun));
+#if TD_WITH_UINPUT
+        const auto* next = ui.lookupAction("trongdong-mode-uinput");
+#else
         const auto* next = ui.lookupAction("trongdong-mode-preedit");
+#endif
 #else
         CHECK(ui.lookupAction("trongdong-mode-preedit")->isChecked(&firstRun));
         const auto* next = ui.lookupAction("trongdong-mode-surrounding");
@@ -1074,10 +1081,27 @@ int main(int argc,char **argv) {
     CHECK(!ui.lookupAction("trongdong-mode-ebpf"));
 #endif
     auto *globalMode=ui.lookupAction("trongdong-mode-global");
+    std::vector<Action*> expectedModes{preedit, surround};
 #if TD_WITH_EBPF
-    CHECK(globalMode && mode->menu()->actions()==std::vector<Action*>({preedit,surround,ebpf,globalMode}));
-#else
-    CHECK(globalMode && mode->menu()->actions()==std::vector<Action*>({preedit,surround,globalMode}));
+    expectedModes.push_back(ebpf);
+#endif
+#if TD_WITH_UINPUT
+    auto *uinput = ui.lookupAction("trongdong-mode-uinput");
+    CHECK(uinput);
+    expectedModes.push_back(uinput);
+#endif
+    expectedModes.push_back(globalMode);
+    CHECK(globalMode && mode->menu()->actions() == expectedModes);
+#if TD_WITH_UINPUT
+    {
+        Client output(instance, false, "uinput-unavailable");
+        r.settings({{"Output/Mode", "uinput"}, {"Output/DefaultFallback", "Preedit"}});
+        r.focus(output);
+        CHECK(uinput->isChecked(&output));
+        CHECK(r.key(output, FcitxKey_a) && output.preedit() == "a");
+        r.unfocus(output);
+        r.settings({{"Output/Mode", "Preedit"}});
+    }
 #endif
 
     auto *maps=ui.lookupAction("trongdong-map");
@@ -1319,7 +1343,11 @@ int main(int argc,char **argv) {
     CHECK(!r.key(crossMode, FcitxKey_Tab) && state->ebpfRequestId == 0);
     state->ebpfRequestId = 101;
     CHECK(r.key(crossMode, FcitxKey_F6, false, KeyStates{KeyState::Ctrl} | KeyState::Alt));
+#if TD_WITH_UINPUT
+    CHECK(uinput->isChecked(&crossMode) && state->ebpfRequestId == 0);
+#else
     CHECK(preedit->isChecked(&crossMode) && state->ebpfRequestId == 0);
+#endif
     ebpf->activate(&crossMode);
     state->ebpfRequestId = 102;
     CHECK(r.key(crossMode, FcitxKey_a));
@@ -1418,9 +1446,15 @@ int main(int argc,char **argv) {
     CHECK(mode->shortText(&verified)=="Mode: eBPF → Preedit");
     r.unfocus(verified);
 #else
+#if TD_WITH_UINPUT
+    CHECK(uinput->isChecked(&noSur));
+    if constexpr (hasCustomModePopup<Instance>)
+        CHECK(modePopup(noSur.inputPanel())=="Mode: uinput → Preedit");
+#else
     CHECK(preedit->isChecked(&noSur));
     if constexpr (hasCustomModePopup<Instance>)
         CHECK(modePopup(noSur.inputPanel())=="Mode: Preedit");
+#endif
     CHECK(r.key(noSur,FcitxKey_a) && r.key(noSur,FcitxKey_s) && noSur.preedit()=="á");
     r.unfocus(noSur);
     Client appA(instance,true,"mode-a"), appB(instance,true,"mode-b");
@@ -1970,11 +2004,21 @@ int main(int argc,char **argv) {
         CHECK(profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/2") &&
               *profilesDescription.valueByPath("AppProfiles$Ebpf$EbpfProfile/Keymap/Enum/2") == "Extended");
 #else
+#if TD_WITH_UINPUT
+        CHECK(description.valueByPath("Output$OutputSettings/Mode/Enum/2") &&
+              *description.valueByPath("Output$OutputSettings/Mode/Enum/2") == "uinput");
+#else
         CHECK(!description.valueByPath("Output$OutputSettings/Mode/Enum/2"));
+#endif
         CHECK(!description.get("Settings/Ebpf"));
         CHECK(!description.get("Ebpf$EbpfSettings"));
         CHECK(!profilesDescription.get("AppProfiles$Ebpf$EbpfProfile"));
-        for (const auto key : {"Fallback", "Keymap", "Erase"})
+#if TD_WITH_UINPUT
+        CHECK(profilesDescription.get(rowType + "/Fallback"));
+#else
+        CHECK(!profilesDescription.get(rowType + "/Fallback"));
+#endif
+        for (const auto key : {"Keymap", "Erase"})
             CHECK(!profilesDescription.get(rowType + "/" + key));
         r.settings({{"Output/Mode","Surrounding"}});
         r.settings({{"Output/Mode","eBPF"}});
@@ -1987,7 +2031,7 @@ int main(int argc,char **argv) {
         CHECK(surround->isChecked(&profilesClient) && selectVni->isChecked(&profilesClient));
         globalMode->activate(&profilesClient);
         CHECK(preedit->isChecked(&profilesClient) && selectVni->isChecked(&profilesClient));
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         CHECK(csvText()=="app_id,mode,encoding,fallback\nprofile-editor,,VNI Windows,\n");
 #else
         CHECK(csvText()=="app_id,mode,encoding\nprofile-editor,,VNI Windows\n");
@@ -1996,7 +2040,7 @@ int main(int argc,char **argv) {
         r.settings({{"AppProfiles/0/AppId","profile-editor"},
                     {"AppProfiles/0/Mode","Surrounding"},
                     {"AppProfiles/0/Encoding","Unicode NFD"}});
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         CHECK(csvText()=="app_id,mode,encoding,fallback\nprofile-editor,Surrounding,Unicode NFD,\n");
 #else
         CHECK(csvText()=="app_id,mode,encoding\nprofile-editor,Surrounding,Unicode NFD\n");
@@ -2006,7 +2050,7 @@ int main(int argc,char **argv) {
         CHECK(surround->isChecked(&profilesClient));
         CHECK(codecs->shortText(&profilesClient)=="Encoding: Unicode NFD");
         selectGlobal->activate(&profilesClient);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         CHECK(csvText()=="app_id,mode,encoding,fallback\nprofile-editor,Surrounding,,\n");
 #else
         CHECK(csvText()=="app_id,mode,encoding\nprofile-editor,Surrounding,\n");
@@ -2032,7 +2076,7 @@ int main(int argc,char **argv) {
         RawConfig cleared;
         cleared.get("AppProfiles",true);
         engine->setSubConfig("app-profiles", cleared);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         CHECK(csvText()=="app_id,mode,encoding,fallback\n");
 #else
         CHECK(csvText()=="app_id,mode,encoding\n");
@@ -2069,6 +2113,26 @@ int main(int argc,char **argv) {
         CHECK(global.preedit() == "as" && global.text.empty());
         r.unfocus(global);
         r.settings({{"Output/Mode", "Preedit"}});
+    }
+#endif
+#if TD_WITH_UINPUT
+    if (discover) {
+        auto& manager = instance.inputMethodManager();
+        auto group = manager.currentGroup();
+        const auto defaultLayout = group.defaultLayout();
+        if (std::ranges::find(group.inputMethodList(), "trongdong",
+                              &InputMethodGroupItem::name) == group.inputMethodList().end()) {
+            group.inputMethodList().emplace_back("trongdong");
+            manager.setGroup(std::move(group));
+        }
+        CHECK(addon->call<IAddon::setInputLayout>(std::string("us")));
+        CHECK(addon->call<IAddon::inputLayout>() == "us");
+        CHECK(manager.currentGroup().defaultLayout() == defaultLayout);
+        CHECK(!addon->call<IAddon::setInputLayout>(std::string("invalid/not-xkb")));
+        CHECK(addon->call<IAddon::inputLayout>() == "us");
+        CHECK(addon->call<IAddon::setInputLayout>(std::string{}));
+        CHECK(addon->call<IAddon::inputLayout>().empty());
+        CHECK(manager.currentGroup().defaultLayout() == defaultLayout);
     }
 #endif
     std::cout << "Fcitx5 entry point: UTF-8, maps, focus, buffer, native mode chooser, hotkey and strict mode routing passed\n";

@@ -1074,7 +1074,11 @@ void appProfileCsv() {
     const auto unsupported = td::readAppProfiles(
         "mode,extra,app_id,encoding\neBPF,some-other-value,editor,VIQR\n");
     CHECK(!unsupported.at("editor").mode && unsupported.at("editor").encoding == 4);
+#if TD_WITH_UINPUT
+    CHECK(td::writeAppProfiles(unsupported) == "app_id,mode,encoding,fallback\neditor,,VIQR,\n");
+#else
     CHECK(td::writeAppProfiles(unsupported) == "app_id,mode,encoding\neditor,,VIQR\n");
+#endif
     CHECK(td::readAppProfiles("app_id,mode,encoding\na,Preedit,bad\n").at("a").mode == 0);
 #endif
     CHECK(reordered.at("short").encoding == 4 && !reordered.at("short").mode);
@@ -1153,6 +1157,36 @@ void daemonStartupPolicy() {
 }
 #endif
 
+#if TD_WITH_UINPUT
+void uinputVniToneAfterVowelShape() {
+    Fixture f;
+    f.config.mode = TD_MODE_UINPUT;
+    f.config.map = 1;
+    f.config.spell = BRONZECORE_RELAXED;
+    f.config.restore = BRONZECORE_IMMEDIATE;
+    f.configure();
+
+    std::string output;
+    for (const unsigned char k : "tieng61 vie6t5"sv) {
+        const auto plan = f.key(k, {}, 0, 0, TD_FOCUS);
+        CHECK(plan.from_uinput);
+        for (uint32_t erase = 0; erase < plan.erase; ++erase) {
+            CHECK(!output.empty());
+            do {
+                const auto tail = static_cast<unsigned char>(output.back());
+                output.pop_back();
+                if ((tail & 0xC0) != 0x80)
+                    break;
+            } while (!output.empty());
+        }
+        output.append(committed(plan));
+        if (!plan.consume)
+            output.push_back(static_cast<char>(k));
+    }
+    CHECK(output == "tiếng việt");
+}
+#endif
+
 void modesAndNormalization() {
     Fixture f;
     f.config.nfd = 1;
@@ -1189,6 +1223,9 @@ int main(int argc, char** argv) {
     parsingAndMacros();
     codecs();
     modesAndNormalization();
+#if TD_WITH_UINPUT
+    uinputVniToneAfterVowelShape();
+#endif
     appProfileCsv();
     appTypingOptions();
     suggestVowelVariants();

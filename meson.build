@@ -43,7 +43,16 @@ if fcitx.found()
                              'clang-17', required: false)
     ebpf_enabled = libbpf.found() and xcb.found() and xcb_xinput.found() and xcb_xtest.found() and bpf_clang.found()
   endif
-  td_feature_args = ['-DTD_WITH_EBPF=' + (ebpf_enabled ? '1' : '0')]
+  uinput_enabled = false
+  uinput_opt = get_option('uinput')
+  if host_machine.system() == 'linux' and uinput_opt.allowed()
+    uinput_enabled = wayland_keymap_enabled and host_machine.cpu_family() in ['x86_64', 'aarch64', 'riscv64']
+  endif
+  if uinput_opt.enabled() and not uinput_enabled
+    error('uinput requires Linux, Wayland client headers, and libxkbcommon')
+  endif
+  td_feature_args = ['-DTD_WITH_EBPF=' + (ebpf_enabled ? '1' : '0'),
+    '-DTD_WITH_UINPUT=' + (uinput_enabled ? '1' : '0')]
   td_includes = [include_directories('src', 'src/policy')]
   if ebpf_enabled
     td_includes += [include_directories('src/ebpf')]
@@ -113,13 +122,33 @@ if fcitx.found()
     daemon_path = join_paths(get_option('prefix'), get_option('bindir'), 'trongdongd')
     td_addon_args += ['-DTD_EBPF_DAEMON_PATH="' + daemon_path + '"']
   endif
+  td_uinput_deps = []
+  if uinput_enabled
+    td_uinput_deps = wayland_keymap_deps + [auto_xkb]
+    uinputd_path = get_option('prefix') / get_option('bindir') / 'td-uinputd'
+    td_uinput_args = ['-DTD_UINPUT_DAEMON_PATH="' + uinputd_path + '"',
+      '-DTD_UINPUT_FCITX_PATH="' + get_option('fcitx5_executable') + '"']
+    addon_sources += files('src/uinput/client.cpp', 'src/uinput/routes.cpp', 'src/fcitx/input_layout.cpp',
+      'src/daemon/wayland-keymap-monitor.cpp')
+    td_addon_args += td_uinput_args + wayland_keymap_args
+    executable('td-uinputd', ['src/uinput/daemon.cpp', 'src/uinput/device.cpp'],
+      include_directories: include_directories('src'), cpp_args: td_uinput_args,
+      install: true)
+    td_uinput_test = executable('td-uinput-test',
+      ['tests/uinput.cpp', 'src/uinput/routes.cpp', 'src/uinput/device.cpp'],
+      include_directories: include_directories('src'),
+      dependencies: auto_keymap_dep, cpp_args: ['-UNDEBUG'])
+    test('native-uinput-routes-and-sandbox', td_uinput_test)
+    install_headers('src/fcitx/input_layout.hpp', subdir: 'trongdong')
+
+  endif
   td_policy = static_library('td-policy', policy_sources,
     include_directories: td_includes,
     dependencies: [fcitx, bc_dep, unicode], cpp_args: td_feature_args,
     gnu_symbol_visibility: 'hidden', pic: true)
   trongdong = shared_module('trongdong', addon_sources,
     include_directories: td_includes,
-    dependencies: [fcitx, bc_dep, unicode] + td_sys_deps,
+    dependencies: [fcitx, bc_dep, unicode] + td_sys_deps + td_uinput_deps,
     cpp_args: td_addon_args,
     link_with: td_policy, gnu_symbol_visibility: 'hidden',
     link_args: ['-Wl,--exclude-libs,ALL'],

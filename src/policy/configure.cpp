@@ -40,7 +40,7 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
                               c.macros_auto,  c.suggestions,   c.free_marking,
                               c.auto_segment, c.common_dictionary, c.foreign_onset, c.allow_private_input};
     if (c.mode >= modes.size() ||
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         c.fallback >= fallbacks.size() ||
 #endif
         c.codec >= codecNames.size() || c.map > mapTelex ||
@@ -88,7 +88,7 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     next.clearTone = clearToneKeys(next.keymap());
     next.profiles = readAppProfiles(configText(c.app_profiles, maxConfig));
     next.codec = c.codec;
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     next.fallback = c.fallback;
 #endif
     const std::string importPath(configText(c.import_path, 4096));

@@ -91,7 +91,7 @@ int main() {
     RawConfig current;
     restored.save(current);
     CHECK(valueIs(current, "Typing/InputMethod", "VNI"));
-    CHECK(valueIs(current, "AppProfiles/0/Ebpf/Fallback", "Surrounding"));
+    CHECK(valueIs(current, "AppProfiles/0/Fallback", "Surrounding"));
     CHECK(valueIs(current, "AppProfiles/0/Ebpf/Keymap", "Auto"));
     CHECK(valueIs(current, "AppProfiles/0/Typing/MacrosAuto", "Off"));
     CHECK(valueIs(current, "AppProfiles/0/Typing/Suggestions", "On"));

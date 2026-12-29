@@ -27,14 +27,26 @@ namespace td::config {
 using fcitx::EnumAnnotation;
 using fcitx::Key;
 using fcitx::KeyListConstrain;
+enum class Mode { Preedit, Surrounding,
 #if TD_WITH_EBPF
-enum class Mode { Preedit, Surrounding, Ebpf };
+    Ebpf,
+#endif
+#if TD_WITH_UINPUT
+    Uinput,
+#endif
+};
+#if TD_WITH_EBPF && TD_WITH_UINPUT
+FCITX_CONFIG_ENUM_NAME(Mode, "Preedit", "Surrounding", "eBPF", "uinput")
+#elif TD_WITH_EBPF
 FCITX_CONFIG_ENUM_NAME(Mode, "Preedit", "Surrounding", "eBPF")
+#elif TD_WITH_UINPUT
+FCITX_CONFIG_ENUM_NAME(Mode, "Preedit", "Surrounding", "uinput")
+#else
+FCITX_CONFIG_ENUM_NAME(Mode, "Preedit", "Surrounding")
+#endif
+#if TD_WITH_DIRECT
 enum class Fallback { Passthrough, Preedit, Surrounding };
 FCITX_CONFIG_ENUM_NAME(Fallback, "Passthrough", "Preedit", "Surrounding")
-#else
-enum class Mode { Preedit, Surrounding };
-FCITX_CONFIG_ENUM_NAME(Mode, "Preedit", "Surrounding")
 #endif
 enum class OutputCodec {
     Unicode,
@@ -140,13 +152,32 @@ inline constexpr auto defaultOutputMode = Mode::Ebpf;
 #else
 inline constexpr auto defaultOutputMode = Mode::Preedit;
 #endif
+#if TD_WITH_DIRECT
+#define TD_FALLBACK_OPTION \
+    OptionWithAnnotation<Fallback, EnumAnnotation> fallback{ \
+        this, "DefaultFallback", "Default fallback when the output backend is unavailable", Fallback::Preedit};
+#else
+#define TD_FALLBACK_OPTION
+#endif
+#if TD_WITH_UINPUT
+#define TD_INPUT_LAYOUT_OPTION \
+    fcitx::SubConfigOption assignLayout{ \
+        this, "AssignInputLayout", ui::translate(ui::schemaLanguage(), "Assign a Fcitx layout to Trống Đồng…"), \
+        "fcitx://config/addon/trongdong/input-layout"};
+#else
+#define TD_INPUT_LAYOUT_OPTION
+#endif
 FCITX_CONFIGURATION(
     OutputSettings,
     OptionWithAnnotation<Mode, EnumAnnotation> mode{this, "Mode", "Output mode", defaultOutputMode};
     OptionWithAnnotation<OutputCodec, EnumAnnotation> codec{
         this, "OutputCodec", "Default output encoding", OutputCodec::Unicode};
     Option<bool> allowPrivateInput{this, "AllowPrivateInput", "Allow typing in private and password fields", false};
+    TD_FALLBACK_OPTION
+    TD_INPUT_LAYOUT_OPTION
     TD_APP_PROFILES_EDITOR);
+#undef TD_INPUT_LAYOUT_OPTION
+#undef TD_FALLBACK_OPTION
 #undef TD_APP_PROFILES_EDITOR
 
 FCITX_CONFIGURATION(
@@ -216,9 +247,7 @@ FCITX_CONFIGURATION(
     EbpfSettings,
     KeyListOption ebpfKey{this, "EbpfKey", "Select eBPF preference", {}, KeyListConstrain()};
     OptionWithAnnotation<EbpfKeymap, EnumAnnotation> ebpfKeymap{
-        this, "EbpfKeymap", "eBPF Wayland keymap", EbpfKeymap::Auto};
-    OptionWithAnnotation<Fallback, EnumAnnotation> fallback{
-        this, "DefaultFallback", "Default fallback when eBPF is unavailable", Fallback::Preedit};);
+        this, "EbpfKeymap", "eBPF Wayland keymap", EbpfKeymap::Auto};);
 #define TD_OPTIONAL_GROUP Option<EbpfSettings> ebpf{this, "Ebpf", "eBPF"};
 #else
 #define TD_OPTIONAL_GROUP

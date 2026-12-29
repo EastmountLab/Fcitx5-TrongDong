@@ -20,11 +20,15 @@ using fcitx::EventSource;
 using fcitx::EventSourceTime;
 using fcitx::InputContextProperty;
 
+enum class Lane { Preedit, Surrounding,
 #if TD_WITH_EBPF
-enum class Lane { Preedit, Surrounding, Ebpf, Passthrough };
-#else
-enum class Lane { Preedit, Surrounding, Passthrough };
+    Ebpf,
 #endif
+#if TD_WITH_UINPUT
+    Uinput,
+#endif
+    Passthrough
+};
 struct HeldKey {
     uint32_t token;
     std::optional<fcitx::Key> raw;
@@ -44,6 +48,10 @@ struct Context final : InputContextProperty {
     bool applying = false;
     bool observedWhileApplying = false;
     bool hasSuggestions = false;
+#if TD_WITH_UINPUT
+    std::deque<uint16_t> uinputEcho;
+    uint64_t uinputEchoUntilNs = 0;
+#endif
     bool consumedRestoreEscape = false;
     std::string candidateSuggestions;
     uint64_t suggestionRevision = 0;

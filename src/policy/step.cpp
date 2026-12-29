@@ -56,10 +56,10 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
         return;
     }
     c.appChanged(f);
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     c.graphemeErase = e.graphemeErase(f);
     // A composition from a lost session cannot be transferred to a fallback lane.
-    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane == Lane::Ebpf)
+    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane && isDirect(*c.lane))
         c.clear();
 #endif
     const auto snap = snapshot(f);
@@ -75,10 +75,10 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
     }
     if (c.cold && !e.wantsSurrounding(f)) {
         c.clear();
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
         // When the daemon returns, don't reinterpret a raw prefix that the
         // app hasn't acknowledged yet. Explicit mode changes still reset it.
-        c.literal = e.requested(f) == 2 && !(f.flags & TD_DAEMON_UNAVAILABLE);
+        c.literal = isDirectMode(e.requested(f)) && !(f.flags & TD_DAEMON_UNAVAILABLE);
 #endif
     }
     if (c.literal) {
@@ -121,6 +121,9 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
 #if TD_WITH_EBPF
     plan.from_ebpf = lane == Lane::Ebpf;
 #endif
+#if TD_WITH_UINPUT
+    plan.from_uinput = lane == Lane::Uinput;
+#endif
     if (lane == Lane::Preedit && restorePreeditStep(e, c, key, plan))
         return;
     if (key == TD_RAW_ESCAPE)
@@ -132,10 +135,10 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
     else
         wordStep(e, c, lane, snap, key, plan);
 
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
     // An unchanged delimiter can remain a physical key, preserving modifiers
     // held by the user. Keep replacements (including macro expansions) ordered.
-    if (lane == Lane::Ebpf && printable(key) && nonWord(key) && plan.consume &&
+    if (isDirect(lane) && printable(key) && nonWord(key) && plan.consume &&
         !plan.erase && plan.commit_len == 1 && plan.commit[0] == static_cast<char>(key)) {
         plan.commit_len = 0;
         plan.consume = 0;

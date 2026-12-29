@@ -5,6 +5,7 @@
  */
 #pragma once
 #include "localized_option.hpp"
+#include "policy/runtime.hpp"
 #include <cstdint>
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/enum.h>
@@ -13,11 +14,21 @@
 #include <vector>
 
 namespace td::config {
+enum class ProfileMode : uint8_t { Default, Preedit, Surrounding,
 #if TD_WITH_EBPF
-enum class ProfileMode : uint8_t { Default, Preedit, Surrounding, Ebpf };
+    Ebpf,
+#endif
+#if TD_WITH_UINPUT
+    Uinput,
+#endif
+};
+#if TD_WITH_EBPF && TD_WITH_UINPUT
+FCITX_CONFIG_ENUM_NAME(ProfileMode, "Default", "Preedit", "Surrounding", "eBPF", "uinput")
+#elif TD_WITH_EBPF
 FCITX_CONFIG_ENUM_NAME(ProfileMode, "Default", "Preedit", "Surrounding", "eBPF")
+#elif TD_WITH_UINPUT
+FCITX_CONFIG_ENUM_NAME(ProfileMode, "Default", "Preedit", "Surrounding", "uinput")
 #else
-enum class ProfileMode : uint8_t { Default, Preedit, Surrounding };
 FCITX_CONFIG_ENUM_NAME(ProfileMode, "Default", "Preedit", "Surrounding")
 #endif
 
@@ -45,10 +56,12 @@ FCITX_CONFIG_ENUM_NAME(ProfileEncoding, "Default", "Unicode", "TCVN3", "VNI Wind
                        "Vietware Full", "Vietware X", "NCR Decimal", "NCR Hex", "C Unicode Escape",
                        "C UTF-8 Octal")
 
-#if TD_WITH_EBPF
+#if TD_WITH_DIRECT
 enum class ProfileFallback : uint8_t { Default, Passthrough, Preedit, Surrounding };
 FCITX_CONFIG_ENUM_NAME(ProfileFallback, "Default", "Passthrough", "Preedit", "Surrounding")
+#endif
 
+#if TD_WITH_EBPF
 enum class ProfileKeymap : uint8_t { Default, Auto, Extended };
 FCITX_CONFIG_ENUM_NAME(ProfileKeymap, "Default", "Auto", "Extended")
 
@@ -77,9 +90,6 @@ FCITX_CONFIGURATION(
 #if TD_WITH_EBPF
 FCITX_CONFIGURATION(
     EbpfProfile,
-    TooltipEnum<ProfileFallback> fallback{
-        this, "Fallback", "Fallback", ProfileFallback::Default, {}, {},
-        EnumTooltip{"Default uses the global fallback."}};
     TooltipEnum<ProfileKeymap> keymap{
         this, "Keymap", "eBPF Wayland keymap", ProfileKeymap::Default, {}, {},
         EnumTooltip{"Default uses the global keymap."}};
@@ -91,6 +101,14 @@ FCITX_CONFIGURATION(
 #define TD_OPTIONAL_PROFILE_FIELDS
 #endif
 
+#if TD_WITH_DIRECT
+#define TD_PROFILE_FALLBACK \
+    TooltipEnum<ProfileFallback> fallback{ \
+        this, "Fallback", "Fallback", ProfileFallback::Default, {}, {}, \
+        EnumTooltip{"Default uses the global fallback."}};
+#else
+#define TD_PROFILE_FALLBACK
+#endif
 FCITX_CONFIGURATION(
     AppProfile, Option<std::string> appId{this, "AppId", "App ID", {}};
     TooltipEnum<ProfileMode> mode{
@@ -103,7 +121,9 @@ FCITX_CONFIGURATION(
         this, "AllowPrivateInput", "Allow typing in private and password fields", ProfileToggle::Default, {}, {},
         EnumTooltip{"Default uses the global setting."}};
     Option<AppTypingProfile> typing{this, "Typing", "Typing"};
+    TD_PROFILE_FALLBACK
     TD_OPTIONAL_PROFILE_FIELDS);
+#undef TD_PROFILE_FALLBACK
 #undef TD_OPTIONAL_PROFILE_FIELDS
 inline constexpr auto appProfileEditorPath = "app-profiles";
 inline constexpr auto appProfileEditorUri = "fcitx://config/addon/trongdong/app-profiles";
