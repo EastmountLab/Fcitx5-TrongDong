@@ -272,8 +272,6 @@ void ownedSuffixOnly() {
         p = f.key('f', sample, 3, 2, flags);
         CHECK(p.erase == 0 && !p.surrounding_edit);
     }
-    p = f.key('s', "secret", 6, 6, flags | TD_SENSITIVE);
-    CHECK(!p.consume && !p.commit_len && !p.preedit_len);
 }
 
 void delayedAndroidSurrounding() {
@@ -336,8 +334,6 @@ void surroundingMissingEcho() {
             CHECK(!td_defer_pending_reset(f.engine.get(), f.context.get(), &moved));
             const TdFrame blurred{bytes("editor"), {}, 0, 0, TD_PREEDIT};
             CHECK(!td_defer_pending_reset(f.engine.get(), f.context.get(), &blurred));
-            const TdFrame sensitive{bytes("editor"), {}, 0, 0, temporarilyMissing | TD_SENSITIVE};
-            CHECK(!td_defer_pending_reset(f.engine.get(), f.context.get(), &sensitive));
             auto p = f.key('n', {}, 0, 0, temporarilyMissing);
             CHECK(p.erase == 0 && p.consume && committed(p) == "n");
             // Replacing the word requires an exact echo.
@@ -655,8 +651,8 @@ void inlineCompletion() {
         preedit.configure();
         CHECK(shown(preedit.key('a', "abc", 3, 1, flags | TD_PREEDIT, 1)) == "a");
         const auto continued = preedit.key('s', "abcd", 4, 1, flags | TD_PREEDIT, 2);
-        CHECK(continued.consume && shown(continued) == "á" &&
-              !continued.erase && !continued.wait_snapshot && !continued.replace_selection);
+        CHECK(continued.consume && shown(continued) == "á" && !continued.erase &&
+              !continued.wait_snapshot && !continued.replace_selection);
     }
 #if TD_WITH_EBPF
     {
@@ -707,7 +703,7 @@ void inlineCompletion() {
         const auto echoed = f.key('f', "🙂á-right", 2, 2, dbus, 5);
         CHECK(echoed.consume && echoed.erase == 1 && committed(echoed) == "à");
     }
-    for (const auto scenario : {0, 1, 2, 3, 4}) {
+    for (const auto scenario : {0, 1, 2, 3}) {
         Fixture f;
         f.config.mode = 1;
         f.configure();
@@ -724,9 +720,6 @@ void inlineCompletion() {
             result = f.key('s', "zaZZ-existing", 2, 4, flags, 10);
             break;
         case 3:
-            result = f.key('s', "zaZZ-existing", 2, 4, flags | TD_SENSITIVE, 11);
-            break;
-        case 4:
             result = f.key(TD_ESCAPE, "zaZZ-existing", 2, 4, flags, 11);
             break;
         }
@@ -769,7 +762,6 @@ void reopenSurroundingWord() {
     CHECK(!f.key('5', "abc_tiếng", 9, 9, flags, 1).erase);
     td_context_reset(f.context.get());
     CHECK(!f.key('5', "tiếng", 5, 0, flags, 1).consume);
-    CHECK(!f.key('5', "tiếng", 5, 5, flags | TD_SENSITIVE, 1).consume);
     CHECK(!f.key('5', "tiếng", 5, 5, TD_FOCUS, 1).consume);
     const auto noCursor = f.key('5', "tiếng", 2, 2, flags, 1);
     CHECK(!noCursor.erase && !noCursor.erase_after);
@@ -941,8 +933,8 @@ void suggestVowelVariants() {
         return std::string(plan.suggestions, plan.suggestions_len);
     };
     auto choices = hints(f.key('a'));
-    for (const auto* word : {"á", "à", "ả", "ã", "ạ", "ă", "ắ", "ằ", "ẳ", "ẵ", "ặ",
-                              "â", "ấ", "ầ", "ẩ", "ẫ", "ậ"})
+    for (const auto* word :
+         {"á", "à", "ả", "ã", "ạ", "ă", "ắ", "ằ", "ẳ", "ẵ", "ặ", "â", "ấ", "ầ", "ẩ", "ẫ", "ậ"})
         CHECK(choices.find(std::string(word) + "\n") != std::string::npos);
     CHECK(std::count(choices.begin(), choices.end(), '\n') == 71);
     CHECK(shown(f.key('s')) == "á");
@@ -1011,7 +1003,8 @@ void appTypingOptions() {
         return result;
     };
     const auto hint = key('t', "editor");
-    CHECK(std::string_view(hint.suggestions, hint.suggestions_len).find("tiếng") != std::string_view::npos);
+    CHECK(std::string_view(hint.suggestions, hint.suggestions_len).find("tiếng") !=
+          std::string_view::npos);
     CHECK(key('t', "terminal").suggestions_len == 0);
     CHECK(key('t', "chat").suggestions_len == 0);
     CHECK(shown(word("asq", "editor")) == "áq");
@@ -1071,8 +1064,8 @@ void appProfileCsv() {
     CHECK(editor.fallback == 0 && editor.keymap == 1);
 #else
     CHECK(editor.mode == 1 && editor.encoding == 3);
-    const auto unsupported = td::readAppProfiles(
-        "mode,extra,app_id,encoding\neBPF,some-other-value,editor,VIQR\n");
+    const auto unsupported =
+        td::readAppProfiles("mode,extra,app_id,encoding\neBPF,some-other-value,editor,VIQR\n");
     CHECK(!unsupported.at("editor").mode && unsupported.at("editor").encoding == 4);
 #if TD_WITH_UINPUT
     CHECK(td::writeAppProfiles(unsupported) == "app_id,mode,encoding,fallback\neditor,,VIQR,\n");
@@ -1084,8 +1077,8 @@ void appProfileCsv() {
     CHECK(reordered.at("short").encoding == 4 && !reordered.at("short").mode);
     CHECK(td::readAppProfiles(td::writeAppProfiles(reordered)) == reordered);
     CHECK(td::readAppProfiles("app_id\neditor\n").empty());
-    CHECK(td::readAppProfiles("note,app_id,mode\nhello,editor,Surrounding\n")
-              .at("editor").mode == 1);
+    CHECK(td::readAppProfiles("note,app_id,mode\nhello,editor,Surrounding\n").at("editor").mode ==
+          1);
     td::updateAppProfile(profiles, "editor", false, {});
     CHECK(!profiles.at("editor").mode && profiles.at("editor").encoding == 3);
     td::updateAppProfile(profiles, "editor", true, {});
@@ -1093,9 +1086,8 @@ void appProfileCsv() {
     td::updateAppProfile(profiles, "editor", false, 0);
     CHECK(profiles.at("editor").mode == 0 && profiles.at("tool,\"special\"").encoding == 4);
     for (auto invalid :
-         {"bad,header\n", "mode,app_id\nSurrounding\n",
-          "app_id,app_id\na,b\n", "app_id,mode,mode\na,Preedit,Surrounding\n",
-          "app_id,note\na,\"bad\"quote\n",
+         {"bad,header\n", "mode,app_id\nSurrounding\n", "app_id,app_id\na,b\n",
+          "app_id,mode,mode\na,Preedit,Surrounding\n", "app_id,note\na,\"bad\"quote\n",
 #if TD_WITH_EBPF
           "app_id,mode,encoding\na,,Unicode,\n", "app_id,mode,encoding\na,Surrounding,bad\n",
 #else

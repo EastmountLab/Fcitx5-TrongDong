@@ -27,7 +27,7 @@ if [ "${3:-}" = "--check-logging" ]; then
     fi
     grep -Eq '\[trongdong\] config: (settings rejected: Invalid custom rule|Android editor settings rejected:)' "$log"
     grep -Fq 'addon activate' "$log"
-    if grep -Eq 'BAD_RULE_PAYLOAD|PRIVATE_SURROUNDING_PAYLOAD|PRIVATE_PASSWORD_PREEDIT|PRIVATE_SURROUNDING_TEXT|key=' "$log"; then
+    if grep -Eq 'BAD_RULE_PAYLOAD|PRIVATE_SURROUNDING_PAYLOAD|key=' "$log"; then
         echo 'Sensitive data in diagnostic log' >&2
         exit 1
     fi

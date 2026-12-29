@@ -17,17 +17,40 @@ namespace {
 constexpr std::string_view header = "app_id,mode,encoding,fallback,keymap,erase";
 constexpr std::string_view previousHeader = "app_id,mode,encoding,fallback,keymap";
 constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
-enum ProfileColumn { AppId, Mode, Encoding, Fallback, Keymap, Erase, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
-constexpr std::array<string_view, ColumnCount> columnNames{
-    "app_id", "mode", "encoding", "fallback", "keymap", "erase", "suggestions", "macros_auto", "restore", "allow_private_input"};
+enum ProfileColumn {
+    AppId,
+    Mode,
+    Encoding,
+    Fallback,
+    Keymap,
+    Erase,
+    Suggestions,
+    MacrosAuto,
+    Restore,
+    ColumnCount
+};
+constexpr std::array<string_view, ColumnCount> columnNames{"app_id",      "mode",        "encoding",
+                                                           "fallback",    "keymap",      "erase",
+                                                           "suggestions", "macros_auto", "restore"};
 #elif TD_WITH_UINPUT
 constexpr std::string_view fallbackHeader = "app_id,mode,encoding,fallback";
-enum ProfileColumn { AppId, Mode, Encoding, Fallback, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
-constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding", "fallback", "suggestions", "macros_auto", "restore", "allow_private_input"};
+enum ProfileColumn {
+    AppId,
+    Mode,
+    Encoding,
+    Fallback,
+    Suggestions,
+    MacrosAuto,
+    Restore,
+    ColumnCount
+};
+constexpr std::array<string_view, ColumnCount> columnNames{
+    "app_id", "mode", "encoding", "fallback", "suggestions", "macros_auto", "restore"};
 #else
 constexpr std::string_view header = "app_id,mode,encoding";
-enum ProfileColumn { AppId, Mode, Encoding, Suggestions, MacrosAuto, Restore, AllowPrivateInput, ColumnCount };
-constexpr std::array<string_view, ColumnCount> columnNames{"app_id", "mode", "encoding", "suggestions", "macros_auto", "restore", "allow_private_input"};
+enum ProfileColumn { AppId, Mode, Encoding, Suggestions, MacrosAuto, Restore, ColumnCount };
+constexpr std::array<string_view, ColumnCount> columnNames{"app_id",      "mode",        "encoding",
+                                                           "suggestions", "macros_auto", "restore"};
 #endif
 
 bool validAppId(string_view name) {
@@ -74,8 +97,7 @@ std::string csvField(string_view& row) {
     throw std::invalid_argument("Unclosed quoted app profile field");
 }
 
-template <typename Visitor>
-size_t visitCsvRow(string_view row, Visitor visit) {
+template <typename Visitor> size_t visitCsvRow(string_view row, Visitor visit) {
     for (size_t i = 0;; ++i) {
         visit(i, csvField(row));
         if (row.empty())
@@ -162,7 +184,6 @@ AppProfiles readAppProfiles(string_view input) {
         profile.suggestions = choice(fields[Suggestions], profileToggles);
         profile.macrosAuto = choice(fields[MacrosAuto], profileToggles);
         profile.restore = choice(fields[Restore], restoreModes);
-        profile.allowPrivateInput = choice(fields[AllowPrivateInput], profileToggles);
         if (!validAppId(name) || !profiles.try_emplace(std::move(name), profile).second)
             throw std::invalid_argument("Invalid or duplicate app ID in profiles");
     }
@@ -172,12 +193,10 @@ AppProfiles readAppProfiles(string_view input) {
 
 std::string writeAppProfiles(const AppProfiles& profiles) {
 #if TD_WITH_EBPF
-    const bool hasKeymap = std::ranges::any_of(profiles, [](const auto& row) {
-        return row.second.keymap.has_value();
-    });
-    const bool hasErase = std::ranges::any_of(profiles, [](const auto& row) {
-        return row.second.erase.has_value();
-    });
+    const bool hasKeymap = std::ranges::any_of(
+        profiles, [](const auto& row) { return row.second.keymap.has_value(); });
+    const bool hasErase =
+        std::ranges::any_of(profiles, [](const auto& row) { return row.second.erase.has_value(); });
     std::string result(hasErase ? header : hasKeymap ? previousHeader : fallbackHeader);
 #elif TD_WITH_UINPUT
     std::string result(fallbackHeader);
@@ -189,18 +208,12 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
     });
     if (hasTyping)
         result += ",suggestions,macros_auto,restore";
-    const bool hasPrivate = std::ranges::any_of(profiles, [](const auto& row) {
-        return row.second.allowPrivateInput.has_value();
-    });
-    if (hasPrivate)
-        result += ",allow_private_input";
     result += '\n';
     for (const auto& [name, selection] : profiles) {
         if (!validAppId(name) || (selection.mode && *selection.mode >= modes.size()) ||
             (selection.suggestions && *selection.suggestions >= profileToggles.size()) ||
             (selection.macrosAuto && *selection.macrosAuto >= profileToggles.size()) ||
             (selection.restore && *selection.restore >= restoreModes.size()) ||
-            (selection.allowPrivateInput && *selection.allowPrivateInput >= profileToggles.size()) ||
 #if TD_WITH_DIRECT
             (selection.fallback && *selection.fallback >= fallbacks.size()) ||
 #endif
@@ -245,11 +258,6 @@ std::string writeAppProfiles(const AppProfiles& profiles) {
             appendChoice(selection.suggestions, profileToggles);
             appendChoice(selection.macrosAuto, profileToggles);
             appendChoice(selection.restore, restoreModes);
-        }
-        if (hasPrivate) {
-            result += ',';
-            if (selection.allowPrivateInput)
-                writeField(result, profileToggles[*selection.allowPrivateInput]);
         }
         result += '\n';
     }

@@ -11,8 +11,7 @@ bool Addon::applyPreedit(InputContext& ic, Context& s, const TdPlan& p) {
     if (!p.commit_len)
         return finishFcitxPlan(ic, s, p, false);
     if (!commitFcitx(ic, s, p, true, false)) {
-        if (!isPrivate(ic))
-            TD_DEBUG("preedit: commit cancelled; input context no longer editable");
+        TD_DEBUG("preedit: commit cancelled; input context no longer editable");
         return false;
     }
     return finishFcitxPlan(ic, s, p, true);

@@ -229,8 +229,6 @@ if fcitx.found()
         args: [smoke, trongdong, '--check-fallback-busy'], depends: [trongdong])
       test('fcitx5-ebpf-shift-passthrough', find_program('tests/run-smoke.sh'),
         args: [smoke, trongdong, '--check-shift-passthrough'], depends: [trongdong])
-      test('fcitx5-ebpf-private-allowed', find_program('tests/run-smoke.sh'),
-        args: [smoke, trongdong, '--check-private-ebpf'], depends: [trongdong])
       config_ui_test = executable('td-config-ui-test',
         ['tests/config_ui.cpp', 'src/config/settings.cpp', 'src/config/app_profiles.cpp',
          'src/config/custom_keymap.cpp',

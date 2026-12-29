@@ -113,7 +113,6 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
     }
     TdConfig c{};
     c.mode = static_cast<uint8_t>(*next.output->mode);
-    c.allow_private_input = *next.output->allowPrivateInput;
     c.map = static_cast<uint8_t>(*next.typing->map);
     c.pending = static_cast<uint8_t>(*next.typing->pending);
     c.spell = static_cast<uint8_t>(*next.typing->spell);
@@ -126,8 +125,8 @@ bool applySettings(Settings& settings, TdEngine* engine, const RawConfig& rawCon
     c.free_marking = syllables == SyllableHandling::FreeMarking;
     c.auto_segment = syllables == SyllableHandling::AutoSegment;
     c.common_dictionary = *next.lexicon->commonDictionary;
-    const auto dictionaryPath = c.common_dictionary ? dictionarySourcePath(*next.lexicon)
-                                                    : std::string{};
+    const auto dictionaryPath =
+        c.common_dictionary ? dictionarySourcePath(*next.lexicon) : std::string{};
     c.dictionary_path = bytes(dictionaryPath);
     if (c.common_dictionary && usesEditedDictionary(*next.lexicon))
         c.dictionary_override = bytes(*next.lexicon->editedDictionaryWords);

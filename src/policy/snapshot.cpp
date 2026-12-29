@@ -7,7 +7,7 @@
 #include "text.hpp"
 
 namespace td {
-bool focused(const TdFrame& frame) { return (frame.flags & (TD_FOCUS | TD_SENSITIVE)) == TD_FOCUS; }
+bool focused(const TdFrame& frame) { return (frame.flags & TD_FOCUS) != 0; }
 bool hasPreedit(const TdFrame& frame) { return (frame.flags & TD_PREEDIT) != 0; }
 std::optional<string_view> view(TdBytes span, size_t max) {
     if (span.len == 0) {

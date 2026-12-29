@@ -16,7 +16,8 @@ using XkbMap = std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)>;
 
 XkbMap compileLayout(const std::string& value) {
     const auto invalid = [] { return XkbMap(nullptr, xkb_keymap_unref); };
-    if (value.empty() || value.size() > 128 || value.find_first_not_of(
+    if (value.empty() || value.size() > 128 ||
+        value.find_first_not_of(
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != value.npos)
         return invalid();
     const auto sep = value.find('-');
@@ -29,9 +30,8 @@ XkbMap compileLayout(const std::string& value) {
     if (!context)
         return invalid();
     const xkb_rule_names names{"evdev", "pc105", layout.c_str(), variant.c_str(), ""};
-    XkbMap map(
-        xkb_keymap_new_from_names(context.get(), &names, XKB_KEYMAP_COMPILE_NO_FLAGS),
-        xkb_keymap_unref);
+    XkbMap map(xkb_keymap_new_from_names(context.get(), &names, XKB_KEYMAP_COMPILE_NO_FLAGS),
+               xkb_keymap_unref);
     if (!map || xkb_keymap_num_layouts(map.get()) != 1)
         return invalid();
     return map;
@@ -73,8 +73,7 @@ void Addon::scheduleUinputLayout() {
             bool requested = false;
             instance_->inputContextManager().foreachFocused([&](fcitx::InputContext* ic) {
                 const auto& s = *ic->propertyFor(&factory_);
-                if (s.enabled && ic->hasFocus() && !isPrivate(*ic) &&
-                    requestedMode(ic) == Mode::Uinput)
+                if (s.enabled && ic->hasFocus() && requestedMode(ic) == Mode::Uinput)
                     requested = true;
                 return !requested;
             });
@@ -96,21 +95,7 @@ void Addon::scheduleUinputLayout() {
                 return true;
             }
 
-            constexpr const char* layout = "trongdong_us";
-            const auto target = compileLayout(layout);
-            auto routes = td::uinput::findRoutes(target.get(), 0);
-            if (routes.empty()) {
-                TD_WARN("uinput: packaged layout is missing or does not support the required key routes");
-                return true;
-            }
-            if (!setInputLayout(layout)) {
-                TD_WARN("uinput: could not assign the packaged layout to the Fcitx entry");
-                return true;
-            }
-            uinputLayoutAttempt_ = std::pair(attempt.first, std::string(layout));
-            uinput_->setFcitxRoutes(std::move(routes));
-            TD_DEBUG("uinput: assigned trongdong_us and using its routes");
-            updateAllModeActions();
+            TD_DEBUG("uinput: system keymap has no usable routes; leaving Fcitx layout unchanged");
             return true;
         });
     }

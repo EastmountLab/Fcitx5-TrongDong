@@ -5,10 +5,10 @@
  */
 #include "addon.hpp"
 #include "log.hpp"
+#include <algorithm>
 #include <fcitx-utils/key.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/instance.h>
-#include <algorithm>
 #include <utility>
 
 namespace td::frontend {
@@ -56,12 +56,12 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
     // If autocomplete rejects the empty commit or selects a different
     // suggestion, no surrounding deletion was authorized. Give this same
     // focused application the original keys so it owns the selection.
-    const bool completion = s.completionWaitApp && mayUseHeld(ic, s) &&
-                            *s.completionWaitApp == copy(current.app);
+    const bool completion =
+        s.completionWaitApp && mayUseHeld(ic, s) && *s.completionWaitApp == copy(current.app);
 #if TD_WITH_EBPF
-    const bool ebpf = s.ebpfRequestId != 0 ||
-                      std::any_of(s.heldKeys.begin(), s.heldKeys.end(),
-                                  [](const HeldKey& key) { return key.awaitingEbpf; });
+    const bool ebpf =
+        s.ebpfRequestId != 0 || std::any_of(s.heldKeys.begin(), s.heldKeys.end(),
+                                            [](const HeldKey& key) { return key.awaitingEbpf; });
 #endif
     const bool same = mayUseHeld(ic, s) && td_echo_state(engine_.get(), s.policy.get(), &current) !=
                                                TdEchoState::Conflict;
@@ -130,8 +130,7 @@ void Addon::armEchoTimeout(InputContext& ic, Context& s) {
 #endif
                 drainKeys(ic, s);
                 if (!s.heldKeys.empty()) {
-                    if (!isPrivate(ic))
-                        TD_WARN("surrounding: snapshot confirmation timed out");
+                    TD_WARN("surrounding: snapshot confirmation timed out");
                     settleHeldLiteral(ic, s);
                     updateLane(ic, s);
                 }
@@ -146,8 +145,7 @@ void Addon::armEchoTimeout(InputContext& ic, Context& s) {
 void Addon::enqueue(InputContext& ic, Context& s, HeldKey key, bool first) {
     constexpr size_t maxHeld = 128;
     if (s.heldKeys.size() == maxHeld) {
-        if (!isPrivate(ic))
-            TD_WARN("delivery: pending input queue reached its limit");
+        TD_WARN("delivery: pending input queue reached its limit");
         if (first) {
             s.heldKeys.insert(s.heldKeys.begin(), std::move(key));
             settleHeldLiteral(ic, s);
@@ -188,8 +186,7 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
         const auto current = frame(ic, s, explicitEcho);
         const auto echo = td_echo_state(engine_.get(), s.policy.get(), &current);
         if (echo == TdEchoState::Conflict) {
-            if (!isPrivate(ic))
-                TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
+            TD_DEBUG("surrounding: discarded pending edit after conflicting snapshot");
             settleHeldLiteral(ic, s);
             return;
         }

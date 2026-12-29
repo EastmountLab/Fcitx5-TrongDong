@@ -37,14 +37,3 @@ chọn **Passthrough**, **Preedit** (mặc định) hoặc **Surrounding**. **Pa
 Menu lưu chế độ theo ứng dụng. **Use global mode for this app** khôi phục
 chế độ chung cho ứng dụng đó. Phím **Cycle output mode** (mặc định Ctrl + phím dấu huyền) hiện thông báo
 Fcitx5 với chế độ vừa chọn.
-
-
-## Ô riêng tư và mật khẩu
-
-Mặc định Trống Đồng chuyển nguyên phím vào các ô mà frontend đánh dấu riêng tư
-hoặc mật khẩu: phím tới thẳng ứng dụng và không qua bộ gõ. Bật **Cho gõ trong
-ô riêng tư và mật khẩu** trong mục **Output** để gõ tiếng Việt ở các ô đó.
-Hồ sơ theo ứng dụng có thể ghi đè với **On**, **Off** hoặc dùng mặc định chung.
-
-Khi được bật, mọi chế độ (Preedit, Surrounding, eBPF) hoạt động bình thường.
-Trống Đồng không ghi log phiên gõ từ các ô đó.

@@ -16,7 +16,9 @@ namespace td::frontend {
 using namespace fcitx;
 
 namespace {
-constexpr auto modeNames = std::to_array<const char*>({"Preedit", "Surrounding",
+constexpr auto modeNames = std::to_array<const char*>({
+    "Preedit",
+    "Surrounding",
 #if TD_WITH_EBPF
     "eBPF",
 #endif
@@ -60,10 +62,10 @@ Mode Addon::requestedMode(InputContext* ic) {
 
 #if TD_WITH_EBPF
 void Addon::markDaemonAvailability(TdFrame& frame, const Context& s) {
-    if ((frame.flags & (TD_FOCUS | TD_SENSITIVE)) != TD_FOCUS ||
+    if (!(frame.flags & TD_FOCUS) ||
         static_cast<Mode>(td_mode(engine_.get(), s.policy.get(), &frame)) != Mode::Ebpf)
         return;
-    auto&          client = td::EbpfClient::instance();
+    auto& client = td::EbpfClient::instance();
     const uint64_t focusGen = client.focusGeneration();
     // The daemon is unusable for this focus epoch when it is disconnected,
     // has no focused client socket yet, or failed an edit for this epoch.
@@ -83,8 +85,7 @@ Lane Addon::effectiveLane(InputContext* ic) {
     markDaemonAvailability(f, s);
 #endif
 #if TD_WITH_UINPUT
-    if ((f.flags & (TD_FOCUS | TD_SENSITIVE)) == TD_FOCUS &&
-        requestedMode(ic) == Mode::Uinput && !uinputAvailable())
+    if ((f.flags & TD_FOCUS) && requestedMode(ic) == Mode::Uinput && !uinputAvailable())
         f.flags |= TD_DAEMON_UNAVAILABLE;
 #endif
     return static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
@@ -105,7 +106,6 @@ void Addon::updateAllModeActions() {
     instance_->inputContextManager().foreachFocused([this](InputContext* ic) {
         auto& s = *ic->propertyFor(&factory_);
         if (s.enabled) {
-            syncPrivacy(*ic, s);
             for (auto& choice : choices_) {
                 choice.update(ic);
             }
@@ -155,7 +155,8 @@ bool Addon::setMode(InputContext* ic, uint8_t mode) {
     if (requestedMode(ic) == Mode::Uinput)
         uinputAvailable();
 #endif
-    settings_.output.mutableValue()->mode.setValue(static_cast<Mode>(td_mode(engine_.get(), nullptr, &global)));
+    settings_.output.mutableValue()->mode.setValue(
+        static_cast<Mode>(td_mode(engine_.get(), nullptr, &global)));
 #if TD_WITH_EBPF
     syncEbpf();
 #endif
@@ -178,7 +179,8 @@ void Addon::setCodec(InputContext* ic, uint8_t value) {
     const auto f = frame(*ic, *ic->propertyFor(&factory_));
     if (!td_choose_codec(engine_.get(), &f, value))
         return;
-    settings_.output.mutableValue()->codec.setValue(static_cast<OutputCodec>(requestedCodec(nullptr)));
+    settings_.output.mutableValue()->codec.setValue(
+        static_cast<OutputCodec>(requestedCodec(nullptr)));
     persistSettings();
     updateAllModeActions();
 }
@@ -210,7 +212,9 @@ void Addon::setupCodecActions() {
             choice.text = [this, i](InputContext*) { return label(td::codecNames[i]); };
             choice.checked = [this, i](InputContext* ic) { return requestedCodec(ic) == i; };
         } else {
-            choice.text = [this](InputContext*) { return label("Use global encoding for this app"); };
+            choice.text = [this](InputContext*) {
+                return label("Use global encoding for this app");
+            };
         }
         choice.click = [this, i](InputContext* ic) { setCodec(ic, static_cast<uint8_t>(i)); };
         ui.registerAction(ids[i], &choice);
@@ -233,13 +237,12 @@ void Addon::setupModeActions() {
                                       : label("Mode: ") + requested + " → " + effective;
     };
     modeAction_.detail = [this](InputContext* ic) {
-        return label("Requested: ") + label(modeName(requestedMode(ic))) +
-               label("; current: ") + label(laneName(effectiveLane(ic)));
+        return label("Requested: ") + label(modeName(requestedMode(ic))) + label("; current: ") +
+               label(laneName(effectiveLane(ic)));
     };
     ui.registerAction("trongdong-mode", &modeAction_);
     constexpr std::array<const char*, td::modes.size() + 1> names{
-        "trongdong-mode-preedit",
-        "trongdong-mode-surrounding",
+        "trongdong-mode-preedit", "trongdong-mode-surrounding",
 #if TD_WITH_EBPF
         "trongdong-mode-ebpf",
 #endif

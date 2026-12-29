@@ -7,8 +7,8 @@
 #include "log.hpp"
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
-#include <functional>
 #include <fcitx/inputpanel.h>
+#include <functional>
 #include <string_view>
 
 namespace td::frontend {
@@ -27,7 +27,7 @@ void Addon::setPreedit(InputContext& ic, std::string_view shown) {
 
 namespace {
 class SuggestionCandidate final : public CandidateWord {
-public:
+  public:
     using Select = std::function<void(InputContext*)>;
 
     SuggestionCandidate(std::string_view word, Select select)
@@ -39,7 +39,7 @@ public:
         invoke(ic);
     }
 
-private:
+  private:
     Select select_;
 };
 } // namespace
@@ -63,7 +63,8 @@ void Addon::setSuggestions(InputContext& ic, Context& s, std::string_view shown)
         while (!shown.empty() && token < TD_SUGGEST_END) {
             const auto end = shown.find('\n');
             const auto item = token++;
-            list->append<SuggestionCandidate>(shown.substr(0, end),
+            list->append<SuggestionCandidate>(
+                shown.substr(0, end),
                 [this, owner = ic.watch(), revision, item](InputContext* target) {
                     if (!target || !owner.isValid() || owner.get() != target)
                         return;
@@ -84,8 +85,7 @@ void Addon::setSuggestions(InputContext& ic, Context& s, std::string_view shown)
 }
 
 void Addon::clear(InputContext& ic, Context& s) {
-    if (!isPrivate(ic))
-        TD_DEBUG("addon clear program=" + ic.program());
+    TD_DEBUG("addon clear program=" + ic.program());
     discardHeld(s);
 #if TD_WITH_EBPF
     s.ebpfEcho.clear();

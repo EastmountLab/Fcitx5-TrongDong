@@ -16,7 +16,9 @@
 struct TdEngine;
 
 namespace td {
-inline constexpr auto modes = std::to_array<std::string_view>({"Preedit", "Surrounding",
+inline constexpr auto modes = std::to_array<std::string_view>({
+    "Preedit",
+    "Surrounding",
 #if TD_WITH_EBPF
     "eBPF",
 #endif
@@ -42,15 +44,15 @@ struct AppPreference {
 #if TD_WITH_EBPF
     std::optional<uint8_t> keymap{}, erase{};
 #endif
-    std::optional<uint8_t> suggestions{}, macrosAuto{}, restore{}, allowPrivateInput{};
+    std::optional<uint8_t> suggestions{}, macrosAuto{}, restore{};
     bool empty() const {
-        return !mode && !encoding && !suggestions && !macrosAuto && !restore && !allowPrivateInput
-    #if TD_WITH_DIRECT
+        return !mode && !encoding && !suggestions && !macrosAuto && !restore
+#if TD_WITH_DIRECT
                && !fallback
-    #endif
-    #if TD_WITH_EBPF
+#endif
+#if TD_WITH_EBPF
                && !keymap && !erase
-    #endif
+#endif
             ;
     }
     bool operator==(const AppPreference&) const = default;

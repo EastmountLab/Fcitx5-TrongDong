@@ -42,9 +42,6 @@ Bộ gõ tiếng Việt cho Fcitx5. Addon viết bằng C++20 và link tĩnh Bro
 - **Nhớ chế độ theo ứng dụng**: menu lưu chế độ đưa chữ riêng cho từng ứng dụng; hồ sơ ứng dụng
   còn đặt được bảng mã, kiểu gõ, gợi ý từ và chế độ dự phòng. Xem
   [hồ sơ ứng dụng](docs/auxiliary.md#cấu-hình-theo-ứng-dụng).
-- **Ô riêng tư và mật khẩu**: mặc định phím đi thẳng vào ứng dụng, không qua bộ gõ; bật
-  **Cho gõ trong ô riêng tư và mật khẩu** để mọi chế độ hoạt động bình thường ở các ô đó. Xem
-  [chế độ nhập](docs/modes.md#ô-riêng-tư-và-mật-khẩu).
 
 ### Giao diện
 

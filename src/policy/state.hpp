@@ -17,7 +17,7 @@
 namespace td {
 struct Dictionary;
 class SuggestionIndex;
-}
+} // namespace td
 
 struct TdTyping {
     BronzeCoreConfig cfg{};
@@ -81,7 +81,7 @@ struct TdEngine {
     uint8_t map{}, mode{}, codec{};
 #endif
     bool macrosAuto{true};
-    bool nfd{}, suggestions{}, autoSegment{}, allowPrivateInput{};
+    bool nfd{}, suggestions{}, autoSegment{};
     std::shared_ptr<const td::Dictionary> dictionary;
     std::shared_ptr<const td::SuggestionIndex> suggestionIndex;
     uint64_t epoch{1};

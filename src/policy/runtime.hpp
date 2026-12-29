@@ -17,20 +17,20 @@ typedef struct {
 } TdBytes;
 typedef struct {
     uint8_t mode, map, pending, spell, restore, modern, grapheme, nfd;
-    uint8_t macros_auto, suggestions, allow_private_input;
+    uint8_t macros_auto, suggestions;
     uint8_t free_marking, auto_segment, common_dictionary, foreign_onset;
 #if TD_WITH_DIRECT
     uint8_t codec, fallback;
 #else
     uint8_t codec;
 #endif
-    TdBytes custom, lexicon, app_profiles, import_path, export_path, dictionary_path, dictionary_override;
+    TdBytes custom, lexicon, app_profiles, import_path, export_path, dictionary_path,
+        dictionary_override;
 } TdConfig;
 enum {
     TD_FOCUS = 1,
     TD_PREEDIT = 2,
     TD_SURROUNDING = 4,
-    TD_SENSITIVE = 8,
     TD_SERIAL_ECHO = 16,
     TD_COMMIT_CURSOR = 32,
     TD_DELETE_SELECTION = 64,
@@ -74,7 +74,6 @@ void td_engine_free(TdEngine*);
 int td_engine_configure(TdEngine*, const TdConfig*);
 TdBytes td_engine_error(const TdEngine*);
 TdBytes td_engine_lexicon(const TdEngine*);
-bool td_allows_private_input(const TdEngine*, TdBytes app);
 TdContext* td_context_new(void);
 void td_context_free(TdContext*);
 void td_context_reset(TdContext*);

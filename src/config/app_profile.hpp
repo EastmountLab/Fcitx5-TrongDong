@@ -14,7 +14,10 @@
 #include <vector>
 
 namespace td::config {
-enum class ProfileMode : uint8_t { Default, Preedit, Surrounding,
+enum class ProfileMode : uint8_t {
+    Default,
+    Preedit,
+    Surrounding,
 #if TD_WITH_EBPF
     Ebpf,
 #endif
@@ -77,24 +80,44 @@ FCITX_CONFIG_ENUM_NAME(ProfileRestore, "Default", "Off", "OnCommit", "Immediate"
 
 FCITX_CONFIGURATION(
     AppTypingProfile,
-    TooltipEnum<ProfileToggle> suggestions{
-        this, "Suggestions", "Word suggestions", ProfileToggle::Default, {}, {},
-        EnumTooltip{"Default uses the global setting."}};
-    TooltipEnum<ProfileToggle> macrosAuto{
-        this, "MacrosAuto", "Auto-expand macros", ProfileToggle::Default, {}, {},
-        EnumTooltip{"Default uses the global setting."}};
-    TooltipEnum<ProfileRestore> restore{
-        this, "Restore", "Restore invalid input", ProfileRestore::Default, {}, {},
-        EnumTooltip{"Default uses the global setting."}};);
+    TooltipEnum<ProfileToggle> suggestions{this,
+                                           "Suggestions",
+                                           "Word suggestions",
+                                           ProfileToggle::Default,
+                                           {},
+                                           {},
+                                           EnumTooltip{"Default uses the global setting."}};
+    TooltipEnum<ProfileToggle> macrosAuto{this,
+                                          "MacrosAuto",
+                                          "Auto-expand macros",
+                                          ProfileToggle::Default,
+                                          {},
+                                          {},
+                                          EnumTooltip{"Default uses the global setting."}};
+    TooltipEnum<ProfileRestore> restore{this,
+                                        "Restore",
+                                        "Restore invalid input",
+                                        ProfileRestore::Default,
+                                        {},
+                                        {},
+                                        EnumTooltip{"Default uses the global setting."}};);
 
 #if TD_WITH_EBPF
 FCITX_CONFIGURATION(
-    EbpfProfile,
-    TooltipEnum<ProfileKeymap> keymap{
-        this, "Keymap", "eBPF Wayland keymap", ProfileKeymap::Default, {}, {},
-        EnumTooltip{"Default uses the global keymap."}};
+    EbpfProfile, TooltipEnum<ProfileKeymap> keymap{this,
+                                                   "Keymap",
+                                                   "eBPF Wayland keymap",
+                                                   ProfileKeymap::Default,
+                                                   {},
+                                                   {},
+                                                   EnumTooltip{"Default uses the global keymap."}};
     TooltipEnum<ProfileErase> erase{
-        this, "Erase", "eBPF NFD erase unit", ProfileErase::Default, {}, {},
+        this,
+        "Erase",
+        "eBPF NFD erase unit",
+        ProfileErase::Default,
+        {},
+        {},
         EnumTooltip{"Default deletes whole characters with their combining marks."}};);
 #define TD_OPTIONAL_PROFILE_FIELDS Option<EbpfProfile> ebpf{this, "Ebpf", "eBPF"};
 #else
@@ -102,27 +125,35 @@ FCITX_CONFIGURATION(
 #endif
 
 #if TD_WITH_DIRECT
-#define TD_PROFILE_FALLBACK \
-    TooltipEnum<ProfileFallback> fallback{ \
-        this, "Fallback", "Fallback", ProfileFallback::Default, {}, {}, \
-        EnumTooltip{"Default uses the global fallback."}};
+#define TD_PROFILE_FALLBACK                                                                        \
+    TooltipEnum<ProfileFallback> fallback{this,                                                    \
+                                          "Fallback",                                              \
+                                          "Fallback",                                              \
+                                          ProfileFallback::Default,                                \
+                                          {},                                                      \
+                                          {},                                                      \
+                                          EnumTooltip{"Default uses the global fallback."}};
 #else
 #define TD_PROFILE_FALLBACK
 #endif
-FCITX_CONFIGURATION(
-    AppProfile, Option<std::string> appId{this, "AppId", "App ID", {}};
-    TooltipEnum<ProfileMode> mode{
-        this, "Mode", "Mode", ProfileMode::Default, {}, {},
-        EnumTooltip{"Default uses the global mode."}};
-    TooltipEnum<ProfileEncoding> encoding{
-        this, "Encoding", "Encoding", ProfileEncoding::Default, {}, {},
-        EnumTooltip{"Default uses the global encoding."}};
-    TooltipEnum<ProfileToggle> allowPrivateInput{
-        this, "AllowPrivateInput", "Allow typing in private and password fields", ProfileToggle::Default, {}, {},
-        EnumTooltip{"Default uses the global setting."}};
-    Option<AppTypingProfile> typing{this, "Typing", "Typing"};
-    TD_PROFILE_FALLBACK
-    TD_OPTIONAL_PROFILE_FIELDS);
+FCITX_CONFIGURATION(AppProfile, Option<std::string> appId{this, "AppId", "App ID", {}};
+                    TooltipEnum<ProfileMode> mode{this,
+                                                  "Mode",
+                                                  "Mode",
+                                                  ProfileMode::Default,
+                                                  {},
+                                                  {},
+                                                  EnumTooltip{"Default uses the global mode."}};
+                    TooltipEnum<ProfileEncoding> encoding{
+                        this,
+                        "Encoding",
+                        "Encoding",
+                        ProfileEncoding::Default,
+                        {},
+                        {},
+                        EnumTooltip{"Default uses the global encoding."}};
+                    Option<AppTypingProfile> typing{this, "Typing", "Typing"};
+                    TD_PROFILE_FALLBACK TD_OPTIONAL_PROFILE_FIELDS);
 #undef TD_PROFILE_FALLBACK
 #undef TD_OPTIONAL_PROFILE_FIELDS
 inline constexpr auto appProfileEditorPath = "app-profiles";
@@ -131,6 +162,11 @@ inline constexpr auto appProfileEditorUri = "fcitx://config/addon/trongdong/app-
 FCITX_CONFIGURATION(
     AppProfilesSettings,
     OptionWithAnnotation<std::vector<AppProfile>, fcitx::ListDisplayOptionAnnotation> appProfiles{
-        this, "AppProfiles", "Per-application profiles", {}, {}, {},
+        this,
+        "AppProfiles",
+        "Per-application profiles",
+        {},
+        {},
+        {},
         fcitx::ListDisplayOptionAnnotation{"AppId"}};);
 } // namespace td::config

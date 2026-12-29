@@ -9,8 +9,8 @@
 #endif
 #include "log.hpp"
 #include <fcitx-utils/key.h>
-#include <fcitx/inputcontext.h>
 #include <fcitx/candidatelist.h>
+#include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 
 namespace td::frontend {
@@ -34,11 +34,12 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
     if (!s.enabled || s.applying) {
         return;
     }
-    syncPrivacy(ic, s);
 #if TD_WITH_UINPUT
     if (!s.uinputEcho.empty()) {
-        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
+        const auto now =
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count());
         if (now > s.uinputEchoUntilNs) {
             s.uinputEcho.clear();
         } else {

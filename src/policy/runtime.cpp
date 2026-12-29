@@ -44,14 +44,6 @@ bool td::ebpfConfigured(const TdEngine& e) {
 }
 #endif
 TdBytes td_engine_lexicon(const TdEngine* e) { return e ? span(e->lexiconWire) : TdBytes{}; }
-bool td_allows_private_input(const TdEngine* e, TdBytes app) {
-    if (!e || (app.len && !app.data))
-        return false;
-    const std::string_view name = app.len ? std::string_view(app.data, app.len) : std::string_view{};
-    const auto it = e->profiles.find(name);
-    return it == e->profiles.end() ? e->allowPrivateInput
-                                   : it->second.allowPrivateInput.value_or(e->allowPrivateInput) != 0;
-}
 TdContext* td_context_new() { return new TdContext; }
 void td_context_free(TdContext* c) { delete c; }
 void td_context_reset(TdContext* c) {
@@ -103,8 +95,8 @@ int td_choose_codec(TdEngine* e, const TdFrame* f, uint8_t codec) {
     return 1;
 }
 TdEchoState td_echo_state(const TdEngine* e, const TdContext* c, const TdFrame* f) {
-    if (!e || !c || !f || !td::focused(*f) || c->epoch != e->epoch || c->app != td::application(*f) ||
-        c->typing != e->typingFor(c->app))
+    if (!e || !c || !f || !td::focused(*f) || c->epoch != e->epoch ||
+        c->app != td::application(*f) || c->typing != e->typingFor(c->app))
         return TdEchoState::Conflict;
     if (!c->echo)
         return TdEchoState::Ready;

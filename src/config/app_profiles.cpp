@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "app_profiles.hpp"
+#include "fcitx/log.hpp"
 #include "policy/codec.hpp"
 #include "policy/word_file.hpp"
 #include "settings.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <fcitx-config/iniparser.h>
-#include "fcitx/log.hpp"
 #if __has_include(<fcitx-utils/standardpaths.h>)
 #include <fcitx-utils/standardpaths.h>
 #else
@@ -103,16 +103,17 @@ std::vector<AppProfile> profileRows(const AppProfiles& profiles) {
     for (const auto& [id, prefs] : profiles) {
         auto& row = rows.emplace_back();
         row.appId.setValue(id);
-        if (prefs.allowPrivateInput)
-            row.allowPrivateInput.setValue(static_cast<ProfileToggle>(*prefs.allowPrivateInput + 1));
         if (prefs.mode)
             row.mode.setValue(static_cast<ProfileMode>(*prefs.mode + 1));
         if (prefs.suggestions)
-            row.typing.mutableValue()->suggestions.setValue(static_cast<ProfileToggle>(*prefs.suggestions + 1));
+            row.typing.mutableValue()->suggestions.setValue(
+                static_cast<ProfileToggle>(*prefs.suggestions + 1));
         if (prefs.macrosAuto)
-            row.typing.mutableValue()->macrosAuto.setValue(static_cast<ProfileToggle>(*prefs.macrosAuto + 1));
+            row.typing.mutableValue()->macrosAuto.setValue(
+                static_cast<ProfileToggle>(*prefs.macrosAuto + 1));
         if (prefs.restore)
-            row.typing.mutableValue()->restore.setValue(static_cast<ProfileRestore>(*prefs.restore + 1));
+            row.typing.mutableValue()->restore.setValue(
+                static_cast<ProfileRestore>(*prefs.restore + 1));
         if (prefs.encoding)
             row.encoding.setValue(static_cast<ProfileEncoding>(*prefs.encoding + 1));
 #if TD_WITH_DIRECT
@@ -136,10 +137,10 @@ AppProfiles profilesFromConfig(const fcitx::RawConfig& config, const AppProfiles
             const auto* id = row.valueByPath("AppId");
             AppPreference profile;
             profile.mode = readChoice(row, "Mode", modes);
-            profile.allowPrivateInput = readChoice(row, "AllowPrivateInput", profileToggles);
             profile.encoding = readChoice(row, "Encoding", codecNames);
 #if TD_WITH_DIRECT
-            profile.fallback = readChoice(row, row.valueByPath("Fallback") ? "Fallback" : "Ebpf/Fallback", fallbacks);
+            profile.fallback = readChoice(
+                row, row.valueByPath("Fallback") ? "Fallback" : "Ebpf/Fallback", fallbacks);
 #endif
 #if TD_WITH_EBPF
             profile.keymap = readChoice(row, "Ebpf/Keymap", keymaps);

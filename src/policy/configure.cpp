@@ -36,16 +36,15 @@ std::string normalizeInline(string_view text) {
 } // namespace
 
 TdEngine configure(const TdEngine& previous, const TdConfig& c) {
-    const std::array flags = {c.modern,       c.grapheme,     c.nfd,
-                              c.macros_auto,  c.suggestions,   c.free_marking,
-                              c.auto_segment, c.common_dictionary, c.foreign_onset, c.allow_private_input};
+    const std::array flags = {c.modern,       c.grapheme,          c.nfd,
+                              c.macros_auto,  c.suggestions,       c.free_marking,
+                              c.auto_segment, c.common_dictionary, c.foreign_onset};
     if (c.mode >= modes.size() ||
 #if TD_WITH_DIRECT
         c.fallback >= fallbacks.size() ||
 #endif
-        c.codec >= codecNames.size() || c.map > mapTelex ||
-        c.pending > 2 || c.spell > 2 || c.restore > 2 ||
-        std::ranges::any_of(flags, [](auto flag) { return flag > 1; })) {
+        c.codec >= codecNames.size() || c.map > mapTelex || c.pending > 2 || c.spell > 2 ||
+        c.restore > 2 || std::ranges::any_of(flags, [](auto flag) { return flag > 1; })) {
         throw std::invalid_argument("Invalid configuration enum or boolean");
     }
     const auto configText = [](TdBytes bytes, size_t max) {
@@ -68,9 +67,10 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     next.map = c.map;
     if (c.map == mapCustom) {
         auto rules = customRules(configText(c.custom, 2048));
-        next.indexed = previous.map == mapCustom && previous.indexed && previous.indexed->rules == rules
-                           ? previous.indexed
-                           : std::make_shared<const KeyIndex>(std::move(rules));
+        next.indexed =
+            previous.map == mapCustom && previous.indexed && previous.indexed->rules == rules
+                ? previous.indexed
+                : std::make_shared<const KeyIndex>(std::move(rules));
     } else if (c.map == mapTelexVniViqr || c.map == mapTelexVni) {
         const auto makeIndex = [](uint8_t id) {
             const auto map = builtinMap(id);
@@ -130,10 +130,10 @@ TdEngine configure(const TdEngine& previous, const TdConfig& c) {
     next.mode = c.mode;
     next.macrosAuto = c.macros_auto;
     next.suggestions = c.suggestions;
-    next.allowPrivateInput = c.allow_private_input;
-    const bool anySuggestions = next.suggestions || std::ranges::any_of(next.profiles, [](const auto& row) {
-        return row.second.suggestions.value_or(0) != 0;
-    });
+    const bool anySuggestions =
+        next.suggestions || std::ranges::any_of(next.profiles, [](const auto& row) {
+            return row.second.suggestions.value_or(0) != 0;
+        });
     if (!anySuggestions)
         next.suggestionIndex.reset();
     else if (!previous.suggestionIndex || next.dictionary != previous.dictionary ||

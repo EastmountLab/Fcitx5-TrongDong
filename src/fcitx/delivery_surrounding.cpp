@@ -44,8 +44,7 @@ bool canReplace(InputContext& ic, const Context& s, const TdFrame& original, con
 bool Addon::applySurrounding(InputContext& ic, Context& s, const TdFrame& f, const TdPlan& p,
                              bool explicitEcho) {
     if (!canReplace(ic, s, f, p, explicitEcho)) {
-        if (!isPrivate(ic))
-            TD_DEBUG("surrounding: edit cancelled; context or snapshot no longer valid");
+        TD_DEBUG("surrounding: edit cancelled; context or snapshot no longer valid");
         clear(ic, s);
         return false;
     }
@@ -92,14 +91,14 @@ bool Addon::androidReopenEcho(InputContext* ic, const std::vector<uint32_t>& key
     next.typing = engine_->typingFor(next.app);
     next.epoch = engine_->epoch;
     TdPlan plan{};
-    if (!td::reopenEchoKeys(*engine_, next, *snap, *originalSnap, f.flags & TD_COMMIT_CURSOR, keys, plan))
+    if (!td::reopenEchoKeys(*engine_, next, *snap, *originalSnap, f.flags & TD_COMMIT_CURSOR, keys,
+                            plan))
         return false;
     if (!plan.surrounding_edit)
         return plan.consume != 0;
     // Retire only the old ownership/echo, and only after the new edit
     // passed both snapshot checks. Never discard queued keystrokes here.
     td_context_reset(s.policy.get());
-    s.applyingPrivacy = privacyState(*ic, s);
     s.applying = true;
     const auto applied = applySurrounding(*ic, s, f, plan, false);
     s.applying = false;

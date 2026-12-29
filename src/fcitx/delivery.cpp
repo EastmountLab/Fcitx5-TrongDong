@@ -10,11 +10,11 @@
 #endif
 #include "log.hpp"
 #include <cerrno>
+#include <chrono>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/instance.h>
 #include <string_view>
-#include <chrono>
 
 namespace td::frontend {
 using namespace fcitx;
@@ -41,8 +41,7 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     markDaemonAvailability(f, s);
 #endif
 #if TD_WITH_UINPUT
-    if ((f.flags & (TD_FOCUS | TD_SENSITIVE)) == TD_FOCUS &&
-        requestedMode(&ic) == Mode::Uinput && !uinputAvailable())
+    if ((f.flags & TD_FOCUS) && requestedMode(&ic) == Mode::Uinput && !uinputAvailable())
         f.flags |= TD_DAEMON_UNAVAILABLE;
 #endif
     if (fallbackOnly)
@@ -52,8 +51,7 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     TdPlan p;
     const int stepRc = td_step_bridge(engine_.get(), s.policy.get(), &f, key.token, &p);
     if (stepRc == 0) {
-        if (!isPrivate(ic))
-            TD_ERROR("delivery: core did not produce an edit plan");
+        TD_ERROR("delivery: core did not produce an edit plan");
         return false;
     }
     if (p.wait_snapshot && !p.replace_selection) {
@@ -64,8 +62,7 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     }
     if (p.commit_len > sizeof(p.commit) || p.preedit_len > sizeof(p.preedit) ||
         p.suggestions_len > sizeof(p.suggestions)) {
-        if (!isPrivate(ic))
-            TD_ERROR("delivery: edit plan exceeds frontend buffer bounds");
+        TD_ERROR("delivery: edit plan exceeds frontend buffer bounds");
         clear(ic, s);
         return false;
     }
@@ -82,7 +79,6 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
             s.observedWhileApplying = false;
         }
     } guard{engine_.get(), ic, s};
-    s.applyingPrivacy = privacyState(ic, s);
     s.applying = true;
 #if TD_WITH_EBPF
     const auto lane = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
@@ -105,8 +101,8 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
 #endif
 #if TD_WITH_UINPUT
     if (p.from_uinput) {
-        if (origin == Lane::Uinput && requestedMode(&ic) == Mode::Uinput &&
-            !p.surrounding_edit && !p.erase_after && !p.preedit_len) {
+        if (origin == Lane::Uinput && requestedMode(&ic) == Mode::Uinput && !p.surrounding_edit &&
+            !p.erase_after && !p.preedit_len) {
             if (const auto result = applyUinput(ic, s, p, key); result.has_value())
                 return *result;
         }
@@ -119,8 +115,8 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     }
 #endif
     const bool replacesText = p.surrounding_edit || p.erase || p.erase_after || p.replace_selection;
-    const auto completionApp = p.replace_selection && p.wait_snapshot
-        ? std::optional{copy(f.app)} : std::nullopt;
+    const auto completionApp =
+        p.replace_selection && p.wait_snapshot ? std::optional{copy(f.app)} : std::nullopt;
     const auto consumed =
         replacesText ? applySurrounding(ic, s, f, p, explicitEcho) : applyPreedit(ic, s, p);
     if (consumed && p.wait_snapshot) {
@@ -136,30 +132,30 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
 #if TD_WITH_UINPUT
 bool Addon::uinputAvailable() {
     if (!uinput_)
-        uinput_ = std::make_unique<td::uinput::Client>(instance_->eventLoop(), [this] {
-            updateAllModeActions();
-        });
+        uinput_ = std::make_unique<td::uinput::Client>(instance_->eventLoop(),
+                                                       [this] { updateAllModeActions(); });
     if (uinput_->hasWayland() && !uinput_->hasOutputRoutes())
         scheduleUinputLayout();
     return uinput_->available();
 }
 
-std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPlan& plan, HeldKey key) {
+std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPlan& plan,
+                                       HeldKey key) {
     if (key.token == TD_FLUSH) {
         clear(ic, s);
         return false;
     }
     if (!plan.erase && !plan.commit_len)
         return plan.consume != 0;
-    if (key.raw && key.raw->states().testAny(KeyStates{KeyState::Ctrl, KeyState::Alt, KeyState::Super,
+    if (key.raw &&
+        key.raw->states().testAny(KeyStates{KeyState::Ctrl, KeyState::Alt, KeyState::Super,
                                             KeyState::CapsLock, KeyState::Hyper, KeyState::Mod5}))
         return std::nullopt;
     const bool shift = key.raw && key.raw->states().test(KeyState::Shift);
     // Unlike eBPF, uinput re-enters the same seat. Re-emitting an unchanged
     // key can collide with the original press while it is still held.
-    if (key.raw && plan.consume && !plan.erase && plan.commit_len == 1 &&
-        key.token >= 32 && key.token <= 126 &&
-        static_cast<unsigned char>(plan.commit[0]) == key.token &&
+    if (key.raw && plan.consume && !plan.erase && plan.commit_len == 1 && key.token >= 32 &&
+        key.token <= 126 && static_cast<unsigned char>(plan.commit[0]) == key.token &&
         Key::keySymToUnicode(key.raw->sym()) == key.token &&
         uinput_->matchesPhysicalPress(static_cast<char32_t>(key.token), key.raw->code(), shift))
         return false;
@@ -180,15 +176,17 @@ std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPla
     if (s.uinputEcho.size() + echo.size() > td::uinput::maxErase + td::uinput::maxKeys)
         s.uinputEcho.clear();
     s.uinputEcho.insert(s.uinputEcho.end(), echo.begin(), echo.end());
-    s.uinputEchoUntilNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count()) + 250000000;
+    s.uinputEchoUntilNs =
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count()) +
+        250000000;
     return plan.consume != 0;
 }
 #endif
 
 #if TD_WITH_EBPF
-std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p,
-                                    HeldKey key) {
+std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, HeldKey key) {
     if (key.token == TD_FLUSH) {
         // A modifier shortcut (Ctrl/Alt/Super) is not an edit.  Injecting the
         // pending word here would emit wl_keyboard.modifiers(0) before the
@@ -210,8 +208,10 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     const uint64_t requestId = client.nextRequestId();
     const uint64_t focusGeneration = client.focusGeneration();
     s.ebpfRequestId = requestId;
-    s.ebpfLastInjectionNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    s.ebpfLastInjectionNs =
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count());
     s.ebpfEcho.clear();
     // Frontends other than native Wayland text-input echo synthetic keys back
     // through Fcitx. Track the exact press sequence the daemon is about to
@@ -224,12 +224,14 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     }
     auto icRef = ic.watch();
     const bool consumed = p.consume != 0;
-    const bool started =
-        client.emitAsync(requestId, p.erase, std::move(text), [this, icRef, requestId, key, consumed, focusGeneration](int result) {
+    const bool started = client.emitAsync(
+        requestId, p.erase, std::move(text),
+        [this, icRef, requestId, key, consumed, focusGeneration](int result) {
             if (shuttingDown_.load(std::memory_order_acquire)) {
                 return;
             }
-            ebpfDispatcher_.schedule([this, icRef, requestId, result, key, consumed, focusGeneration] {
+            ebpfDispatcher_.schedule([this, icRef, requestId, result, key, consumed,
+                                      focusGeneration] {
                 if (!icRef.isValid()) {
                     return;
                 }
@@ -241,7 +243,8 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                 s.ebpfRequestId = 0;
                 if (result != 0) {
                     s.ebpfEcho.clear();
-                    TD_WARN("delivery: daemon edit failed (id=" << requestId << ", status=" << result << "); using the fallback lane");
+                    TD_WARN("delivery: daemon edit failed (id="
+                            << requestId << ", status=" << result << "); using the fallback lane");
                     // The daemon cannot edit this focus epoch (no acquired
                     // client socket, focus moved, or it is gone): remember it
                     // and replay the key through the configured fallback lane
@@ -260,8 +263,8 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                         return;
                     }
                     bool wait = false;
-                    const bool handled = deliver(*ic, s, key.token, &wait, false, key.raw,
-                                                 key.time, true);
+                    const bool handled =
+                        deliver(*ic, s, key.token, &wait, false, key.raw, key.time, true);
                     if (!handled && wait && canEdit(*ic, s)) {
                         enqueue(*ic, s, key, true);
                     } else if (!handled && key.raw && canEdit(*ic, s)) {
@@ -277,7 +280,8 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                     updateLane(*ic, s);
                 }
             });
-        }, 0U, focusGeneration);
+        },
+        0U, focusGeneration);
     if (!started) {
         TD_WARN("delivery: daemon did not accept the edit request");
         s.ebpfRequestId = 0;
