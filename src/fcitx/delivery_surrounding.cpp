@@ -18,6 +18,8 @@ bool canReplace(InputContext& ic, const Context& s, const TdFrame& original, con
                 bool explicitEcho) {
     const auto expected = copy(original.surrounding);
     const auto current = frame(ic, s, explicitEcho);
+    if (plan.internal_surrounding)
+        return canEdit(ic, s) && (plan.erase <= INT32_MAX);
     if (plan.replace_selection && (plan.erase || plan.erase_after)) {
         const auto begin = std::min(current.cursor, current.anchor);
         const auto end = std::max(current.cursor, current.anchor);

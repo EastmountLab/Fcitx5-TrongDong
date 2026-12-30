@@ -69,6 +69,7 @@ struct TdContext {
     void appChanged(const TdFrame& f);
     std::optional<std::string_view> matchedOwned(const td::Snapshot& s) const;
     bool matches(const td::Snapshot& s) const { return matchedOwned(s).has_value(); }
+    bool syncSurroundingEdit(const td::Snapshot& s);
     bool matchesEarlierEcho(const td::Snapshot& s) const;
     void confirmEcho();
 };

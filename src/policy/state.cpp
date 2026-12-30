@@ -54,6 +54,25 @@ std::optional<std::string_view> TdContext::matchedOwned(const td::Snapshot& s) c
     return left.substr(*start);
 }
 
+bool TdContext::syncSurroundingEdit(const td::Snapshot& s) {
+    if (lane != td::Lane::Surrounding || owned.empty() || cursor != s.cursor)
+        return false;
+    const auto expectedAt = td::byteAt(expected, cursor);
+    if (!expectedAt || *expectedAt < owned.size() || s.byteCursor < owned.size())
+        return false;
+    const auto expectedLeft = std::string_view(expected).substr(0, *expectedAt);
+    const auto currentLeft = s.text.substr(0, s.byteCursor);
+    if (!expectedLeft.ends_with(owned) || !currentLeft.ends_with(owned))
+        return false;
+    const auto expectedPrefix = expectedLeft.substr(0, expectedLeft.size() - owned.size());
+    const auto currentPrefix = currentLeft.substr(0, currentLeft.size() - owned.size());
+    if (!td::canonicalEqual(expectedPrefix, currentPrefix))
+        return false;
+    expected.assign(s.text);
+    cursor = s.cursor;
+    return true;
+}
+
 bool TdContext::matchesEarlierEcho(const td::Snapshot& s) const {
     if (!echo)
         return false;

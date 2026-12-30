@@ -70,6 +70,38 @@ void discardColdStart(TdContext& c) {
     c.cold.reset();
 }
 
+// Local mirror used until the frontend supplies an authoritative snapshot.
+// It is state for the cold-start transaction, not proof of client application.
+void syncColdStartEdit(TdContext& c, string_view text) {
+    c.expected.assign(text.data(), text.size());
+    c.cursor = static_cast<uint32_t>(scalarCount(text));
+}
+
+bool trackPendingColdKey(const TdEngine& e, TdContext& c, uint32_t key) {
+    if (!c.cold || !printable(key) || nonWord(key) || c.cold->keys.size() >= maxKeys)
+        return false;
+    TdContext next;
+    next.core = c.core;
+    next.segment = c.segment;
+    next.codec = c.codec;
+    next.typing = c.typing;
+    TdPlan preview{};
+    if (e.autoSegment)
+        segmentStep(e, next, Lane::Preedit, {}, key, preview);
+    else
+        wordStep(e, next, Lane::Preedit, {}, key, preview);
+    const string_view before(c.cold->keys);
+    const string_view shown(preview.preedit, preview.preedit_len);
+    if (!preview.consume || preview.commit_len || shown.size() != before.size() + 1 ||
+        !shown.starts_with(before) || shown.back() != static_cast<char>(key))
+        return false;
+    c.core = next.core;
+    c.segment = next.segment;
+    c.cold->keys.push_back(static_cast<char>(key));
+    syncColdStartEdit(c, c.cold->keys);
+    return true;
+}
+
 bool forwardDuringColdStart(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key,
                             TdPlan& plan) {
     const bool alreadyStarted = c.cold.has_value();
@@ -101,13 +133,26 @@ bool forwardDuringColdStart(const TdEngine& e, TdContext& c, const TdFrame& f, u
         c.core = next.core;
         c.segment = next.segment;
         c.cold->keys.push_back(static_cast<char>(key));
+        syncColdStartEdit(c, c.cold->keys);
         if (!e.autoSegment)
             fillSuggestions(e, c, plan);
     } else if (alreadyStarted && preview.consume && preview.commit_len == 0 && shown != before &&
                !shown.empty() && before.size() < maxKeys) {
-        // Keep a transforming key only until the app echoes the physical
-        // prefix. The existing queue timeout sends it literally if needed.
-        plan.wait_snapshot = 1;
+        // The first transform can arrive before the app has ever supplied a
+        // snapshot. Replace the internally tracked raw prefix atomically;
+        // waiting here would append the transformed suffix to that prefix.
+        if (c.cold && shown.size() <= sizeof plan.commit && append(plan, shown)) {
+            plan.consume = 1;
+            plan.surrounding_edit = 1;
+            plan.internal_surrounding = 1;
+            plan.erase = static_cast<uint32_t>(scalarCount(before));
+            c.owned = std::string(shown);
+            c.lane = Lane::Surrounding;
+            syncColdStartEdit(c, shown);
+            c.cold.reset();
+        } else {
+            plan.wait_snapshot = 1;
+        }
     } else {
         discardColdStart(c);
         if (!nonWord(key))
@@ -130,7 +175,19 @@ bool continueColdStart(const TdEngine& e, TdContext& c, const TdFrame& f,
             adoptColdStart(c, *snap);
             return false;
         }
-        if (!matched) {
+        // The first report can be the frontend's initial empty value, arriving
+        // after raw keys were already forwarded. It is not an acknowledgement
+        // that the tracked prefix disappeared; keep the internal mirror and
+        // let the first transform replace it atomically.
+        if (snap->text.empty() && snap->cursor == 0 && !c.cold->keys.empty()) {
+            c.cold->afterRevision = snap->revision;
+        } else if (matched && *matched < c.cold->keys.size()) {
+            // We saw only a prefix of the raw keys. Keep the cold state, but
+            // do not let the transforming key race the rest of the echo.
+            trackPendingColdKey(e, c, key);
+            plan.wait_snapshot = 1;
+            return true;
+        } else if (!matched) {
             discardColdStart(c);
             if (!nonWord(key) || key == 8)
                 c.literal = true;

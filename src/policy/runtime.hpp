@@ -60,6 +60,7 @@ enum {
 typedef struct {
     uint32_t erase, commit_len, preedit_len, suggestions_len;
     uint8_t consume, surrounding_edit, wait_snapshot, replace_selection;
+    uint8_t internal_surrounding;
 #if TD_WITH_EBPF
     uint8_t from_ebpf;
 #endif

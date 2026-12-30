@@ -346,6 +346,19 @@ void surroundingMissingEcho() {
         }
     }
 }
+
+void surroundingContextSync() {
+    Fixture f;
+    f.config.mode = 1;
+    f.config.map = td::mapTelexVni;
+    f.configure();
+    constexpr auto flags = TD_FOCUS | TD_PREEDIT | TD_SURROUNDING;
+    CHECK(committed(f.key('v', "\n", 0, 0, flags, 1)) == "v");
+    CHECK(committed(f.key('a', "v\n\n", 1, 1, flags, 2)) == "a");
+    CHECK(committed(f.key('i', "va\n\n", 2, 2, flags, 3)) == "i");
+    const auto tone = f.key('2', "vai\n\n", 3, 3, flags, 4);
+    CHECK(tone.consume && tone.surrounding_edit && tone.erase == 2 && committed(tone) == "ài");
+}
 void parsingAndMacros() {
     const auto lexicon = td::Lexicon::parse("\xef\xbb\xbf# words\r\naccept\ttiếng\r\n"
                                             "keep_raw\tWindows\r\nmacro\txin\t chào\\n\\t\r\n"
@@ -608,6 +621,18 @@ void coldSurroundingStart() {
             CHECK(tone.consume && tone.erase == (nfd ? 1U : 2U) &&
                   committed(tone) == (nfd ? "\u0323i" : "ại"));
         }
+    }
+    {
+        Fixture firstWord;
+        firstWord.config.mode = 1;
+        firstWord.config.map = td::mapTelexVni;
+        firstWord.configure();
+        constexpr auto absent = TD_FOCUS | TD_PREEDIT;
+        CHECK(!firstWord.key('v', {}, 0, 0, absent, 1).consume);
+        CHECK(!firstWord.key('a', {}, 0, 0, absent, 1).consume);
+        CHECK(!firstWord.key('i', {}, 0, 0, absent, 1).consume);
+        const auto tone = firstWord.key('2', {}, 0, 0, absent, 1);
+        CHECK(tone.consume && tone.surrounding_edit && tone.erase == 3 && committed(tone) == "vài");
     }
     Fixture waiting;
     waiting.config.mode = 1;
@@ -1212,6 +1237,7 @@ int main(int argc, char** argv) {
     ownedSuffixOnly();
     delayedAndroidSurrounding();
     surroundingMissingEcho();
+    surroundingContextSync();
     parsingAndMacros();
     codecs();
     modesAndNormalization();

@@ -21,6 +21,8 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
                                const std::optional<Snapshot>& snap, uint32_t key, TdPlan& plan) {
     if (c.echo && snap && c.matches(*snap)) {
         c.confirmEcho();
+    } else if (c.echo && snap && c.syncSurroundingEdit(*snap)) {
+        c.echo.reset();
     } else if (c.echo) {
         const bool waiting = earlierCompletion(c, f) ||
                              (snap ? c.matchesEarlierEcho(*snap) : !(f.flags & TD_SURROUNDING));
@@ -43,6 +45,8 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
         c.clear();
         return SnapshotStatus::Invalid;
     } else if (c.lane == Lane::Surrounding && (!snap || !c.matches(*snap))) {
+        if (snap && c.syncSurroundingEdit(*snap))
+            return SnapshotStatus::Ready;
         c.clear();
         return SnapshotStatus::Invalid;
     }
