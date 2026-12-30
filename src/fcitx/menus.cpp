@@ -85,7 +85,8 @@ Lane Addon::effectiveLane(InputContext* ic) {
     markDaemonAvailability(f, s);
 #endif
 #if TD_WITH_UINPUT
-    if ((f.flags & TD_FOCUS) && requestedMode(ic) == Mode::Uinput && !uinputAvailable())
+    if ((f.flags & TD_FOCUS) && requestedMode(ic) == Mode::Uinput &&
+        !uinputAvailable(static_cast<uint8_t>(td_codec(engine_.get(), &f))))
         f.flags |= TD_DAEMON_UNAVAILABLE;
 #endif
     return static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
@@ -153,11 +154,12 @@ bool Addon::setMode(InputContext* ic, uint8_t mode) {
 #if TD_WITH_UINPUT
     s.uinputEcho.clear();
     if (requestedMode(ic) == Mode::Uinput)
-        uinputAvailable();
+        uinputAvailable(requestedCodec(ic));
 #endif
     settings_.output.mutableValue()->mode.setValue(
         static_cast<Mode>(td_mode(engine_.get(), nullptr, &global)));
 #if TD_WITH_EBPF
+    updateEbpfPolicy();
     syncEbpf();
 #endif
     persistSettings();
@@ -181,6 +183,9 @@ void Addon::setCodec(InputContext* ic, uint8_t value) {
         return;
     settings_.output.mutableValue()->codec.setValue(
         static_cast<OutputCodec>(requestedCodec(nullptr)));
+#if TD_WITH_EBPF
+    updateEbpfPolicy();
+#endif
     persistSettings();
     updateAllModeActions();
 }

@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "../codec-id.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -23,5 +24,5 @@ struct WaylandKeymap {
     std::string text;
     std::unordered_map<uint32_t, KeymapRoute> keys;
 };
-WaylandKeymap buildAutoKeymap(std::string_view original);
+WaylandKeymap buildAutoKeymap(std::string_view original, Codec codec = Codec::Unicode);
 } // namespace td

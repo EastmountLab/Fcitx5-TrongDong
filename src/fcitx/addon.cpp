@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "addon.hpp"
-#include "status_icon.hpp"
 #include "config/app_profiles.hpp"
+#include "status_icon.hpp"
 #if TD_WITH_EBPF
 #include "ebpf/client.hpp"
 #include "log.hpp"
@@ -73,7 +73,8 @@ std::string Addon::subModeIconImpl(const InputMethodEntry& entry, InputContext&)
     if (!flatpakStatusIcon_.empty())
         return flatpakStatusIcon_;
     if (*settings_.appearance->icon != config::IconStyle::Original)
-        return std::string(statusIconName(*settings_.appearance->icon, *settings_.appearance->customIcon));
+        return std::string(
+            statusIconName(*settings_.appearance->icon, *settings_.appearance->customIcon));
 #endif
     return entry.icon();
 }
@@ -131,22 +132,13 @@ void Addon::persistSettings() {
 bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
 #if !TD_ANDROID_CONFIG
     const auto previousStyle = *settings_.appearance->icon;
-    const std::string previousIcon(statusIconName(previousStyle, *settings_.appearance->customIcon));
+    const std::string previousIcon(
+        statusIconName(previousStyle, *settings_.appearance->customIcon));
 #endif
     if (!config::applySettings(settings_, engine_.get(), conf, allowIO))
         return false;
 #if TD_WITH_EBPF
-    auto& client = td::EbpfClient::instance();
-    constexpr std::array<uint8_t, td::keymaps.size()> wireModes{
-        TD_EBPF_KEYMAP_AUTO, TD_EBPF_KEYMAP_EXTENDED,
-    };
-    std::vector<std::pair<std::string, uint8_t>> keymapApps;
-    for (const auto& [id, pref] : td::appProfiles(*engine_)) {
-        if (pref.keymap)
-            keymapApps.emplace_back(id, wireModes[*pref.keymap]);
-    }
-    const auto configured = *settings_.ebpf->ebpfKeymap;
-    client.setKeymapPolicy(wireModes[static_cast<size_t>(configured)], keymapApps);
+    updateEbpfPolicy();
     syncEbpf();
 #endif
     updateAllModeActions();
@@ -168,6 +160,29 @@ bool Addon::loadSettings(const RawConfig& conf, bool allowIO) {
 }
 
 #if TD_WITH_EBPF
+void Addon::updateEbpfPolicy() {
+    auto& client = td::EbpfClient::instance();
+    constexpr std::array<uint8_t, td::keymaps.size()> wireModes{
+        TD_EBPF_KEYMAP_AUTO,
+        TD_EBPF_KEYMAP_EXTENDED,
+    };
+    std::vector<AppKeymapPolicy> apps;
+    for (const auto& [id, pref] : td::appProfiles(*engine_)) {
+        if (!pref.keymap && !pref.encoding)
+            continue;
+        AppKeymapPolicy policy;
+        policy.app = id;
+        if (pref.keymap)
+            policy.keymap = wireModes[*pref.keymap];
+        if (pref.encoding)
+            policy.codec = *pref.encoding;
+        apps.push_back(std::move(policy));
+    }
+    const auto configured = *settings_.ebpf->ebpfKeymap;
+    const auto defaultCodec = static_cast<uint32_t>(*settings_.output->codec);
+    client.setKeymapPolicy(wireModes[static_cast<size_t>(configured)], defaultCodec, apps);
+}
+
 void Addon::syncEbpf() {
     const bool active = td::ebpfConfigured(*engine_);
     if (active == ebpfActive_)

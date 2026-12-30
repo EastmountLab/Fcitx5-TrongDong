@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "codec.hpp"
+#include "auto-keymap/codec-inventory.h"
 #include "text.hpp"
 
 #include <algorithm>
@@ -63,7 +64,7 @@ bool appendEncoded(Codec codec, std::string_view bytes, std::string& out, size_t
         return true;
     }
     for (const unsigned char byte : bytes) {
-        const auto cp = byte >= 0x80 && byte <= 0x9f ? western[byte - 0x80] : byte;
+        const auto cp = codecByteCodepoint(byte);
         if (!appendGlyph(cp, out, limit))
             return false;
     }
@@ -78,6 +79,26 @@ bool includesCombining(std::string_view text) {
            static_cast<uint8_t>(text[1]) >= 0x80 && static_cast<uint8_t>(text[1]) <= 0xa3;
 }
 } // namespace
+
+uint32_t codecByteCodepoint(unsigned char byte) {
+    return byte >= 0x80 && byte <= 0x9f ? western[byte - 0x80] : byte;
+}
+
+const BronzeCoreEncoder* codecEncoder(Codec codec) {
+    const auto index = static_cast<size_t>(codec);
+    return index < encoders.size() ? encoders[index] : nullptr;
+}
+
+std::span<const uint32_t> codecInventory(Codec codec) {
+    const auto* inventory = td_codec_inventory(static_cast<uint8_t>(codec));
+    if (!inventory)
+        return {};
+    return {inventory->codepoints, inventory->count};
+}
+
+int codecInventoryIndex(Codec codec, uint32_t codepoint) {
+    return td_codec_inventory_index(static_cast<uint8_t>(codec), codepoint);
+}
 
 std::string_view renderCodec(Codec codec, bool unicodeNfd, const BronzeCore& core,
                              BronzeCoreConfig cfg, WordBuffer& utf8, std::string& output,

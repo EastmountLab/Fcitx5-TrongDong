@@ -5,6 +5,7 @@
  */
 #pragma once
 #include "export.h"
+#include "policy.hpp"
 #include "shm.h"
 #include <atomic>
 #include <condition_variable>
@@ -38,11 +39,10 @@ class TD_EXPORT EbpfClient final {
     void setLogLevel(uint32_t level);
     [[nodiscard]] uint64_t nextRequestId();
     bool emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
-                   uint32_t keymapMode = 0U,
-                   std::optional<uint64_t> expectedFocus = std::nullopt);
+                   uint32_t keymapMode = 0U, std::optional<uint64_t> expectedFocus = std::nullopt);
     void cancel(uint64_t requestId);
-    void setKeymapPolicy(uint32_t defaultMode,
-                         const std::vector<std::pair<std::string, uint8_t>>& apps);
+    void setKeymapPolicy(uint32_t defaultMode, uint32_t defaultCodec,
+                         const std::vector<AppKeymapPolicy>& apps);
     void shutdown();
 
     EbpfClient(const EbpfClient&) = delete;
@@ -94,7 +94,8 @@ class TD_EXPORT EbpfClient final {
     uint64_t nextSeq_ = 1;
     uint32_t nextSlot_ = 0;
     uint32_t keymapDefault_ = TD_EBPF_KEYMAP_AUTO;
-    std::vector<std::pair<std::string, uint8_t>> keymapApps_;
+    uint32_t codecDefault_ = 0U;
+    std::vector<AppKeymapPolicy> appPolicies_;
     std::atomic<pid_t> spawnedPid_{0};
 };
 } // namespace td

@@ -12,13 +12,12 @@
 namespace td::uinput {
 inline constexpr std::array<uint16_t, 3> modifierKeys{KEY_LEFTSHIFT, keyLevel3, keyLevel5};
 constexpr bool textKey(uint16_t key) {
-    return (key >= KEY_1 && key <= KEY_EQUAL) ||
-           (key >= KEY_Q && key <= KEY_RIGHTBRACE) ||
+    return (key >= KEY_1 && key <= KEY_EQUAL) || (key >= KEY_Q && key <= KEY_RIGHTBRACE) ||
            (key >= KEY_A && key <= KEY_GRAVE) ||
            (key >= KEY_BACKSLASH && key <= KEY_KPASTERISK && key != KEY_RIGHTSHIFT) ||
-           key == KEY_SPACE || (key >= KEY_KP7 && key <= KEY_KPDOT) ||
-           key == KEY_102ND || key == KEY_KPSLASH || key == KEY_KPEQUAL ||
-           key == KEY_KPCOMMA || key == KEY_KPLEFTPAREN || key == KEY_KPRIGHTPAREN ||
+           key == KEY_SPACE || (key >= KEY_KP7 && key <= KEY_KPDOT) || key == KEY_102ND ||
+           key == KEY_KPSLASH || key == KEY_KPEQUAL || key == KEY_KPCOMMA ||
+           key == KEY_KPLEFTPAREN || key == KEY_KPRIGHTPAREN || key == KEY_KPPLUSMINUS ||
            (key >= KEY_F13 && key <= KEY_F19) || key == 421U || key == 423U || key == 432U;
 }
 bool createKeyboard(int fd);

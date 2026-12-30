@@ -6,7 +6,6 @@
 #include "keyboard.hpp"
 #include "auto-keymap/auto-keymap.hpp"
 #include "ebpf/keymap-c.h"
-#include "auto-keymap/unicode-table.h"
 #include "fcitx/log.hpp"
 #include "fd-acquire.hpp"
 #include "fd-source.hpp"
@@ -115,9 +114,9 @@ EbpfKeyboard::EbpfKeyboard() = default;
 
 EbpfKeyboard::~EbpfKeyboard() { shutdown(); }
 
-void EbpfKeyboard::setKeymapPolicy(uint32_t defaultMode,
-                                   const std::vector<std::pair<std::string, uint8_t>>& apps) {
-    EbpfFdSource::instance().setKeymapPolicy(defaultMode, apps);
+void EbpfKeyboard::setKeymapPolicy(uint32_t defaultMode, uint32_t defaultCodec,
+                                   const std::vector<AppKeymapPolicy>& apps) {
+    EbpfFdSource::instance().setKeymapPolicy(defaultMode, defaultCodec, apps);
 }
 
 void EbpfKeyboard::setActive(bool active) {
@@ -146,9 +145,7 @@ void EbpfKeyboard::shutdown() {
     transport_.shutdown();
 }
 
-bool EbpfKeyboard::available() const {
-    return available_.load(std::memory_order_acquire);
-}
+bool EbpfKeyboard::available() const { return available_.load(std::memory_order_acquire); }
 
 bool EbpfKeyboard::start() {
     if (available())
@@ -167,7 +164,8 @@ bool EbpfKeyboard::start() {
     const bool fdWorker = fdAcquirePrepare();
     const pid_t fdWorkerPid = fdWorker ? fdAcquireChildPid() : -1;
     if (!limitSetupCapabilities())
-        return fail("setup capability limit", errno, "refusing to initialize outside the BPF capability set");
+        return fail("setup capability limit", errno,
+                    "refusing to initialize outside the BPF capability set");
 
     const int transport = transport_.initialize();
     if (transport != 0)
@@ -191,17 +189,21 @@ bool EbpfKeyboard::start() {
             return fail("backend runtime", EINVAL, "cannot start the observer or FD source");
 
         if (fdWorker) {
-            if (!fdAcquireStart([](AcquiredClient&& client) {
-                    EbpfFdSource::instance().installAcquiredClient(client.inode, client.pid, client.family,
-                                                                   client.fd, client.acceptedFd, client.keymapRefresh);
-                }, [](int32_t pid) {
-                    auto& observer = EbpfWaylandObserver::instance();
-                    observer.watchDisplayAccepter(pid);
-                    if (pid > 0)
-                        observer.noteServerPid(pid, fdAcquireServerFamily() == TD_EBPF_FAMILY_X11);
-                    else
-                        EbpfFdSource::instance().notifyDisplayServerExit();
-                }))
+            if (!fdAcquireStart(
+                    [](AcquiredClient&& client) {
+                        EbpfFdSource::instance().installAcquiredClient(
+                            client.inode, client.pid, client.family, client.fd, client.acceptedFd,
+                            client.keymapRefresh);
+                    },
+                    [](int32_t pid) {
+                        auto& observer = EbpfWaylandObserver::instance();
+                        observer.watchDisplayAccepter(pid);
+                        if (pid > 0)
+                            observer.noteServerPid(pid,
+                                                   fdAcquireServerFamily() == TD_EBPF_FAMILY_X11);
+                        else
+                            EbpfFdSource::instance().notifyDisplayServerExit();
+                    }))
                 return fail("FD worker", EIO, "startup gate failed");
         } else {
             TD_INFO("ebpf: fd acquisition unavailable; eBPF mode has no client sockets");
@@ -273,8 +275,8 @@ const char* EbpfKeyboard::capture(Work& work) {
     return "x11-target-unverified";
 }
 
-const char* EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string text, Completion done,
-                             uint64_t expectedFocusGeneration) {
+const char* EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string text,
+                                    Completion done, uint64_t expectedFocusGeneration) {
     if ((requestId == 0U) || (count == 0U && text.empty()) || !done)
         return "invalid-edit";
     if (!available())
@@ -340,7 +342,8 @@ bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode, std::string* reason)
     // stream ends on a protocol message boundary.  Bounded so a busy
     // client cannot stall the burst; failing here aborts the replacement
     // instead of corrupting it.
-    return EbpfWaylandObserver::instance().waitForDrain(clientInode, std::chrono::milliseconds(50), reason);
+    return EbpfWaylandObserver::instance().waitForDrain(clientInode, std::chrono::milliseconds(50),
+                                                        reason);
 }
 
 // A streaming client (video player, animated page) has compositor traffic in
@@ -350,7 +353,8 @@ bool EbpfKeyboard::waitForNativeDrain(uint64_t clientInode, std::string* reason)
 bool EbpfKeyboard::waitForNativeDrainRetry(uint64_t clientInode, std::string* reason) {
     // Preserve the old bounded retry window without sleeping past a
     // drain notification that arrives during the retry backoff.
-    return EbpfWaylandObserver::instance().waitForDrain(clientInode, std::chrono::milliseconds(210), reason);
+    return EbpfWaylandObserver::instance().waitForDrain(clientInode, std::chrono::milliseconds(210),
+                                                        reason);
 }
 
 bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejectedBeforeSend) {
@@ -371,12 +375,16 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
         return false;
     }
     const uint32_t keymapBase = fdSource.keymapBase(work.wl.clientInode);
+    const uint32_t keymapCount = fdSource.installedKeymapCount(work.wl.clientInode);
     // Policy changes choose the next map to send, not the routes for the map already installed.
     const auto installedMode = fdSource.installedKeymapMode(work.wl.clientInode);
+    const auto installedCodec = fdSource.installedKeymapCodec(work.wl.clientInode);
     TD_DEBUG("ebpf: emitWayland pid=" + std::to_string(work.wl.pid) +
              " clientInode=" + std::to_string(work.wl.clientInode) + " socketInode=" +
              std::to_string(work.wl.socketInode) + " keymapBase=" + std::to_string(keymapBase) +
+             " keymapCount=" + std::to_string(keymapCount) +
              " keymapMode=" + (installedMode ? std::to_string(*installedMode) : "none") +
+             " codec=" + (installedCodec ? std::to_string(*installedCodec) : "none") +
              " serial=" + std::to_string(work.wl.serial));
     const uint32_t serial = work.wl.serial;
     if (serial == 0U) {
@@ -384,7 +392,7 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
     }
     // Validate the whole burst before touching the client: failing after the
     // backspaces would leave the old text deleted and the new text missing.
-    // Codepoints outside the static Unicode table abort the replacement
+    // Codepoints outside the installed codec's inventory abort the replacement
     // here, before any backspace is sent — the alternative (allocating
     // keycodes dynamically) would need a fresh wl_keyboard.keymap event
     // per new codepoint, which cannot be delivered reliably (the client's
@@ -394,7 +402,7 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
         TD_WARN("ebpf: edit rejected before send (id=" << work.id << ", reason=" << reason << ")");
         return false;
     };
-    if (!work.text.empty() && !installedMode)
+    if (!work.text.empty() && (!installedMode || !installedCodec))
         return rejectMapping("keymap-not-ready");
 
     std::vector<KeymapRoute> textKeys;
@@ -404,13 +412,14 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
         fdSource.asciiLookup(work.wl.clientInode, cp, evdev, mods);
         if (evdev != 0U)
             return KeymapRoute{evdev, static_cast<uint32_t>(mods)};
-        const int index = td_ebpf_unicode_index(cp);
-        if (preferExtended && keymapBase != 0U && index >= 0)
+        const int index = td_codec_inventory_index(*installedCodec, cp);
+        if (preferExtended && keymapBase != 0U && index >= 0 &&
+            static_cast<uint32_t>(index) < keymapCount)
             return KeymapRoute{keymapBase - 8U + static_cast<uint32_t>(index), 0};
         evdev = fdSource.rebindLookup(work.wl.clientInode, cp, &mods);
         if (evdev != 0U)
             return KeymapRoute{evdev, static_cast<uint32_t>(mods)};
-        if (keymapBase != 0U && index >= 0)
+        if (keymapBase != 0U && index >= 0 && static_cast<uint32_t>(index) < keymapCount)
             return KeymapRoute{keymapBase - 8U + static_cast<uint32_t>(index), 0};
         return KeymapRoute{};
     };
@@ -425,8 +434,8 @@ bool EbpfKeyboard::emitWayland(const Work& work, size_t& applied, bool& rejected
 
     std::string drainReason;
     if (!waitForNativeDrainRetry(work.wl.clientInode, &drainReason)) {
-        TD_WARN("ebpf: edit rejected before send (id=" << work.id
-                << ", reason=native-drain-timeout): " << drainReason);
+        TD_WARN("ebpf: edit rejected before send (id="
+                << work.id << ", reason=native-drain-timeout): " << drainReason);
         rejectedBeforeSend = observer.stillFocused(work.wl);
         return false;
     }
@@ -688,7 +697,8 @@ int EbpfKeyboard::execute(const Work& work, size_t& applied) {
         return -ECANCELED;
     std::scoped_lock lock(transportMutex_);
     bool rejectedBeforeSend = false;
-    const bool ok = work.wayland ? emitWayland(work, applied, rejectedBeforeSend) : emitX11(work, applied);
+    const bool ok =
+        work.wayland ? emitWayland(work, applied, rejectedBeforeSend) : emitX11(work, applied);
     int result = 0;
     if (!ok) {
         if (cancelled(work))

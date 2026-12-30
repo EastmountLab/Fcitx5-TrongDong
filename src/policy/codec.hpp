@@ -5,43 +5,25 @@
  */
 #pragma once
 
+#include "../codec-id.hpp"
 #include "bronzecore.h"
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
 namespace td {
-enum class Codec : uint8_t {
-    Unicode,
-    Tcvn3,
-    VniWindows,
-    UnicodeNfd,
-    Viqr,
-    Viscii,
-    Windows1258,
-    Vps,
-    Bkhcm1,
-    Bkhcm2,
-    VietwareFull,
-    VietwareX,
-    NcrDecimal,
-    NcrHex,
-    CUnicode,
-    CUtf8Octal
-};
-inline constexpr std::array<std::string_view, 16> codecNames{
-    "Unicode",      "TCVN3",   "VNI Windows",      "Unicode NFD",   "VIQR",          "VISCII",
-    "Windows 1258", "VPS",     "BKHCM 1",          "BKHCM 2",       "Vietware Full", "Vietware X",
-    "NCR Decimal",  "NCR Hex", "C Unicode Escape", "C UTF-8 Octal",
-};
-
 inline constexpr bool outputNfd(Codec codec, bool unicodeNfd) {
     return codec == Codec::UnicodeNfd || (codec == Codec::Unicode && unicodeNfd);
 }
 
 using WordBuffer = std::array<char, BRONZECORE_OUTPUT_CAPACITY>;
+uint32_t codecByteCodepoint(unsigned char byte);
+const BronzeCoreEncoder* codecEncoder(Codec codec);
+std::span<const uint32_t> codecInventory(Codec codec);
+int codecInventoryIndex(Codec codec, uint32_t codepoint);
 std::string_view renderCodec(Codec codec, bool unicodeNfd, const BronzeCore& core,
                              BronzeCoreConfig cfg, WordBuffer& utf8, std::string& output,
                              size_t limit);

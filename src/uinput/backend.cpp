@@ -23,18 +23,40 @@ ipc::Fd portableFd(int fd) { return ipc::Fd(fd < 0 ? -1 : fcntl(fd, F_DUPFD_CLOE
 } // namespace
 Backend::Backend() = default;
 Backend::~Backend() { stop(); }
-void Backend::setRoutes(Routes routes) {
+void Backend::setRoutes(Codec codec, Routes routes) {
+    const auto index = static_cast<size_t>(codec);
+    if (index >= TD_CODEC_COUNT)
+        return;
     std::scoped_lock lock(mutex_);
-    routes_ = std::move(routes);
-    if (routes_.empty()) {
+    routes_[index] = std::move(routes);
+    bool any = false;
+    for (const auto& entry : routes_)
+        if (!entry.empty()) {
+            any = true;
+            break;
+        }
+    if (!any) {
         stop();
         startAttempted_ = false;
     } else if (!startAttempted_)
         start();
 }
+void Backend::clearRoutes() {
+    std::scoped_lock lock(mutex_);
+    for (auto& entry : routes_)
+        entry.clear();
+    stop();
+    startAttempted_ = false;
+}
 void Backend::start() {
     std::scoped_lock lock(mutex_);
-    if (region_ || startAttempted_ || routes_.empty())
+    bool any = false;
+    for (const auto& entry : routes_)
+        if (!entry.empty()) {
+            any = true;
+            break;
+        }
+    if (region_ || startAttempted_ || !any)
         return;
     startAttempted_ = true;
     const ipc::Fd device(open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
@@ -102,9 +124,12 @@ void Backend::stop() {
         child_ = -1;
     }
 }
-bool Backend::available() {
+bool Backend::available(Codec codec) {
+    const auto index = static_cast<size_t>(codec);
+    if (index >= TD_CODEC_COUNT)
+        return false;
     std::scoped_lock lock(mutex_);
-    if (routes_.empty() || !region_ || child_ <= 0)
+    if (routes_[index].empty() || !region_ || child_ <= 0)
         return false;
     if (waitpid(child_, nullptr, WNOHANG) == child_) {
         child_ = -1;
@@ -113,18 +138,24 @@ bool Backend::available() {
     }
     return state(*region_) == State::Idle;
 }
-bool Backend::matchesPhysicalPress(char32_t cp, uint32_t code, bool shift) const {
+bool Backend::matchesPhysicalPress(char32_t cp, uint32_t code, bool shift, Codec codec) const {
+    const auto index = static_cast<size_t>(codec);
+    if (index >= TD_CODEC_COUNT)
+        return false;
     std::scoped_lock lock(mutex_);
-    return td::uinput::matchesPhysicalPress(routes_, cp, code, shift);
+    return td::uinput::matchesPhysicalPress(routes_[index], cp, code, shift);
 }
-Result Backend::submit(unsigned erase, std::u32string_view text, std::vector<uint16_t>& echo) {
+Result Backend::submit(unsigned erase, std::u32string_view text, std::vector<uint16_t>& echo,
+                       Codec codec) {
+    const auto index = static_cast<size_t>(codec);
     std::scoped_lock lock(mutex_);
-    if (!available() || erase > maxErase || text.size() > maxKeys)
+    if (index >= TD_CODEC_COUNT || !available(codec) || erase > maxErase || text.size() > maxKeys)
         return Result::Rejected;
+    const auto& routes = routes_[index];
     echo.assign(erase, KEY_BACKSPACE);
     for (size_t i = 0; i < text.size(); ++i) {
-        const auto pos = routes_.find(text[i]);
-        if (pos == routes_.end()) {
+        const auto pos = routes.find(text[i]);
+        if (pos == routes.end()) {
             echo.clear();
             return Result::Rejected;
         }

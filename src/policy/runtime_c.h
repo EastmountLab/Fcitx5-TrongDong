@@ -70,6 +70,7 @@ void td_c_context_free(TdContext*);
 void td_c_context_reset(TdContext*);
 int td_c_step(TdEngine*, TdContext*, const TdFrame*, uint32_t, TdPlan*);
 int td_c_choose_mode(TdEngine*, TdContext*, const TdFrame*, uint8_t);
+uint8_t td_c_codec(const TdEngine*, const TdFrame*);
 #ifdef __cplusplus
 }
 #endif

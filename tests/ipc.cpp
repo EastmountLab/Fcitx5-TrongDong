@@ -12,6 +12,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -63,6 +64,7 @@ static int mockDaemon() {
     assert(td::ipc::sendRegion(socket, fd.get()));
     fd.reset();
 
+    bool wrotePolicy = false;
     while (!td::ipc::peerDisconnected(socket) &&
            !__atomic_load_n(&region->control.shutdown_requested, __ATOMIC_ACQUIRE)) {
         if (first && idle && disconnectIdle != 0) {
@@ -71,6 +73,31 @@ static int mockDaemon() {
             assert(shutdown(socket, SHUT_WR) == 0);
             std::this_thread::sleep_for(12s);
             return 1;
+        }
+        if (std::strcmp(mode, "policy") == 0) {
+            const uint32_t seq = __atomic_load_n(&region->control.policy_seq, __ATOMIC_ACQUIRE);
+            if (!wrotePolicy && seq != 0U && (seq & 1U) == 0U) {
+                td_ebpf_shm_policy snapshot{};
+                std::memcpy(&snapshot, &region->policy, sizeof(snapshot));
+                const uint32_t verify =
+                    __atomic_load_n(&region->control.policy_seq, __ATOMIC_ACQUIRE);
+                if (verify == seq && snapshot.keymap_app_count > 0U) {
+                    std::ofstream out(std::string(marker) + ".policy");
+                    out << snapshot.codec_default << ' ' << snapshot.keymap_default << ' '
+                        << snapshot.keymap_app_count << '\n';
+                    for (uint32_t i = 0;
+                         i < snapshot.keymap_app_count && i < TD_EBPF_SHM_KEYMAP_APPS_MAX; ++i) {
+                        char app[TD_EBPF_SHM_KEYMAP_APP_LEN];
+                        std::memcpy(app, snapshot.keymap_apps[i], sizeof(app));
+                        app[sizeof(app) - 1] = '\0';
+                        out << app << ' ' << static_cast<unsigned>(snapshot.keymap_modes[i]) << ' '
+                            << static_cast<unsigned>(snapshot.codec_modes[i]) << '\n';
+                    }
+                    wrotePolicy = true;
+                }
+            }
+            std::this_thread::sleep_for(1ms);
+            continue;
         }
         for (auto& slot : region->slots) {
             if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != TD_EBPF_SLOT_PENDING)
@@ -91,7 +118,8 @@ static int mockDaemon() {
             }
             // An old request must not reappear on the new region.
             assert(slot.id >= 2U && slot.id <= 4U);
-            slot.result = 42 + static_cast<int>(__atomic_load_n(&region->control.log_level, __ATOMIC_ACQUIRE));
+            slot.result = 42 + static_cast<int>(
+                                   __atomic_load_n(&region->control.log_level, __ATOMIC_ACQUIRE));
             __atomic_store_n(&slot.state, TD_EBPF_SLOT_DONE, __ATOMIC_RELEASE);
             __atomic_add_fetch(&region->control.wake, 1U, __ATOMIC_RELEASE);
             (void)syscall(SYS_futex, &region->control.wake, FUTEX_WAKE,
@@ -152,11 +180,53 @@ static void testIdleDisconnect(td::EbpfClient& client, const std::filesystem::pa
     client.shutdown();
 }
 
+static int testPolicy() {
+    char directory[] = "/tmp/td-ipc-policy.XXXXXX";
+    assert(mkdtemp(directory));
+    const auto marker = std::filesystem::path(directory) / "policy-session";
+    assert(setenv("TD_IPC_TEST_MODE", "policy", 1) == 0);
+    assert(setenv("TD_IPC_TEST_MARKER", marker.c_str(), 1) == 0);
+    assert(setenv("TRONGDONG_EBPF_DAEMON_PATH", "/proc/self/exe", 1) == 0);
+    auto& client = td::EbpfClient::instance();
+    client.start();
+    waitForDaemon(client);
+    const std::vector<td::AppKeymapPolicy> apps{
+        {"appA", TD_EBPF_KEYMAP_AUTO, TD_CODEC_TCVN3},
+        {"appB", TD_EBPF_KEYMAP_EXTENDED, TD_CODEC_VNI_WINDOWS},
+    };
+    client.setKeymapPolicy(TD_EBPF_KEYMAP_EXTENDED, TD_CODEC_VNI_WINDOWS, apps);
+    const auto policyFile = std::string(marker) + ".policy";
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (!std::filesystem::exists(policyFile) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    assert(std::filesystem::exists(policyFile));
+    std::ifstream in(policyFile);
+    uint32_t codecDefault = 0;
+    uint32_t keymapDefault = 0;
+    uint32_t count = 0;
+    in >> codecDefault >> keymapDefault >> count;
+    assert(codecDefault == TD_CODEC_VNI_WINDOWS);
+    assert(keymapDefault == TD_EBPF_KEYMAP_EXTENDED);
+    assert(count == 2U);
+    std::string app;
+    uint32_t keymap = 0;
+    uint32_t codec = 0;
+    in >> app >> keymap >> codec;
+    assert(app == "appA" && keymap == TD_EBPF_KEYMAP_AUTO && codec == TD_CODEC_TCVN3);
+    in >> app >> keymap >> codec;
+    assert(app == "appB" && keymap == TD_EBPF_KEYMAP_EXTENDED && codec == TD_CODEC_VNI_WINDOWS);
+    client.shutdown();
+    std::filesystem::remove_all(directory);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--ipc-fd=3") == 0)
         return mockDaemon();
     if (const int status = td::test::checkMockDaemon(); status != 0)
         return status;
+    if (argc == 2 && std::strcmp(argv[1], "policy") == 0)
+        return testPolicy();
 
     testBootstrap();
     const char* mode = argc == 2 ? argv[1] : "exit";
@@ -173,8 +243,8 @@ int main(int argc, char** argv) {
     auto& client = td::EbpfClient::instance();
     client.start();
     waitForDaemon(client);
-    assert(!client.emitAsync(UINT64_MAX, 0, U"x",
-                             [](int) { assert(false); }, 0U, client.focusGeneration() + 1U));
+    assert(!client.emitAsync(
+        UINT64_MAX, 0, U"x", [](int) { assert(false); }, 0U, client.focusGeneration() + 1U));
     std::promise<int> old;
     auto oldDone = old.get_future();
     assert(client.emitAsync(client.nextRequestId(), 0, U"x",

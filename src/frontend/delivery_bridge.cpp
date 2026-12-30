@@ -108,8 +108,15 @@ void td_delivery_bridge_cancel(TdDeliveryBridge*, uint64_t request) {
     (void)request;
 #endif
 }
+void td_delivery_bridge_set_codec_policy(TdDeliveryBridge*, uint8_t default_codec) {
+#if TD_WITH_EBPF
+    td::frontend::EbpfTransport::instance().setKeymapPolicy(TD_EBPF_KEYMAP_AUTO, default_codec, {});
+#else
+    (void)default_codec;
+#endif
+}
 int td_delivery_bridge_submit_uinput(TdDeliveryBridge* b, uint32_t erase, const char* text,
-                                     size_t len) {
+                                     size_t len, uint8_t codec) {
 #if TD_WITH_UINPUT
     if (!b->uinput)
         b->uinput = std::make_unique<td::uinput::StandaloneClient>();
@@ -117,12 +124,14 @@ int td_delivery_bridge_submit_uinput(TdDeliveryBridge* b, uint32_t erase, const 
     if (!decode({text, len}, scalars))
         return 0;
     std::vector<uint16_t> echo;
-    return b->uinput->submit(erase, scalars, echo) == td::uinput::Result::Success;
+    return b->uinput->submit(erase, scalars, echo, static_cast<td::Codec>(codec)) ==
+           td::uinput::Result::Success;
 #else
     (void)b;
     (void)erase;
     (void)text;
     (void)len;
+    (void)codec;
     return 0;
 #endif
 }

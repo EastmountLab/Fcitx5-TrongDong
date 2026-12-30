@@ -42,7 +42,8 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
     markDaemonAvailability(f, s);
 #endif
 #if TD_WITH_UINPUT
-    if ((f.flags & TD_FOCUS) && requestedMode(&ic) == Mode::Uinput && !uinputAvailable())
+    if ((f.flags & TD_FOCUS) && requestedMode(&ic) == Mode::Uinput &&
+        !uinputAvailable(static_cast<uint8_t>(td_codec(engine_.get(), &f))))
         f.flags |= TD_DAEMON_UNAVAILABLE;
 #endif
     if (fallbackOnly)
@@ -131,11 +132,11 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
 }
 
 #if TD_WITH_UINPUT
-bool Addon::uinputAvailable() {
+bool Addon::uinputAvailable(uint8_t codec) {
     if (!uinput_)
         uinput_ = std::make_unique<td::uinput::Client>(instance_->eventLoop(),
                                                        [this] { updateAllModeActions(); });
-    return uinput_->available();
+    return uinput_->available(static_cast<td::Codec>(codec));
 }
 
 std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPlan& plan,
@@ -151,12 +152,15 @@ std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPla
                                             KeyState::CapsLock, KeyState::Hyper, KeyState::Mod5}))
         return std::nullopt;
     const bool shift = key.raw && key.raw->states().test(KeyState::Shift);
+    const auto f = frame(ic, s);
+    const auto codec = static_cast<td::Codec>(td_codec(engine_.get(), &f));
     // Unlike eBPF, uinput re-enters the same seat. Re-emitting an unchanged
     // key can collide with the original press while it is still held.
     if (key.raw && plan.consume && !plan.erase && plan.commit_len == 1 && key.token >= 32 &&
         key.token <= 126 && static_cast<unsigned char>(plan.commit[0]) == key.token &&
         Key::keySymToUnicode(key.raw->sym()) == key.token &&
-        uinput_->matchesPhysicalPress(static_cast<char32_t>(key.token), key.raw->code(), shift))
+        uinput_->matchesPhysicalPress(static_cast<char32_t>(key.token), key.raw->code(), shift,
+                                      codec))
         return false;
     if (shift)
         return std::nullopt;
@@ -164,7 +168,7 @@ std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPla
     if (plan.commit_len && text.empty())
         return std::nullopt;
     std::vector<uint16_t> echo;
-    const auto result = uinput_->submit(plan.erase, text, echo);
+    const auto result = uinput_->submit(plan.erase, text, echo, codec);
     if (result == td::uinput::Result::Rejected)
         return std::nullopt;
     if (result == td::uinput::Result::Uncertain) {

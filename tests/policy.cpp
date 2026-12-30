@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "auto-keymap/codec-inventory.h"
 #include "canonical.hpp"
 #include "codec.hpp"
 #include "keymap.hpp"
@@ -14,6 +15,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -1204,6 +1206,121 @@ void uinputVniToneAfterVowelShape() {
 }
 #endif
 
+void codecInventories() {
+    const auto validScalar = [](uint32_t cp) {
+        return !(cp < 0x20U && !(cp >= 9U && cp <= 13U)) && cp != 0x7FU;
+    };
+    for (uint8_t id = 0; id < TD_CODEC_COUNT; ++id) {
+        const auto codec = static_cast<td::Codec>(id);
+        const auto inventory = td::codecInventory(codec);
+        const auto* raw = td_codec_inventory(id);
+        CHECK(raw != nullptr);
+        CHECK(inventory.size() == raw->count);
+        CHECK(!inventory.empty() && inventory.size() <= TD_CODEC_INVENTORY_MAX);
+        CHECK(std::ranges::is_sorted(inventory));
+        CHECK(std::adjacent_find(inventory.begin(), inventory.end()) == inventory.end());
+        for (size_t i = 0; i < inventory.size(); ++i)
+            CHECK(td::codecInventoryIndex(codec, inventory[i]) == static_cast<int>(i));
+        CHECK(td::codecInventoryIndex(codec, 0x10FFFFU) == -1);
+
+        if (codec == td::Codec::Unicode || codec == td::Codec::UnicodeNfd) {
+            CHECK(inventory.size() == TD_EBPF_UNICODE_COUNT);
+            CHECK(td::codecInventoryIndex(codec, 0x1EA5U) >= 0);
+            CHECK(td::codecInventoryIndex(codec, 0x0301U) >= 0);
+            continue;
+        }
+        if (codec == td::Codec::Viqr || codec == td::Codec::NcrDecimal ||
+            codec == td::Codec::NcrHex || codec == td::Codec::CUnicode ||
+            codec == td::Codec::CUtf8Octal) {
+            CHECK(inventory.size() == 95U);
+            CHECK(inventory.front() == 0x20U && inventory.back() == 0x7EU);
+            CHECK(td::codecInventoryIndex(codec, 0x00E1U) == -1);
+            continue;
+        }
+        // Font codecs: the inventory must be exactly the byte-to-codepoint
+        // mapping of appendEncoded() over every glyph BronzeCore can emit.
+        std::set<uint32_t> expected;
+        for (uint32_t cp = 0x20U; cp <= 0x7EU; ++cp)
+            expected.insert(cp);
+        // projectCodec() passes valid western codepoints through directly for
+        // font codecs; they are also the 0x80-0x9F byte mapping.
+        for (uint32_t byte = 0x80U; byte <= 0x9FU; ++byte) {
+            const auto mapped = td::codecByteCodepoint(static_cast<unsigned char>(byte));
+            if (validScalar(mapped))
+                expected.insert(mapped);
+        }
+        for (const uint32_t cp : td_ebpf_unicode_codepoints) {
+            if (cp < 0x80U || (cp >= 0x300U && cp <= 0x36FU))
+                continue;
+            char utf8[4]{};
+            size_t length = 0;
+            if (cp < 0x800U) {
+                utf8[0] = static_cast<char>(0xC0U | (cp >> 6));
+                utf8[1] = static_cast<char>(0x80U | (cp & 0x3FU));
+                length = 2;
+            } else {
+                utf8[0] = static_cast<char>(0xE0U | (cp >> 12));
+                utf8[1] = static_cast<char>(0x80U | ((cp >> 6) & 0x3FU));
+                utf8[2] = static_cast<char>(0x80U | (cp & 0x3FU));
+                length = 3;
+            }
+            BronzeCore state{};
+            if (!bronzecore_import(&state, 0, utf8))
+                continue;
+            std::array<char, 64 * BRONZECORE_ENCODE_GLYPH_CAPACITY> out{};
+            const auto result =
+                bronzecore_render(&state, 0, td::codecEncoder(codec), out.data(), out.size());
+            if (result.status != BRONZECORE_OUTPUT_OK)
+                continue;
+            for (size_t i = 0; i < result.bytes; ++i) {
+                const auto mapped = td::codecByteCodepoint(static_cast<unsigned char>(out[i]));
+                if (validScalar(mapped))
+                    expected.insert(mapped);
+            }
+            (void)length;
+        }
+        CHECK(inventory.size() == expected.size());
+        for (const auto cp : expected)
+            CHECK(td::codecInventoryIndex(codec, cp) >= 0);
+        CHECK(td::codecInventoryIndex(codec, 0x1EA5U) == -1);
+    }
+    CHECK(td::codecByteCodepoint(0xB5U) == 0x00B5U);
+    CHECK(td::codecByteCodepoint(0x80U) == 0x20ACU);
+    CHECK(td::codecByteCodepoint(0x81U) == 0U);
+}
+
+void perAppCodecSelection() {
+    Fixture f;
+    f.config.mode = 2;
+    f.config.codec = 0;
+    f.config.app_profiles = bytes("app_id,mode,encoding\n"
+                                  "appA,,TCVN3\n"
+                                  "appB,,VNI Windows\n");
+    f.configure();
+    const TdFrame frameA{bytes("appA"), {}, 0, 0, TD_FOCUS};
+    const TdFrame frameB{bytes("appB"), {}, 0, 0, TD_FOCUS};
+    const TdFrame frameOther{bytes("other"), {}, 0, 0, TD_FOCUS};
+    CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_TCVN3);
+    CHECK(td_codec(f.engine.get(), &frameB) == TD_CODEC_VNI_WINDOWS);
+    CHECK(td_codec(f.engine.get(), &frameOther) == TD_CODEC_UNICODE);
+    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS, 0, "appA")) == "a");
+    CHECK(committed(f.key('s', {}, 0, 0, TD_FOCUS, 0, "appA")) == "\xC2\xB8");
+    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS, 0, "appB")) == "a");
+    CHECK(committed(f.key('s', {}, 0, 0, TD_FOCUS, 0, "appB")) == "\xC3\xB9");
+    // Changing the profile changes the codec used by the same app.
+    f.config.app_profiles = bytes("app_id,mode,encoding\n"
+                                  "appA,,VISCII\n"
+                                  "appB,,VNI Windows\n");
+    f.configure();
+    CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_VISCII);
+    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS, 0, "appA")) == "a");
+    CHECK(committed(f.key('s', {}, 0, 0, TD_FOCUS, 0, "appA")) == "\xC3\xA1");
+    CHECK(td_choose_codec(f.engine.get(), &frameA, TD_CODEC_TCVN3));
+    CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_TCVN3);
+    CHECK(td_choose_codec(f.engine.get(), &frameA, static_cast<uint8_t>(td::codecNames.size())));
+    CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_UNICODE);
+}
+
 void modesAndNormalization() {
     Fixture f;
     f.config.nfd = 1;
@@ -1240,6 +1357,8 @@ int main(int argc, char** argv) {
     surroundingContextSync();
     parsingAndMacros();
     codecs();
+    codecInventories();
+    perAppCodecSelection();
     modesAndNormalization();
 #if TD_WITH_UINPUT
     uinputVniToneAfterVowelShape();

@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 #define TD_EBPF_SHM_MAGIC 0x54524447U /* "TRDG" */
-#define TD_EBPF_SHM_VERSION 7U
+#define TD_EBPF_SHM_VERSION 8U
 #define TD_EBPF_SHM_SLOTS 16U
 #define TD_EBPF_SHM_TEXT_MAX 4096U /* codepoints per request */
 #define TD_EBPF_SHM_MAX_BACKSPACES 4096U
@@ -49,7 +49,7 @@ struct td_ebpf_shm_control {
     uint32_t generation; /* local to one mapping */
     uint32_t wake;       /* futex word: bumped on publish and completion */
     int32_t addon_pid;   /* inherited socket peer */
-    uint32_t log_level; /* addon-owned: level + 1; zero means unset */
+    uint32_t log_level;  /* addon-owned: level + 1; zero means unset */
     uint64_t reserved3;
     uint64_t focus_generation; /* observer focus epoch, published by the daemon */
     uint32_t shutdown_requested;
@@ -63,18 +63,21 @@ struct td_ebpf_shm_control {
 struct td_ebpf_shm_policy {
     uint32_t reserved_preset;
     uint32_t reserved_key_count;
-    uint32_t keymap_default;  /* 0 = Extended, 1 = Auto */
+    uint32_t keymap_default; /* 0 = Extended, 1 = Auto */
     uint32_t keymap_app_count;
-    uint32_t reserved_keymap_layout;
+    uint32_t codec_default; /* td::Codec value */
     uint32_t reserved;
     char reserved_keys[TD_EBPF_SHM_POLICY_KEYS_MAX][TD_EBPF_SHM_POLICY_KEY_LEN];
     char keymap_apps[TD_EBPF_SHM_KEYMAP_APPS_MAX][TD_EBPF_SHM_KEYMAP_APP_LEN];
     uint8_t keymap_modes[TD_EBPF_SHM_KEYMAP_APPS_MAX];
+    uint8_t codec_modes[TD_EBPF_SHM_KEYMAP_APPS_MAX];
 };
 
 /* Keymap selection for a Wayland eBPF request (stored in reserved[0]). */
 #define TD_EBPF_KEYMAP_EXTENDED 0U
 #define TD_EBPF_KEYMAP_AUTO 1U
+#define TD_EBPF_KEYMAP_UNSET 0xFFU
+#define TD_EBPF_CODEC_UNSET 0xFFU
 
 struct td_ebpf_shm_request {
     uint64_t id;  /* request id, unique per addon */

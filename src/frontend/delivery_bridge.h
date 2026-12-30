@@ -19,8 +19,9 @@ int td_delivery_bridge_submit_ebpf(TdDeliveryBridge*, uint64_t request, uint32_t
                                    const char* text, size_t len, TdDeliveryDone, void* user,
                                    uint64_t focus_generation);
 void td_delivery_bridge_cancel(TdDeliveryBridge*, uint64_t request);
+void td_delivery_bridge_set_codec_policy(TdDeliveryBridge*, uint8_t default_codec);
 int td_delivery_bridge_submit_uinput(TdDeliveryBridge*, uint32_t erase, const char* text,
-                                     size_t len);
+                                     size_t len, uint8_t codec);
 #ifdef __cplusplus
 }
 #endif

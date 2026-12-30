@@ -269,7 +269,8 @@ static gboolean process_key(IBusEngine* base, guint keyval, guint state) {
 #endif
 #if TD_WITH_UINPUT
     if (p.from_uinput && !p.surrounding_edit && !p.erase_after && !p.preedit_len &&
-        td_delivery_bridge_submit_uinput(self->delivery, p.erase, p.commit, p.commit_len)) {
+        td_delivery_bridge_submit_uinput(self->delivery, p.erase, p.commit, p.commit_len,
+                                         td_c_codec(self->policy, &f))) {
         for (guint i = 0; i < p.erase; ++i)
             g_queue_push_tail(self->echo, GUINT_TO_POINTER(8));
         queue_echo_utf8(self, p.commit, p.commit_len);
@@ -302,6 +303,7 @@ static void focus_in(IBusEngine* base) {
     TdIbusEngine* self = TD_IBUS_ENGINE(base);
     td_delivery_bridge_start(self->delivery);
     td_delivery_bridge_set_active(self->delivery, TRUE);
+    td_delivery_bridge_set_codec_policy(self->delivery, self->config.codec);
     ibus_engine_get_surrounding_text(base, NULL, NULL, NULL);
     if (self->properties)
         ibus_engine_register_properties(base, self->properties);
@@ -430,6 +432,7 @@ static void td_ibus_engine_init(TdIbusEngine* self) {
             self->config.mode = max_mode;
     }
     td_c_engine_configure(self->policy, &self->config);
+    td_delivery_bridge_set_codec_policy(self->delivery, self->config.codec);
     self->properties = ibus_prop_list_new();
     IBusProperty* mode = ibus_property_new(
         "mode", PROP_TYPE_TOGGLE, ibus_text_new_from_string("Direct mode"), NULL, NULL, TRUE, TRUE,

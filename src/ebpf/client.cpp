@@ -69,7 +69,8 @@ int openPidfd(pid_t pid) {
 
 void drainEvent(int fd) {
     uint64_t signal = 0;
-    while (read(fd, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
+    while (read(fd, &signal, sizeof(signal)) < 0 && errno == EINTR) {
+    }
 }
 
 void futexWake(uint32_t* word) {
@@ -119,7 +120,8 @@ void EbpfClient::wakeLifecycleLocked() {
     if (lifecycleWakeFd_ < 0)
         return;
     const uint64_t signal = 1;
-    while (write(lifecycleWakeFd_, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
+    while (write(lifecycleWakeFd_, &signal, sizeof(signal)) < 0 && errno == EINTR) {
+    }
 }
 
 void EbpfClient::start() {
@@ -173,13 +175,13 @@ bool EbpfClient::daemonAliveLocked() const {
            !ipc::peerDisconnected(region_->socket);
 }
 
-void EbpfClient::setKeymapPolicy(uint32_t defaultMode,
-                                  const std::vector<std::pair<std::string, uint8_t>>& apps) {
+void EbpfClient::setKeymapPolicy(uint32_t defaultMode, uint32_t defaultCodec,
+                                 const std::vector<AppKeymapPolicy>& apps) {
     {
         std::scoped_lock lock(mutex_);
         keymapDefault_ = defaultMode;
-
-        keymapApps_ = apps;
+        codecDefault_ = defaultCodec;
+        appPolicies_ = apps;
         publishPolicyLocked();
     }
 }
@@ -197,18 +199,21 @@ void EbpfClient::publishPolicyLocked() {
     pol->reserved_preset = 0;
     pol->reserved_key_count = 0;
     pol->keymap_default = keymapDefault_;
-    pol->reserved_keymap_layout = 0;
+    pol->codec_default = codecDefault_;
+    pol->reserved = 0;
     const uint32_t appCount =
-        static_cast<uint32_t>(std::min<size_t>(keymapApps_.size(), TD_EBPF_SHM_KEYMAP_APPS_MAX));
+        static_cast<uint32_t>(std::min<size_t>(appPolicies_.size(), TD_EBPF_SHM_KEYMAP_APPS_MAX));
     pol->keymap_app_count = appCount;
     std::memset(pol->keymap_apps, 0, sizeof(pol->keymap_apps));
     std::memset(pol->keymap_modes, 0, sizeof(pol->keymap_modes));
+    std::memset(pol->codec_modes, 0, sizeof(pol->codec_modes));
     for (uint32_t i = 0; i < appCount; ++i) {
-        const std::string& app = keymapApps_[i].first;
-        const size_t n = std::min<size_t>(app.size(), TD_EBPF_SHM_KEYMAP_APP_LEN - 1U);
-        std::memcpy(pol->keymap_apps[i], app.data(), n);
+        const auto& policy = appPolicies_[i];
+        const size_t n = std::min<size_t>(policy.app.size(), TD_EBPF_SHM_KEYMAP_APP_LEN - 1U);
+        std::memcpy(pol->keymap_apps[i], policy.app.data(), n);
         pol->keymap_apps[i][n] = '\0';
-        pol->keymap_modes[i] = keymapApps_[i].second;
+        pol->keymap_modes[i] = policy.keymap;
+        pol->codec_modes[i] = policy.codec;
     }
     __atomic_store_n(&ctl->policy_seq, seq + 2U, __ATOMIC_RELEASE);
     __atomic_add_fetch(&ctl->wake, 1U, __ATOMIC_RELEASE);
@@ -588,9 +593,8 @@ void EbpfClient::completionLoop() {
                 lock.unlock();
                 invokeCallbacks(callbacks);
                 lock.lock();
-                cv_.wait(lock, [&] {
-                    return stopping_ || region_ != nullptr || !outstanding_.empty();
-                });
+                cv_.wait(lock,
+                         [&] { return stopping_ || region_ != nullptr || !outstanding_.empty(); });
                 continue;
             }
             region = region_;

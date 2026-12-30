@@ -215,17 +215,22 @@ int main(int argc, char** argv) {
             std::memcpy(&snapshot, &region->policy, sizeof(snapshot));
             const uint32_t verify = __atomic_load_n(&region->control.policy_seq, __ATOMIC_ACQUIRE);
             if (verify == policySeq) {
-                const uint32_t appCount = std::min<uint32_t>(snapshot.keymap_app_count, TD_EBPF_SHM_KEYMAP_APPS_MAX);
-                std::vector<std::pair<std::string, uint8_t>> keymapApps;
-                keymapApps.reserve(appCount);
+                const uint32_t appCount =
+                    std::min<uint32_t>(snapshot.keymap_app_count, TD_EBPF_SHM_KEYMAP_APPS_MAX);
+                std::vector<AppKeymapPolicy> appPolicies;
+                appPolicies.reserve(appCount);
                 for (uint32_t i = 0; i < appCount; ++i) {
                     char app[TD_EBPF_SHM_KEYMAP_APP_LEN];
                     std::memcpy(app, snapshot.keymap_apps[i], sizeof(app));
                     app[sizeof(app) - 1] = '\0';
                     if (app[0] != '\0')
-                        keymapApps.emplace_back(app, snapshot.keymap_modes[i]);
+                        appPolicies.push_back(AppKeymapPolicy{app, snapshot.keymap_modes[i],
+                                                              snapshot.codec_modes[i]});
                 }
-                keyboard.setKeymapPolicy(snapshot.keymap_default, keymapApps);
+                const uint32_t defaultCodec = snapshot.codec_default < TD_CODEC_COUNT
+                                                  ? snapshot.codec_default
+                                                  : TD_CODEC_UNICODE;
+                keyboard.setKeymapPolicy(snapshot.keymap_default, defaultCodec, appPolicies);
                 lastPolicySeq = policySeq;
             }
         }
@@ -293,13 +298,14 @@ int main(int argc, char** argv) {
                 continue;
             }
             FocusGenerationCounts focusCounts;
-            const uint64_t currentFocus = EbpfWaylandObserver::instance().focusGeneration(&focusCounts);
+            const uint64_t currentFocus =
+                EbpfWaylandObserver::instance().focusGeneration(&focusCounts);
             if (requestFocus == 0U || requestFocus != currentFocus) {
                 TD_WARN("ebpf: edit rejected before send: focus generation mismatch (id="
-                        << id << ", request=" << requestFocus << ", current=" << currentFocus << ") focus totals:"
-                        << " wl_enter=" << focusCounts.waylandEnter
-                        << " wl_leave=" << focusCounts.waylandLeave
-                        << " x11_in=" << focusCounts.x11FocusIn
+                        << id << ", request=" << requestFocus << ", current=" << currentFocus
+                        << ") focus totals:"
+                        << " wl_enter=" << focusCounts.waylandEnter << " wl_leave="
+                        << focusCounts.waylandLeave << " x11_in=" << focusCounts.x11FocusIn
                         << " x11_out=" << focusCounts.x11FocusOut
                         << " x11_key_target=" << focusCounts.x11KeyTarget
                         << " connection_lost=" << focusCounts.connectionLost
@@ -323,7 +329,8 @@ int main(int argc, char** argv) {
                 },
                 requestFocus);
             if (rejection) {
-                TD_WARN("ebpf: edit rejected before enqueue (id=" << id << ", reason=" << rejection << ")");
+                TD_WARN("ebpf: edit rejected before enqueue (id=" << id << ", reason=" << rejection
+                                                                  << ")");
                 publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
             }
         }

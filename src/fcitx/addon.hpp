@@ -67,7 +67,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void updateAllModeActions();
     bool setMode(InputContext* ic, uint8_t mode);
 #if TD_WITH_UINPUT
-    bool uinputAvailable();
+    bool uinputAvailable(uint8_t codec);
     std::optional<bool> applyUinput(InputContext& ic, Context& s, const TdPlan& p, HeldKey key);
     std::unique_ptr<td::uinput::Client> uinput_;
 #endif
@@ -105,6 +105,7 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     std::optional<bool> applyEbpf(InputContext&, Context&, const TdPlan&, HeldKey key);
     void cancelEbpf(Context&);
     void syncEbpf();
+    void updateEbpfPolicy();
 #endif
     static void discardHeld(Context& s);
     void dispatchAfterFrontendUpdate(InputContext& ic, Context& s, bool reportedText);

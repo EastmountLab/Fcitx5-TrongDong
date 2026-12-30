@@ -6,6 +6,7 @@
 /* Keymap text editing shared by the daemon and the tests. Plain C so the
  * tests stay free of C++ runtime dependencies. */
 #pragma once
+#include "auto-keymap/codec-inventory.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,23 +14,30 @@
 extern "C" {
 #endif
 
-/* Adds the Unicode table (trongdong-ebpf-unicode-table.h) to a compiled XKB_V1
- * keymap: new keycodes start at `maximum + 1`, so nothing the keymap already
- * uses is touched. On success returns 0 and stores a malloc'd copy in *out
- * (caller frees), its length in *out_len and the first keycode in *out_base. */
+/* Adds a codec inventory to a compiled XKB_V1 keymap: new keycodes start at
+ * `maximum + 1`, so nothing the keymap already uses is touched.  The marker
+ * records the codec id and inventory count so a second pass with the same
+ * inventory returns the existing base and a different inventory is rejected.
+ * On success returns 0 and stores a malloc'd copy in *out (caller frees), its
+ * length in *out_len and the first keycode in *out_base. */
 /* Rebind table: non-ASCII codepoints bound onto in-range keycodes the stock
  * layout already declares (clients such as Chromium ignore keycodes beyond
- * their built-in evdev table). TD_EBPF_REBIND_COUNT entries; entry i maps
- * rebind_codepoints[i] to rebind_evdevs[i] (0 when unused). */
-#define TD_EBPF_REBIND_COUNT 180
+ * their built-in evdev table).  `count` is the number of live entries; entry i
+ * maps codepoints[i] to evdevs[i] (0 when unused). */
 struct td_rebind_table {
-    uint32_t codepoints[TD_EBPF_REBIND_COUNT];
-    uint32_t evdevs[TD_EBPF_REBIND_COUNT];
+    uint32_t count;
+    uint32_t codepoints[TD_CODEC_INVENTORY_MAX];
+    uint32_t evdevs[TD_CODEC_INVENTORY_MAX];
     /* XKB depressed modifier mask; direct layouts can also use Level3. */
-    unsigned char mods[TD_EBPF_REBIND_COUNT];
+    unsigned char mods[TD_CODEC_INVENTORY_MAX];
 };
 
-int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base);
+int td_keymap_add_inventory(const char* text, size_t len, const uint32_t* codepoints, size_t count,
+                            uint32_t codec, char** out, size_t* out_len, uint32_t* out_base);
+
+/* Convenience wrapper for the Unicode/Unicode NFD inventory. */
+int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len,
+                          uint32_t* out_base);
 
 /* Looks up a rebound evdev keycode, 0 when the codepoint is not rebound. */
 uint32_t td_keymap_rebind_find(const struct td_rebind_table* table, uint32_t codepoint);
@@ -51,7 +59,8 @@ struct td_ascii_table {
 int td_keymap_ascii_build(const char* text, size_t len, struct td_ascii_table* table);
 
 /* Looks up in an explicit table. */
-void td_keymap_ascii_find(const struct td_ascii_table* table, uint32_t codepoint, uint32_t* evdev, int* shift);
+void td_keymap_ascii_find(const struct td_ascii_table* table, uint32_t codepoint, uint32_t* evdev,
+                          int* shift);
 
 #ifdef __cplusplus
 }

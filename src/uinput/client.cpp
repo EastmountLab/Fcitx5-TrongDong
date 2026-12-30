@@ -15,7 +15,8 @@ Client::Client(fcitx::EventLoop& loop, std::function<void()> changed)
                                   if (flags.testAny(fcitx::IOEventFlags{fcitx::IOEventFlag::Err,
                                                                         fcitx::IOEventFlag::Hup}) ||
                                       !monitor_.dispatch()) {
-                                      backend_.setRoutes({});
+                                      built_.fill(false);
+                                      backend_.clearRoutes();
                                       event->setEnabled(false);
                                   } else {
                                       refreshRoutes();
@@ -34,13 +35,32 @@ void Client::refreshRoutes() {
     if (text)
         keymap_ = std::move(*text);
     group_ = group;
-    backend_.setRoutes(findRoutes(keymap_, group_));
+    built_.fill(false);
+    backend_.clearRoutes();
 }
-bool Client::matchesPhysicalPress(char32_t cp, uint32_t code, bool shift) const {
-    return backend_.matchesPhysicalPress(cp, code, shift);
+bool Client::ensureRoutes(Codec codec) {
+    const auto index = static_cast<size_t>(codec);
+    if (index >= TD_CODEC_COUNT)
+        return false;
+    if (built_[index])
+        return true;
+    if (keymap_.empty())
+        return false;
+    auto routes = findRoutes(keymap_, group_, codec);
+    if (routes.empty())
+        return false;
+    built_[index] = true;
+    backend_.setRoutes(codec, std::move(routes));
+    return true;
 }
-bool Client::available() { return backend_.available(); }
-Result Client::submit(unsigned erase, std::u32string_view text, std::vector<uint16_t>& echo) {
-    return backend_.submit(erase, text, echo);
+bool Client::matchesPhysicalPress(char32_t cp, uint32_t code, bool shift, Codec codec) {
+    return ensureRoutes(codec) && backend_.matchesPhysicalPress(cp, code, shift, codec);
+}
+bool Client::available(Codec codec) { return ensureRoutes(codec) && backend_.available(codec); }
+Result Client::submit(unsigned erase, std::u32string_view text, std::vector<uint16_t>& echo,
+                      Codec codec) {
+    if (!ensureRoutes(codec))
+        return Result::Rejected;
+    return backend_.submit(erase, text, echo, codec);
 }
 } // namespace td::uinput

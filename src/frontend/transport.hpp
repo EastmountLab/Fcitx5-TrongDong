@@ -27,6 +27,10 @@ class EbpfTransport final {
     bool available() { return client_.available(); }
     void start() { client_.start(); }
     void setActive(bool active) { client_.setActive(active); }
+    void setKeymapPolicy(uint32_t defaultMode, uint32_t defaultCodec,
+                         const std::vector<AppKeymapPolicy>& apps) {
+        client_.setKeymapPolicy(defaultMode, defaultCodec, apps);
+    }
     uint64_t focusGeneration() { return client_.focusGeneration(); }
     uint64_t nextRequestId() { return client_.nextRequestId(); }
     bool submit(uint64_t request, size_t erase, std::u32string text, Completion done,

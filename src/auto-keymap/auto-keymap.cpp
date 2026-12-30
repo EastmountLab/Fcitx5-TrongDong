@@ -4,7 +4,7 @@
  */
 #include "auto-keymap.hpp"
 #if TD_HAVE_AUTO_KEYMAP
-#include "unicode-table.h"
+#include "codec-inventory.h"
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -80,9 +80,16 @@ bool borrowed(unsigned code, const std::vector<xkb_keysym_t>& values) {
                s == XKB_KEY_XF86Excel || s == XKB_KEY_XF86SpellCheck || s == XKB_KEY_F19;
     });
 }
+const Target* targetFor(uint32_t cp) {
+    const auto it = std::ranges::find(tdTargets, cp, &Target::cp);
+    return it == std::end(tdTargets) ? nullptr : it;
+}
 } // namespace
 
-WaylandKeymap buildAutoKeymap(std::string_view input) {
+WaylandKeymap buildAutoKeymap(std::string_view input, Codec codec) {
+    const auto* inventory = td_codec_inventory(static_cast<uint8_t>(codec));
+    if (!inventory || inventory->count == 0U)
+        return {};
     if (input.empty() || input.size() > kAutoKeymapMaxSize || input.find('\0') != input.npos)
         return {};
     const std::unique_ptr<xkb_context, decltype(&xkb_context_unref)> context(
@@ -218,7 +225,7 @@ WaylandKeymap buildAutoKeymap(std::string_view input) {
             if (!(m & free)) {
                 set(state.get(), m);
                 const auto cp = xkb_state_key_get_utf32(state.get(), c);
-                if (cp != 0 && std::ranges::binary_search(td_ebpf_unicode_codepoints, cp)) {
+                if (cp != 0 && td_codec_inventory_index(static_cast<uint8_t>(codec), cp) >= 0) {
                     auto [it, inserted] = out.keys.try_emplace(cp, KeymapRoute{c - 8, m});
                     if (!inserted && rankNative(m) < rankNative(it->second.mods))
                         it->second = {c - 8, m};
@@ -237,8 +244,30 @@ WaylandKeymap buildAutoKeymap(std::string_view input) {
     struct Change {
         unsigned kind, level, cp;
     };
+    std::vector<Target> targets;
+    if (codec == Codec::Unicode || codec == Codec::UnicodeNfd) {
+        targets.assign(std::begin(tdTargets), std::end(tdTargets));
+    } else {
+        const auto addTarget = [&](uint32_t cp) {
+            if (const auto* target = targetFor(cp))
+                targets.push_back(*target);
+            else
+                targets.push_back(Target{cp, 'm', false});
+        };
+        for (uint32_t i = 0; i < inventory->count; ++i) {
+            const auto cp = inventory->codepoints[i];
+            if (cp >= 0x20U && cp <= 0x7EU)
+                continue;
+            addTarget(cp);
+        }
+        for (uint32_t i = 0; i < inventory->count; ++i) {
+            const auto cp = inventory->codepoints[i];
+            if (cp >= 0x20U && cp <= 0x7EU)
+                addTarget(cp);
+        }
+    }
     std::map<unsigned, std::vector<Change>> changes;
-    for (const auto& target : tdTargets) {
+    for (const auto& target : targets) {
         if (out.keys.contains(target.cp))
             continue;
         if (slots.empty())
@@ -376,12 +405,14 @@ WaylandKeymap buildAutoKeymap(std::string_view input) {
         if (xkb_state_key_get_utf32(check.get(), route.keycode + 8) != cp)
             return {};
     }
+    if (out.keys.size() != inventory->count)
+        return {};
     out.text = std::move(result);
     return out;
 }
 } // namespace td
 #else
 namespace td {
-WaylandKeymap buildAutoKeymap(std::string_view) { return {}; }
+WaylandKeymap buildAutoKeymap(std::string_view, Codec) { return {}; }
 } // namespace td
 #endif

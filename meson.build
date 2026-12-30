@@ -280,6 +280,7 @@ if fcitx.found()
       test('native-addon-daemon-ipc', ipc_test)
       test('native-addon-daemon-ipc-timeout', ipc_test, args: ['timeout'])
       test('native-addon-daemon-ipc-stuck-exit', ipc_test, args: ['stuck-exit'])
+      test('native-addon-daemon-ipc-policy', ipc_test, args: ['policy'])
       ipc_guard_test = executable('td-daemon-ipc-guards', 'tests/daemon-ipc-guards.cpp',
         include_directories: include_directories('src/daemon'),
         cpp_args: ['-UNDEBUG'])

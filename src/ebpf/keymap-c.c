@@ -307,26 +307,52 @@ static void ascii_map(const char* text, size_t len) {
 }
 
 /* Marker written into an extended keymap so a second pass (a keymap that
- * already went through the daemon) returns the existing Unicode base instead
- * of appending a second table. */
-static const char kMarker[] = "trongdong-ebpf-unicode base=";
+ * already went through the daemon) returns the existing base instead of
+ * appending a second table.  The codec id and inventory count are part of the
+ * marker: the same base keymap extended for another codec is a different
+ * inventory and must not reuse the old base. */
+static const char kMarker[] = "trongdong-ebpf-inventory codec=";
 
-static int existing_base(const char* text, size_t len, uint32_t* base) {
-    const char* found = (const char*)memmem(text, len, kMarker, sizeof(kMarker) - 1);
-    if (found == NULL)
-        return 0;
-    const char* cursor = found + sizeof(kMarker) - 1;
-    const char* end = text + len;
+static int parse_uint(const char* text, size_t len, size_t* pos, uint32_t* out) {
+    size_t cursor = *pos;
     uint32_t value = 0;
     int digits = 0;
-    while (cursor < end && *cursor >= '0' && *cursor <= '9') {
-        value = value * 10U + (uint32_t)(*cursor - '0');
+    while (cursor < len && text[cursor] >= '0' && text[cursor] <= '9') {
+        value = value * 10U + (uint32_t)(text[cursor] - '0');
         ++cursor;
         ++digits;
     }
     if (digits == 0)
         return 0;
-    *base = value;
+    *pos = cursor;
+    *out = value;
+    return 1;
+}
+
+static int existing_inventory(const char* text, size_t len, uint32_t* codec, uint32_t* count,
+                              uint32_t* base) {
+    const char* found = (const char*)memmem(text, len, kMarker, sizeof(kMarker) - 1);
+    if (found == NULL)
+        return 0;
+    size_t pos = (size_t)(found - text) + sizeof(kMarker) - 1;
+    uint32_t parsedCodec = 0;
+    uint32_t parsedCount = 0;
+    uint32_t parsedBase = 0;
+    if (!parse_uint(text, len, &pos, &parsedCodec))
+        return 0;
+    if (pos + 7 > len || memcmp(text + pos, " count=", 7) != 0)
+        return 0;
+    pos += 7;
+    if (!parse_uint(text, len, &pos, &parsedCount))
+        return 0;
+    if (pos + 6 > len || memcmp(text + pos, " base=", 6) != 0)
+        return 0;
+    pos += 6;
+    if (!parse_uint(text, len, &pos, &parsedBase))
+        return 0;
+    *codec = parsedCodec;
+    *count = parsedCount;
+    *base = parsedBase;
     return 1;
 }
 
@@ -385,18 +411,25 @@ void td_keymap_ascii_lookup(uint32_t codepoint, uint32_t* evdev, int* shift) {
 uint32_t td_keymap_rebind_find(const struct td_rebind_table* table, uint32_t codepoint) {
     if (table == NULL)
         return 0;
-    for (int i = 0; i < TD_EBPF_REBIND_COUNT; ++i)
+    const uint32_t count =
+        table->count > TD_CODEC_INVENTORY_MAX ? TD_CODEC_INVENTORY_MAX : table->count;
+    for (uint32_t i = 0; i < count; ++i)
         if (table->codepoints[i] == codepoint)
             return table->evdevs[i];
     return 0;
 }
 
-int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len,
-                          uint32_t* out_base) {
-    if (text == NULL || out == NULL || out_len == NULL || out_base == NULL)
+int td_keymap_add_inventory(const char* text, size_t len, const uint32_t* codepoints, size_t count,
+                            uint32_t codec, char** out, size_t* out_len, uint32_t* out_base) {
+    if (text == NULL || out == NULL || out_len == NULL || out_base == NULL || codepoints == NULL ||
+        count == 0U || count > TD_CODEC_INVENTORY_MAX)
         return -1;
+    uint32_t existingCodec = 0;
+    uint32_t existingCount = 0;
     uint32_t existing = 0;
-    if (existing_base(text, len, &existing)) {
+    if (existing_inventory(text, len, &existingCodec, &existingCount, &existing)) {
+        if (existingCodec != codec || existingCount != count)
+            return -1;
         /* The ASCII routing table is parsed from the keymap text either way:
          * the injector needs it even when the table is already present. */
         ascii_map(text, len);
@@ -421,17 +454,19 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
         return -1;
     ascii_map(text, len);
     const uint32_t base = maximum + 1U;
-    const uint32_t new_maximum = base + TD_EBPF_UNICODE_COUNT - 1U;
+    if (base > UINT32_MAX - (uint32_t)count + 1U)
+        return -1;
+    const uint32_t new_maximum = base + (uint32_t)count - 1U;
 
     struct buffer buffer = {0};
-    char line[64];
+    char line[128];
     /* Up to the old maximum value, the new value, then the rest of the
      * keycodes section with the new keycode declarations. */
     append(&buffer, text, value_begin);
     snprintf(line, sizeof(line), "%u", new_maximum);
     append_text(&buffer, line);
     append(&buffer, text + value_end, keycodes_end - value_end);
-    snprintf(line, sizeof(line), "\t// %s%u\n", kMarker, base);
+    snprintf(line, sizeof(line), "\t// %s%u count=%zu base=%u\n", kMarker, codec, count, base);
     append_text(&buffer, line);
     /* ASCII routing table: the emit path types ASCII through stock keycodes
      * (clients such as Chromium ignore keycodes outside their built-in evdev
@@ -442,15 +477,14 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
                  ascii_keycode[cp - 0x20U], ascii_shift[cp - 0x20U]);
         append_text(&buffer, line);
     }
-    for (uint32_t i = 0; i < TD_EBPF_UNICODE_COUNT; ++i) {
+    for (uint32_t i = 0; i < (uint32_t)count; ++i) {
         snprintf(line, sizeof(line), "\t<U%u> = %u;\n", base + i, base + i);
         append_text(&buffer, line);
     }
     /* Up to the symbols closing brace, then the new bindings. */
     append(&buffer, text + keycodes_end, symbols_end - keycodes_end);
-    for (uint32_t i = 0; i < TD_EBPF_UNICODE_COUNT; ++i) {
-        snprintf(line, sizeof(line), "\tkey <U%u> { [ U%04X ] };\n", base + i,
-                 td_ebpf_unicode_codepoints[i]);
+    for (uint32_t i = 0; i < (uint32_t)count; ++i) {
+        snprintf(line, sizeof(line), "\tkey <U%u> { [ U%04X ] };\n", base + i, codepoints[i]);
         append_text(&buffer, line);
     }
     append(&buffer, text + symbols_end, len - symbols_end);
@@ -463,4 +497,10 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
     *out_len = buffer.length;
     *out_base = base;
     return 0;
+}
+
+int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len,
+                          uint32_t* out_base) {
+    return td_keymap_add_inventory(text, len, td_ebpf_unicode_codepoints, TD_EBPF_UNICODE_COUNT,
+                                   TD_CODEC_UNICODE, out, out_len, out_base);
 }
