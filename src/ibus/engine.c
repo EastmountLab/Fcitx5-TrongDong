@@ -341,6 +341,8 @@ static void property_activate(IBusEngine* base, const gchar* name, guint state) 
         config_save_bool(self->ibus_config, "suggestions", self->config.suggestions);
     }
 }
+
+#if TD_WITH_EBPF
 static gboolean finish_ebpf(gpointer data) {
     Completion* c = data;
     TdIbusEngine* self = c->self;
@@ -362,6 +364,8 @@ static gboolean finish_ebpf(gpointer data) {
     g_free(c);
     return G_SOURCE_REMOVE;
 }
+#endif
+
 static void td_ibus_engine_finalize(GObject* object) {
     TdIbusEngine* self = TD_IBUS_ENGINE(object);
     reset_engine(IBUS_ENGINE(self));
