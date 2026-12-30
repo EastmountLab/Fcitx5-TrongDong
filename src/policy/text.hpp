@@ -6,16 +6,57 @@
 #pragma once
 
 #include <cstdint>
-#include <fcitx-utils/utf8.h>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 namespace td {
 using std::string_view;
 
-inline bool utf8Valid(string_view text) { return text.empty() || fcitx::utf8::validate(text); }
 inline bool continuation(unsigned char byte) { return (byte & 0xc0) == 0x80; }
-inline size_t scalarCount(string_view text) { return fcitx::utf8::length(text); }
+inline std::optional<std::pair<uint32_t, size_t>> scalarAt(string_view text, size_t offset) {
+    if (offset >= text.size())
+        return std::nullopt;
+    const auto first = static_cast<unsigned char>(text[offset]);
+    if (first < 0x80)
+        return std::pair{static_cast<uint32_t>(first), size_t{1}};
+    size_t width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+    if (offset + width > text.size() || (width == 2 && first < 0xc2) ||
+        (width == 3 && first == 0xe0 && static_cast<unsigned char>(text[offset + 1]) < 0xa0) ||
+        (width == 3 && first == 0xed && static_cast<unsigned char>(text[offset + 1]) >= 0xa0) ||
+        (width == 4 && first == 0xf0 && static_cast<unsigned char>(text[offset + 1]) < 0x90) ||
+        (width == 4 && first == 0xf4 && static_cast<unsigned char>(text[offset + 1]) >= 0x90) ||
+        (width == 4 && first > 0xf4))
+        return std::nullopt;
+    uint32_t scalar = first & (width == 2 ? 0x1f : width == 3 ? 0x0f : 0x07);
+    for (size_t i = 1; i < width; ++i) {
+        const auto byte = static_cast<unsigned char>(text[offset + i]);
+        if (!continuation(byte))
+            return std::nullopt;
+        scalar = (scalar << 6) | (byte & 0x3f);
+    }
+    return std::pair{scalar, width};
+}
+inline bool utf8Valid(string_view text) {
+    for (size_t i = 0; i < text.size();) {
+        const auto scalar = scalarAt(text, i);
+        if (!scalar)
+            return false;
+        i += scalar->second;
+    }
+    return true;
+}
+inline size_t scalarCount(string_view text) {
+    size_t count = 0;
+    for (size_t i = 0; i < text.size();) {
+        const auto scalar = scalarAt(text, i);
+        if (!scalar)
+            return count;
+        i += scalar->second;
+        ++count;
+    }
+    return count;
+}
 inline std::optional<size_t> byteAt(string_view text, size_t index) {
     size_t i = 0;
     for (; i < text.size() && index; --index) {
@@ -33,10 +74,14 @@ inline bool whitespace(uint32_t ch) {
            ch == 0x205f || ch == 0x3000;
 }
 template <class Predicate> bool anyScalar(string_view text, Predicate predicate) {
-    for (const uint32_t ch : fcitx::utf8::MakeUTF8CharRange(text)) {
-        if (predicate(ch)) {
+    for (size_t i = 0; i < text.size();) {
+        const auto scalar = scalarAt(text, i);
+        if (!scalar)
+            return false;
+        if (predicate(scalar->first)) {
             return true;
         }
+        i += scalar->second;
     }
     return false;
 }

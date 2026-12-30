@@ -129,7 +129,10 @@ std::string_view projectCodec(Codec codec, std::string_view text, std::string& o
         const auto glyph = rest.substr(0, width);
         rest.remove_prefix(width);
         const bool currentD = viqr && dLike(glyph);
-        const auto cp = *fcitx::utf8::MakeUTF8CharRange(glyph).begin();
+        const auto scalar = scalarAt(glyph, 0);
+        if (!scalar)
+            return text;
+        const auto cp = scalar->first;
         BronzeCore state{};
         if (glyph.size() == 1 && (cp < 'A' || (cp > 'Z' && cp < 'a') || cp > 'z')) {
             if ((cp >= 9 && cp <= 13) && fontEncoding(codec)) {

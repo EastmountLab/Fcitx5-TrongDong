@@ -116,8 +116,13 @@ bool applyReopen(TdContext& c, const Snapshot& snap, Range range, const BronzeCo
     const auto right = snap.text.substr(snap.byteCursor, range.end - snap.byteCursor);
     if (!right.empty()) {
         size_t letters = 0;
-        for (const auto ch : fcitx::utf8::MakeUTF8CharRange(left))
-            letters += !mark(utf8proc_category(ch));
+        for (size_t at = 0; at < left.size();) {
+            const auto scalar = scalarAt(left, at);
+            if (!scalar)
+                return false;
+            letters += !mark(utf8proc_category(scalar->first));
+            at += scalar->second;
+        }
         const auto split = afterLetters(shown, letters);
         if (!canonicalEqual(right, shown.substr(split)))
             return canPlaceCursor && replaceAtCursor(c, snap, range, shown, split, plan);
@@ -224,8 +229,13 @@ bool reopenEchoKeys(const TdEngine& e, TdContext& c, const Snapshot& echo, const
     if (!transformWord(e, c, old, keys, next, shown))
         return false;
     size_t letters = 0;
-    for (const auto ch : fcitx::utf8::MakeUTF8CharRange(left))
-        letters += !mark(utf8proc_category(ch));
+    for (size_t at = 0; at < left.size();) {
+        const auto scalar = scalarAt(left, at);
+        if (!scalar)
+            return false;
+        letters += !mark(utf8proc_category(scalar->first));
+        at += scalar->second;
+    }
     const auto split = right.empty() ? shown.size() : afterLetters(shown, letters);
     const auto start = rawAt - left.size();
     if (canonicalEqual(right, string_view(shown).substr(split)))

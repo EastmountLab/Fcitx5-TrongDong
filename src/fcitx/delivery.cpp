@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "addon.hpp"
+#include "frontend/edit_sink.hpp"
+#include "frontend/transport.hpp"
 #if TD_WITH_EBPF
 #include "ebpf/client.hpp"
 #include "policy/snapshot.hpp"
@@ -11,7 +13,6 @@
 #include "log.hpp"
 #include <cerrno>
 #include <chrono>
-#include <fcitx-utils/utf8.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/instance.h>
 #include <string_view>
@@ -159,10 +160,9 @@ std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPla
         return false;
     if (shift)
         return std::nullopt;
-    const std::string_view commit(plan.commit, plan.commit_len);
-    std::u32string text;
-    for (auto cp : fcitx::utf8::MakeUTF8CharRange(commit))
-        text.push_back(static_cast<char32_t>(cp));
+    const auto text = td::frontend::planText(plan);
+    if (plan.commit_len && text.empty())
+        return std::nullopt;
     std::vector<uint16_t> echo;
     const auto result = uinput_->submit(plan.erase, text, echo);
     if (result == td::uinput::Result::Rejected)
@@ -197,14 +197,12 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     if (p.erase == 0 && p.commit_len == 0) {
         return p.consume != 0;
     }
-    auto& client = td::EbpfClient::instance();
-    std::u32string text;
-    const std::string_view commit(p.commit, p.commit_len);
-    for (const uint32_t ch : fcitx::utf8::MakeUTF8CharRange(commit)) {
-        text.push_back(static_cast<char32_t>(ch));
-    }
-    const uint64_t requestId = client.nextRequestId();
-    const uint64_t focusGeneration = client.focusGeneration();
+    auto& transport = td::frontend::EbpfTransport::instance();
+    const auto text = td::frontend::planText(p);
+    if (p.commit_len && text.empty())
+        return std::nullopt;
+    const uint64_t focusGeneration = transport.focusGeneration();
+    const uint64_t requestId = transport.nextRequestId();
     s.ebpfRequestId = requestId;
     s.ebpfLastInjectionNs =
         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -217,12 +215,12 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     if (ic.frontendName() != "wayland_v2") {
         for (uint32_t i = 0; i < p.erase; ++i)
             s.ebpfEcho.push_back(8U);
-        for (const uint32_t ch : fcitx::utf8::MakeUTF8CharRange(commit))
-            s.ebpfEcho.push_back(ch);
+        for (const auto ch : text)
+            s.ebpfEcho.push_back(static_cast<uint32_t>(ch));
     }
     auto icRef = ic.watch();
     const bool consumed = p.consume != 0;
-    const bool started = client.emitAsync(
+    const bool started = transport.submit(
         requestId, p.erase, std::move(text),
         [this, icRef, requestId, key, consumed, focusGeneration](int result) {
             if (shuttingDown_.load(std::memory_order_acquire)) {
@@ -279,7 +277,7 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                 }
             });
         },
-        0U, focusGeneration);
+        focusGeneration);
     if (!started) {
         TD_WARN("delivery: daemon did not accept the edit request");
         s.ebpfRequestId = 0;

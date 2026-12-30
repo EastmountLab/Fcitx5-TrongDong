@@ -12,11 +12,11 @@
 #include "wire-noise.h"
 #include <linux/bpf.h>
 
-#define TD_AF_UNIX          1
+#define TD_AF_UNIX 1
 #define TD_DISPLAY_PATH_MAX 108
+#include <bpf/bpf_core_read.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
-#include <bpf/bpf_core_read.h>
 
 /* PT_REGS_PARM* needs the register layout selected by libbpf. The minimal
  * layouts below match the register prefix of the kernel's struct pt_regs.
@@ -180,16 +180,13 @@ struct {
     __type(value, __u32);
 } pending_accept SEC(".maps");
 
-
 static __always_inline void control_wake(__u32 kind, __u64 inode) {
-    struct td_wire_close_event *event = bpf_ringbuf_reserve(&control_wakes, sizeof(*event), 0);
+    struct td_wire_close_event* event = bpf_ringbuf_reserve(&control_wakes, sizeof(*event), 0);
     if (!event)
         return; // With a full control ring, an earlier forced wake is pending.
     *event = (struct td_wire_close_event){.kind = kind, .inode = inode};
     bpf_ringbuf_submit(event, BPF_RB_FORCE_WAKEUP);
 }
-
-
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -242,33 +239,34 @@ struct {
 } tracked_server_inodes SEC(".maps");
 
 SEC("fexit/sock_close")
-int BPF_PROG(td_socket_close, struct inode *inode) {
+int BPF_PROG(td_socket_close, struct inode* inode) {
     if (!inode)
         return 0;
     __u64 number = BPF_CORE_READ(inode, i_ino);
     if (!number)
         return 0;
-    const __u64 *watch = bpf_map_lookup_elem(&close_watches, &number);
+    const __u64* watch = bpf_map_lookup_elem(&close_watches, &number);
     __u64 cookie = watch ? *watch : 0;
     if (!cookie && !bpf_map_lookup_elem(&tracked_server_inodes, &number) &&
         !bpf_map_lookup_elem(&tracked_client_inodes, &number))
         return 0;
-    struct td_wire_close_event *event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
+    struct td_wire_close_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
     if (!event) {
         __u32 zero = 0;
-        __u64 *loss = bpf_map_lookup_elem(&close_losses, &zero);
+        __u64* loss = bpf_map_lookup_elem(&close_losses, &zero);
         if (loss)
             __sync_fetch_and_add(loss, 1);
         control_wake(TD_WIRE_CONTROL_WAKE, 0);
         return 0;
     }
     *event = (struct td_wire_close_event){
-        .kind = TD_WIRE_SOCKET_CLOSE, .inode = number, .cookie = cookie,
+        .kind = TD_WIRE_SOCKET_CLOSE,
+        .inode = number,
+        .cookie = cookie,
     };
     bpf_ringbuf_submit(event, BPF_RB_FORCE_WAKEUP);
     return 0;
 }
-
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -321,7 +319,7 @@ struct {
  * after the client already sent its first requests. */
 struct display_path {
     __u32 len;
-    char  path[TD_DISPLAY_PATH_MAX];
+    char path[TD_DISPLAY_PATH_MAX];
 };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -366,8 +364,7 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
     if (r) {
         __u32 cur = *r;
         *r = cur | (1U << reason);
-    }
-    else {
+    } else {
         __u32 value = 1U << reason;
         bpf_map_update_elem(&lost_reasons, &inode, &value, BPF_ANY);
     }
@@ -385,70 +382,66 @@ static __always_inline void lost(__u64 inode, __u32 reason) {
  * CAP_DAC_READ_SEARCH. The raw tracepoint context carries the pt_regs pointer
  * and the syscall number (enter) or return value (exit). */
 #if defined(__TARGET_ARCH_x86)
-#define TD_NR_READ     0
-#define TD_NR_WRITE    1
-#define TD_NR_READV    19
-#define TD_NR_WRITEV   20
-#define TD_NR_ACCEPT   43
-#define TD_NR_ACCEPT4  288
-#define TD_NR_CONNECT  42
-#define TD_NR_SENDTO   44
+#define TD_NR_READ 0
+#define TD_NR_WRITE 1
+#define TD_NR_READV 19
+#define TD_NR_WRITEV 20
+#define TD_NR_ACCEPT 43
+#define TD_NR_ACCEPT4 288
+#define TD_NR_CONNECT 42
+#define TD_NR_SENDTO 44
 #define TD_NR_RECVFROM 45
-#define TD_NR_SENDMSG  46
-#define TD_NR_RECVMSG  47
+#define TD_NR_SENDMSG 46
+#define TD_NR_RECVMSG 47
 #elif defined(__TARGET_ARCH_arm64) || defined(__TARGET_ARCH_riscv)
-#define TD_NR_READ     63
-#define TD_NR_WRITE    64
-#define TD_NR_READV    65
-#define TD_NR_WRITEV   66
-#define TD_NR_ACCEPT   202
-#define TD_NR_ACCEPT4  242
-#define TD_NR_CONNECT  203
-#define TD_NR_SENDTO   206
+#define TD_NR_READ 63
+#define TD_NR_WRITE 64
+#define TD_NR_READV 65
+#define TD_NR_WRITEV 66
+#define TD_NR_ACCEPT 202
+#define TD_NR_ACCEPT4 242
+#define TD_NR_CONNECT 203
+#define TD_NR_SENDTO 206
 #define TD_NR_RECVFROM 207
-#define TD_NR_SENDMSG  211
-#define TD_NR_RECVMSG  212
+#define TD_NR_SENDMSG 211
+#define TD_NR_RECVMSG 212
 #else
 #error "unsupported architecture"
 #endif
-
 
 struct user_iov {
     void* base;
     __u64 len;
 };
 struct user_msghdr {
-    void*            name;
-    __u32            name_len;
-    __u32            _pad;
+    void* name;
+    __u32 name_len;
+    __u32 _pad;
     struct user_iov* iov;
-    __u64            iov_len;
-    void*            control;
-    __u64            control_len;
-    __u32            flags;
-    __u32            _pad2;
+    __u64 iov_len;
+    void* control;
+    __u64 control_len;
+    __u32 flags;
+    __u32 _pad2;
 };
 
 /* Capture the successful byte count from the syscall's exit tracepoint.
  * Wayland usually uses sendmsg; Xorg commonly uses writev. Some servers
  * use write/sendto. All four paths feed the same per-connection observer. */
-enum {
-    TD_MSGHDR = 1,
-    TD_IOVEC  = 2,
-    TD_DIRECT = 3
-};
+enum { TD_MSGHDR = 1, TD_IOVEC = 2, TD_DIRECT = 3 };
 
 static __always_inline int record_enter(td_pt_regs* regs, __u32 kind) {
     __u64 task = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(task >> 32);
-    if (!bpf_map_lookup_elem(&watched_tgids, &tgid) && !bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
+    if (!bpf_map_lookup_elem(&watched_tgids, &tgid) &&
+        !bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
         return 0;
-    __s32 fd    = (__s32)PT_REGS_PARM1(regs);
+    __s32 fd = (__s32)PT_REGS_PARM1(regs);
     __u64 inode = fd_inode(fd);
     if (!inode || !bpf_map_lookup_elem(&tracked_server_inodes, &inode))
         return 0;
     const __u32 tid = (__u32)task;
-    const __u32 *writer = bpf_map_lookup_elem(&wire_writer_tid, &inode);
+    const __u32* writer = bpf_map_lookup_elem(&wire_writer_tid, &inode);
     if (!writer) {
         bpf_map_update_elem(&wire_writer_tid, &inode, &tid, BPF_NOEXIST);
         writer = bpf_map_lookup_elem(&wire_writer_tid, &inode);
@@ -459,38 +452,38 @@ static __always_inline int record_enter(td_pt_regs* regs, __u32 kind) {
         bpf_map_delete_elem(&wire_boundaries, &inode);
     }
     struct inflight_send item = {
-        .user_msg     = (__u64)PT_REGS_PARM2(regs),
+        .user_msg = (__u64)PT_REGS_PARM2(regs),
         .user_iov_len = (__u64)PT_REGS_PARM3(regs),
-        .kind         = kind,
-        .inode        = inode,
-        .tgid         = tgid,
-        .fd           = fd,
+        .kind = kind,
+        .inode = inode,
+        .tgid = tgid,
+        .fd = fd,
     };
     bpf_map_update_elem(&inflight, &task, &item, BPF_ANY);
     return 0;
 }
 
-static __always_inline int emit_chunks(const struct inflight_send* item, __u64 address, __u64 length,
-                                        __u64 start, __u32 event_kind) {
+static __always_inline int emit_chunks(const struct inflight_send* item, __u64 address,
+                                       __u64 length, __u64 start, __u32 event_kind) {
     __u64 remaining = length;
     for (int chunk = 0; chunk < TD_WIRE_MAX_CHUNKS; ++chunk) {
         if (!remaining)
             break;
-        __u32                    size  = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
+        __u32 size = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
         struct td_wire_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
         if (!event) {
             lost(item->inode, 1);
             return -1;
         }
         __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
-        event->kind         = event_kind;
-        event->tgid         = item->tgid;
-        event->fd           = item->fd;
-        event->inode        = item->inode;
+        event->kind = event_kind;
+        event->tgid = item->tgid;
+        event->fd = item->fd;
+        event->inode = item->inode;
         event->timestamp_ns = bpf_ktime_get_ns();
-        event->length       = size;
-        event->stream_end   = start + length - remaining + size;
-        event->source_tid   = (__u32)bpf_get_current_pid_tgid();
+        event->length = size;
+        event->stream_end = start + length - remaining + size;
+        event->source_tid = (__u32)bpf_get_current_pid_tgid();
         if (bpf_probe_read_user(event->data, size, (const void*)(address + length - remaining))) {
             bpf_ringbuf_discard(event, 0);
             lost(item->inode, 2);
@@ -507,22 +500,23 @@ static __always_inline int emit_chunks(const struct inflight_send* item, __u64 a
     return 0;
 }
 
-static __always_inline int emit_client_chunks(const struct inflight_send* item, __u64 address, __u64 length) {
+static __always_inline int emit_client_chunks(const struct inflight_send* item, __u64 address,
+                                              __u64 length) {
     __u64 remaining = length;
     for (int chunk = 0; chunk < 8; ++chunk) {
         if (!remaining)
             break;
-        __u32                    size  = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
+        __u32 size = remaining > TD_WIRE_CHUNK ? TD_WIRE_CHUNK : (__u32)remaining;
         struct td_wire_event* event = bpf_ringbuf_reserve(&observations, sizeof(*event), 0);
         if (!event) {
             lost(item->inode, TD_WIRE_CLIENT_REQUEST_LOSS);
             return -1;
         }
         __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
-        event->kind         = TD_WIRE_CLIENT_BYTES;
-        event->tgid         = item->tgid;
-        event->inode        = item->inode;
-        event->length       = size;
+        event->kind = TD_WIRE_CLIENT_BYTES;
+        event->tgid = item->tgid;
+        event->inode = item->inode;
+        event->length = size;
         event->timestamp_ns = bpf_ktime_get_ns();
         if (bpf_probe_read_user(event->data, size, (const void*)(address + length - remaining))) {
             bpf_ringbuf_discard(event, 0);
@@ -539,7 +533,8 @@ static __always_inline int emit_client_chunks(const struct inflight_send* item, 
     return 0;
 }
 
-static __always_inline __u32 observer_noise_prefix(const struct inflight_send* item, __u64 address, __u64 length) {
+static __always_inline __u32 observer_noise_prefix(const struct inflight_send* item, __u64 address,
+                                                   __u64 length) {
     if (length < 12U)
         return 0;
     const __u32 tid = (__u32)bpf_get_current_pid_tgid();
@@ -630,20 +625,21 @@ __attribute__((noinline)) int emit_small_filtered(const struct inflight_send* it
     return 1;
 }
 
-static __always_inline int emit_inflight(const struct inflight_send* item, __u64 ret, __u32 event_kind) {
+static __always_inline int emit_inflight(const struct inflight_send* item, __u64 ret,
+                                         __u32 event_kind) {
     __u64 remaining = ret;
     if (item->kind == TD_DIRECT)
         return emit_chunks(item, item->user_msg, remaining, item->stream_start, event_kind);
 
-    struct user_iov* iov_ptr   = (struct user_iov*)item->user_msg;
-    __u64            iov_count = item->user_iov_len;
+    struct user_iov* iov_ptr = (struct user_iov*)item->user_msg;
+    __u64 iov_count = item->user_iov_len;
     if (item->kind == TD_MSGHDR) {
         struct user_msghdr msg = {};
         if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item->user_msg)) {
             lost(item->inode, 4);
             return 0;
         }
-        iov_ptr   = msg.iov;
+        iov_ptr = msg.iov;
         iov_count = msg.iov_len;
     }
     if (!iov_ptr || !iov_count)
@@ -663,7 +659,8 @@ static __always_inline int emit_inflight(const struct inflight_send* item, __u64
             return 0;
         }
         __u64 bytes = iov.len < remaining ? iov.len : remaining;
-        if (emit_chunks(item, (__u64)iov.base, bytes, item->stream_start + ret - remaining, event_kind) < 0)
+        if (emit_chunks(item, (__u64)iov.base, bytes, item->stream_start + ret - remaining,
+                        event_kind) < 0)
             return 0;
         remaining -= bytes;
     }
@@ -673,7 +670,7 @@ static __always_inline int emit_inflight(const struct inflight_send* item, __u64
 }
 
 static __always_inline int record_exit(long ret) {
-    __u64                 task   = bpf_get_current_pid_tgid();
+    __u64 task = bpf_get_current_pid_tgid();
     struct inflight_send* active = bpf_map_lookup_elem(&inflight, &task);
     if (!active)
         return 0;
@@ -700,7 +697,7 @@ static __always_inline int record_read_enter(td_pt_regs* regs) {
     __u32 tgid = (__u32)(task >> 32);
     if (!bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
         return 0;
-    __s32 fd    = (__s32)PT_REGS_PARM1(regs);
+    __s32 fd = (__s32)PT_REGS_PARM1(regs);
     __u64 inode = fd_inode(fd);
     if (!inode || !bpf_map_lookup_elem(&tracked_client_inodes, &inode))
         return 0;
@@ -710,7 +707,7 @@ static __always_inline int record_read_enter(td_pt_regs* regs) {
 }
 
 static __always_inline int record_read_exit(long ret) {
-    __u64                 task = bpf_get_current_pid_tgid();
+    __u64 task = bpf_get_current_pid_tgid();
     struct inflight_read* item = bpf_map_lookup_elem(&inflight_reads, &task);
     if (!item)
         return 0;
@@ -750,8 +747,8 @@ static __always_inline int path_matches(const char* norm, const struct display_p
  * after the syscall succeeds, so the fd is remembered here and resolved on
  * exit. */
 static __always_inline int record_connect_enter(td_pt_regs* regs) {
-    const __s32 fd      = (__s32)PT_REGS_PARM1(regs);
-    const void* addr    = (const void*)PT_REGS_PARM2(regs);
+    const __s32 fd = (__s32)PT_REGS_PARM1(regs);
+    const void* addr = (const void*)PT_REGS_PARM2(regs);
     const __u32 addrlen = (__u32)PT_REGS_PARM3(regs);
     if (fd < 0 || !addr || addrlen < 3U)
         return 0;
@@ -763,8 +760,8 @@ static __always_inline int record_connect_enter(td_pt_regs* regs) {
     char first = 0;
     if (bpf_probe_read_user(&first, 1, (const char*)addr + 2))
         return 0;
-    const int   is_abstract = first == '\0';
-    const __u32 skip        = is_abstract ? 3U : 2U;
+    const int is_abstract = first == '\0';
+    const __u32 skip = is_abstract ? 3U : 2U;
     if (addrlen <= skip)
         return 0;
     __u32 copy = addrlen - skip;
@@ -774,20 +771,20 @@ static __always_inline int record_connect_enter(td_pt_regs* regs) {
     __builtin_memset(norm, 0, sizeof(norm));
     if (bpf_probe_read_user(norm, copy, (const char*)addr + skip))
         return 0;
-    __u32                key = 0;
-    __u32                is_x11 = 0;
+    __u32 key = 0;
+    __u32 is_x11 = 0;
     struct display_path* dp = bpf_map_lookup_elem(&display_paths, &key);
     if (!dp || !path_matches(norm, dp)) {
-        key    = 1;
-        dp     = bpf_map_lookup_elem(&display_paths, &key);
+        key = 1;
+        dp = bpf_map_lookup_elem(&display_paths, &key);
         if (!dp || !path_matches(norm, dp))
             return 0;
         is_x11 = 1;
     }
-    const __u64              task = bpf_get_current_pid_tgid();
-    struct inflight_connect  item = {
-        .fd     = fd,
-        .tgid   = (__u32)(task >> 32),
+    const __u64 task = bpf_get_current_pid_tgid();
+    struct inflight_connect item = {
+        .fd = fd,
+        .tgid = (__u32)(task >> 32),
         .is_x11 = is_x11,
     };
     bpf_map_update_elem(&inflight_connect, &task, &item, BPF_ANY);
@@ -795,7 +792,7 @@ static __always_inline int record_connect_enter(td_pt_regs* regs) {
 }
 
 static __always_inline int record_connect_exit(long ret) {
-    const __u64              task   = bpf_get_current_pid_tgid();
+    const __u64 task = bpf_get_current_pid_tgid();
     struct inflight_connect* active = bpf_map_lookup_elem(&inflight_connect, &task);
     if (!active)
         return 0;
@@ -809,15 +806,16 @@ static __always_inline int record_connect_exit(long ret) {
     // Reserve the notification first: if the ring is full the observer never
     // learns about this connection, so leaving the inode in the maps would
     // only leak an entry that userspace cannot clean up.
-    struct td_wire_event* event = bpf_ringbuf_reserve(&observations, __builtin_offsetof(struct td_wire_event, data), 0);
+    struct td_wire_event* event =
+        bpf_ringbuf_reserve(&observations, __builtin_offsetof(struct td_wire_event, data), 0);
     if (!event)
         return 0;
     __builtin_memset(event, 0, __builtin_offsetof(struct td_wire_event, data));
-    event->kind         = TD_WIRE_CLIENT_CONNECT;
-    event->tgid         = item.tgid;
-    event->fd           = item.fd;
-    event->inode        = inode;
-    event->state        = item.is_x11;
+    event->kind = TD_WIRE_CLIENT_CONNECT;
+    event->tgid = item.tgid;
+    event->fd = item.fd;
+    event->inode = inode;
+    event->state = item.is_x11;
     event->timestamp_ns = bpf_ktime_get_ns();
     // Track the inode in the kernel before the client's next syscall: the
     // first request (wl_seat.get_keyboard) must already be captured.
@@ -842,12 +840,13 @@ int td_sys_enter(struct bpf_raw_tracepoint_args* ctx) {
         return record_enter(&regs, TD_IOVEC);
     if (syscall_nr == TD_NR_WRITE || syscall_nr == TD_NR_SENDTO)
         return record_enter(&regs, TD_DIRECT);
-    if (syscall_nr == TD_NR_READ || syscall_nr == TD_NR_READV || syscall_nr == TD_NR_RECVFROM || syscall_nr == TD_NR_RECVMSG)
+    if (syscall_nr == TD_NR_READ || syscall_nr == TD_NR_READV || syscall_nr == TD_NR_RECVFROM ||
+        syscall_nr == TD_NR_RECVMSG)
         return record_read_enter(&regs);
     if (syscall_nr == TD_NR_ACCEPT || syscall_nr == TD_NR_ACCEPT4) {
         const __u32 zero = 0;
         const __u64 task = bpf_get_current_pid_tgid();
-        const __u32 *watch = bpf_map_lookup_elem(&accept_watch, &zero);
+        const __u32* watch = bpf_map_lookup_elem(&accept_watch, &zero);
         if (watch && *watch == task >> 32)
             bpf_map_update_elem(&pending_accept, &task, watch, BPF_ANY);
         return 0;
@@ -860,7 +859,7 @@ SEC("raw_tp/sys_exit")
 int td_sys_exit(struct bpf_raw_tracepoint_args* ctx) {
     const long ret = (long)ctx->args[1];
     const __u32 zero = 0;
-    const __u32 *watch = bpf_map_lookup_elem(&accept_watch, &zero);
+    const __u32* watch = bpf_map_lookup_elem(&accept_watch, &zero);
     if (watch && *watch != 0) {
         const __u64 task = bpf_get_current_pid_tgid();
         if (*watch == task >> 32 && bpf_map_lookup_elem(&pending_accept, &task)) {
@@ -881,7 +880,7 @@ int td_client_write_enter(struct bpf_raw_tracepoint_args* ctx) {
     if (bpf_probe_read_kernel(&regs, sizeof(regs), (const void*)ctx->args[0]))
         return 0;
     const long syscall_nr = (long)ctx->args[1];
-    __u32      kind       = 0;
+    __u32 kind = 0;
     if (syscall_nr == TD_NR_SENDMSG)
         kind = TD_MSGHDR;
     else if (syscall_nr == TD_NR_WRITEV)
@@ -894,19 +893,19 @@ int td_client_write_enter(struct bpf_raw_tracepoint_args* ctx) {
     const __u32 tgid = (__u32)(task >> 32);
     if (!bpf_map_lookup_elem(&tracked_client_tgids, &tgid))
         return 0;
-    const __s32 fd    = (__s32)PT_REGS_PARM1(&regs);
+    const __s32 fd = (__s32)PT_REGS_PARM1(&regs);
     const __u64 inode = fd_inode(fd);
     if (!inode || !bpf_map_lookup_elem(&tracked_client_inodes, &inode))
         return 0;
     if (!bpf_map_lookup_elem(&client_request_inodes, &inode))
         return 0;
     struct inflight_send item = {
-        .user_msg     = (__u64)PT_REGS_PARM2(&regs),
+        .user_msg = (__u64)PT_REGS_PARM2(&regs),
         .user_iov_len = (__u64)PT_REGS_PARM3(&regs),
-        .kind         = kind,
-        .inode        = inode,
-        .tgid         = tgid,
-        .fd           = fd,
+        .kind = kind,
+        .inode = inode,
+        .tgid = tgid,
+        .fd = fd,
     };
     bpf_map_update_elem(&inflight_client, &task, &item, BPF_ANY);
     return 0;
@@ -914,8 +913,8 @@ int td_client_write_enter(struct bpf_raw_tracepoint_args* ctx) {
 
 SEC("raw_tp/sys_exit")
 int td_client_write_exit(struct bpf_raw_tracepoint_args* ctx) {
-    const long            ret    = (long)ctx->args[1];
-    const __u64           task   = bpf_get_current_pid_tgid();
+    const long ret = (long)ctx->args[1];
+    const __u64 task = bpf_get_current_pid_tgid();
     struct inflight_send* active = bpf_map_lookup_elem(&inflight_client, &task);
     if (!active)
         return 0;
@@ -928,15 +927,15 @@ int td_client_write_exit(struct bpf_raw_tracepoint_args* ctx) {
         emit_client_chunks(&item, item.user_msg, remaining);
         return 0;
     }
-    struct user_iov* iov_ptr   = (struct user_iov*)item.user_msg;
-    __u64            iov_count = item.user_iov_len;
+    struct user_iov* iov_ptr = (struct user_iov*)item.user_msg;
+    __u64 iov_count = item.user_iov_len;
     if (item.kind == TD_MSGHDR) {
         struct user_msghdr msg = {};
         if (bpf_probe_read_user(&msg, sizeof(msg), (const void*)item.user_msg)) {
             lost(item.inode, TD_WIRE_CLIENT_REQUEST_LOSS);
             return 0;
         }
-        iov_ptr   = msg.iov;
+        iov_ptr = msg.iov;
         iov_count = msg.iov_len;
     }
     if (!iov_ptr || !iov_count) {

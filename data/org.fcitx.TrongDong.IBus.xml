@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component>
+  <name>org.fcitx.TrongDong.IBus</name>
+  <description>Trong Dong Vietnamese input method</description>
+  <exec>@TD_IBUS_EXEC@</exec>
+  <version>0.1.0</version>
+  <author>Kazoku &lt;k4zoku@disr.it&gt;</author>
+  <license>GPL-3.0-or-later</license>
+  <homepage>https://github.com/EastmountLab/Fcitx5-TrongDong</homepage>
+  <textdomain>trongdong</textdomain>
+  <engines>
+    <engine>
+      <name>trongdong</name>
+      <longname>Trong Dong</longname>
+      <description>Vietnamese input method</description>
+      <language>vi</language>
+      <license>GPL-3.0-or-later</license>
+      <author>Kazoku &lt;k4zoku@disr.it&gt;</author>
+      <icon>fcitx-trongdong</icon>
+      <rank>80</rank>
+    </engine>
+  </engines>
+</component>

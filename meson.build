@@ -78,6 +78,7 @@ if fcitx.found()
     'src/policy/step.cpp',
     'src/policy/word.cpp',
     'src/policy/word_file.cpp',
+    'src/policy/runtime_c.cpp',
   )
   addon_sources = files(
     'src/config/app_profiles.cpp',
@@ -128,7 +129,7 @@ if fcitx.found()
     uinputd_path = get_option('prefix') / get_option('bindir') / 'td-uinputd'
     td_uinput_args = ['-DTD_UINPUT_DAEMON_PATH="' + uinputd_path + '"',
       '-DTD_UINPUT_FCITX_PATH="' + get_option('fcitx5_executable') + '"']
-    addon_sources += files('src/uinput/client.cpp', 'src/uinput/routes.cpp',
+    addon_sources += files('src/uinput/client.cpp', 'src/uinput/backend.cpp', 'src/uinput/routes.cpp',
       'src/daemon/wayland-keymap-monitor.cpp')
     td_addon_args += td_uinput_args + wayland_keymap_args
     executable('td-uinputd', ['src/uinput/daemon.cpp', 'src/uinput/device.cpp'],
@@ -142,8 +143,42 @@ if fcitx.found()
   endif
   td_policy = static_library('td-policy', policy_sources,
     include_directories: td_includes,
-    dependencies: [fcitx, bc_dep, unicode], cpp_args: td_feature_args,
+    # The policy core is frontend-neutral.  Keep Fcitx5 on the addon target;
+    # policy only needs BronzeCore and Unicode normalization.
+    dependencies: [bc_dep, unicode], cpp_args: td_feature_args,
     gnu_symbol_visibility: 'hidden', pic: true)
+  ibus_opt = get_option('ibus')
+  ibus_dep = dependency('ibus-1.0', required: ibus_opt)
+  if ibus_dep.found()
+    ibus_sources = files('src/ibus/engine.c', 'src/ibus/main.c',
+      'src/frontend/delivery_bridge.cpp')
+    ibus_args = td_feature_args
+    ibus_deps = [ibus_dep, bc_dep, unicode]
+    if ebpf_enabled
+      ibus_sources += files('src/ebpf/client.cpp')
+      ibus_args += ['-DTD_EBPF_DAEMON_PATH="' + daemon_path + '"']
+      ibus_deps += td_sys_deps
+    endif
+    if uinput_enabled
+      ibus_sources += files('src/uinput/backend.cpp', 'src/uinput/standalone.cpp',
+        'src/uinput/routes.cpp', 'src/daemon/wayland-keymap-monitor.cpp')
+      ibus_args += td_uinput_args + wayland_keymap_args
+      ibus_deps += td_uinput_deps
+    endif
+    executable('td-ibus', ibus_sources,
+      include_directories: td_includes,
+      dependencies: ibus_deps, link_with: td_policy,
+      cpp_args: ibus_args, c_args: ibus_args,
+      install: true)
+    ibus_component_config = configuration_data()
+    ibus_component_config.set('TD_IBUS_EXEC',
+      get_option('prefix') / get_option('bindir') / 'td-ibus')
+    ibus_component = configure_file(input: 'data/org.fcitx.TrongDong.IBus.xml',
+      output: 'org.fcitx.TrongDong.IBus.xml',
+      configuration: ibus_component_config)
+    install_data(ibus_component,
+      install_dir: get_option('datadir') / 'ibus' / 'component')
+  endif
   trongdong = shared_module('trongdong', addon_sources,
     include_directories: td_includes,
     dependencies: [fcitx, bc_dep, unicode] + td_sys_deps + td_uinput_deps,
@@ -215,7 +250,7 @@ if fcitx.found()
 
     td_policy_tests = executable('td-policy-tests', 'tests/policy.cpp',
       include_directories: td_includes,
-      dependencies: [fcitx, bc_dep, unicode], link_with: td_policy, cpp_args: td_feature_args)
+      dependencies: [bc_dep, unicode], link_with: td_policy, cpp_args: td_feature_args)
     test('native-addon-policy', td_policy_tests)
     test('native-surrounding-cold-start', td_policy_tests, args: ['--cold-start'])
     if ebpf_enabled
@@ -340,5 +375,37 @@ if fcitx.found()
 
   elif ebpf_opt.enabled()
     error('eBPF build requires Linux, libbpf, xcb, xcb-xinput, xcb-xtest and clang')
+  endif
+else
+  if not is_android
+    bc = subproject('bronzecore', default_options: ['default_library=static', 'b_staticpic=true'])
+    bc_dep = bc.get_variable('bronzecore_dep')
+    unicode = get_option('bundled_utf8proc') ? subproject('utf8proc').get_variable('utf8proc_dep') : dependency('libutf8proc')
+    td_includes = [include_directories('src', 'src/policy')]
+    policy_sources = files(
+      'src/policy/backspace.cpp', 'src/policy/canonical.cpp', 'src/policy/codec.cpp',
+      'src/policy/completion.cpp', 'src/policy/cold_start.cpp', 'src/policy/configure.cpp',
+      'src/policy/dictionary.cpp', 'src/policy/echo.cpp', 'src/policy/keymap.cpp',
+      'src/policy/lexicon.cpp', 'src/policy/plan.cpp', 'src/policy/profiles.cpp',
+      'src/policy/reopen.cpp', 'src/policy/runtime.cpp', 'src/policy/segment.cpp',
+      'src/policy/snapshot.cpp', 'src/policy/state.cpp', 'src/policy/step.cpp',
+      'src/policy/word.cpp', 'src/policy/word_file.cpp', 'src/policy/runtime_c.cpp')
+    td_policy = static_library('td-policy', policy_sources,
+      include_directories: td_includes, dependencies: [bc_dep, unicode],
+      cpp_args: ['-DTD_WITH_EBPF=0', '-DTD_WITH_UINPUT=0'], pic: true)
+    ibus_dep = dependency('ibus-1.0', required: get_option('ibus'))
+    if ibus_dep.found()
+      executable('td-ibus', ['src/ibus/engine.c', 'src/ibus/main.c',
+                             'src/frontend/delivery_bridge.cpp'],
+        include_directories: td_includes, dependencies: [ibus_dep, bc_dep, unicode],
+        link_with: td_policy, cpp_args: ['-DTD_WITH_EBPF=0', '-DTD_WITH_UINPUT=0'], install: true)
+      ibus_component_config = configuration_data()
+      ibus_component_config.set('TD_IBUS_EXEC',
+        get_option('prefix') / get_option('bindir') / 'td-ibus')
+      ibus_component = configure_file(input: 'data/org.fcitx.TrongDong.IBus.xml',
+        output: 'org.fcitx.TrongDong.IBus.xml', configuration: ibus_component_config)
+      install_data(ibus_component,
+        install_dir: get_option('datadir') / 'ibus' / 'component')
+    endif
   endif
 endif

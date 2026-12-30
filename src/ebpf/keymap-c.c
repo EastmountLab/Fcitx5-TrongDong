@@ -12,10 +12,10 @@
 #include <string.h>
 
 struct buffer {
-    char*  data;
+    char* data;
     size_t length;
     size_t capacity;
-    int    failed;
+    int failed;
 };
 
 static void append(struct buffer* buffer, const char* data, size_t length) {
@@ -30,7 +30,7 @@ static void append(struct buffer* buffer, const char* data, size_t length) {
             buffer->failed = 1;
             return;
         }
-        buffer->data     = grown;
+        buffer->data = grown;
         buffer->capacity = capacity;
     }
     memcpy(buffer->data + buffer->length, data, length);
@@ -44,7 +44,7 @@ static void append_text(struct buffer* buffer, const char* text) {
 /* Position of the line that closes the named section, or 0 when absent. */
 static size_t section_end(const char* text, size_t len, const char* name) {
     const size_t name_len = strlen(name);
-    size_t       pos      = 0;
+    size_t pos = 0;
     while (pos < len) {
         size_t end = pos;
         while (end < len && text[end] != '\n')
@@ -68,7 +68,8 @@ static size_t section_end(const char* text, size_t len, const char* name) {
 
 /* Locates "maximum = N;" inside the keycodes section: start of the number and
  * its end, so the caller can splice a different value in. */
-static int keymap_maximum(const char* text, size_t section_end_pos, uint32_t* maximum, size_t* value_begin, size_t* value_end) {
+static int keymap_maximum(const char* text, size_t section_end_pos, uint32_t* maximum,
+                          size_t* value_begin, size_t* value_end) {
     for (size_t pos = 0; pos + 8 < section_end_pos; ++pos) {
         if (memcmp(text + pos, "maximum", 7) != 0)
             continue;
@@ -81,15 +82,15 @@ static int keymap_maximum(const char* text, size_t section_end_pos, uint32_t* ma
         while (cursor < section_end_pos && (text[cursor] == ' ' || text[cursor] == '\t'))
             ++cursor;
         const size_t begin = cursor;
-        uint32_t     value = 0;
+        uint32_t value = 0;
         while (cursor < section_end_pos && text[cursor] >= '0' && text[cursor] <= '9') {
             value = (value * 10U) + (uint32_t)(text[cursor] - '0');
             ++cursor;
         }
         if (cursor > begin) {
-            *maximum     = value;
+            *maximum = value;
             *value_begin = begin;
-            *value_end   = cursor;
+            *value_end = cursor;
             return 1;
         }
     }
@@ -99,18 +100,18 @@ static int keymap_maximum(const char* text, size_t section_end_pos, uint32_t* ma
 /* Alias table: keycode names seen in the keycodes section. */
 #define ASCII_ALIAS_MAX 512
 struct ascii_alias_entry {
-    char     name[16];
+    char name[16];
     uint32_t evdev;
 };
 static struct ascii_alias_entry ascii_aliases[ASCII_ALIAS_MAX];
-static size_t                   ascii_alias_count;
-static const char*              ascii_text_base;
-static uint32_t                 ascii_keycode_storage[0x5F];
-static unsigned char            ascii_shift_storage[0x5F];
-static uint32_t*                 ascii_keycode = ascii_keycode_storage;
-static unsigned char*           ascii_shift   = ascii_shift_storage;
+static size_t ascii_alias_count;
+static const char* ascii_text_base;
+static uint32_t ascii_keycode_storage[0x5F];
+static unsigned char ascii_shift_storage[0x5F];
+static uint32_t* ascii_keycode = ascii_keycode_storage;
+static unsigned char* ascii_shift = ascii_shift_storage;
 
-static void                     ascii_alias(size_t name_begin, size_t name_end, uint32_t evdev) {
+static void ascii_alias(size_t name_begin, size_t name_end, uint32_t evdev) {
     if (ascii_alias_count >= ASCII_ALIAS_MAX)
         return;
     const size_t n = name_end - name_begin;
@@ -119,7 +120,7 @@ static void                     ascii_alias(size_t name_begin, size_t name_end, 
     struct ascii_alias_entry* slot = &ascii_aliases[ascii_alias_count++];
     memcpy(slot->name, ascii_text_base + name_begin, n);
     slot->name[n] = 0;
-    slot->evdev   = evdev;
+    slot->evdev = evdev;
 }
 
 static uint32_t ascii_keycode_for(size_t name_begin, size_t name_end) {
@@ -136,7 +137,8 @@ static uint32_t ascii_keycode_for(size_t name_begin, size_t name_end) {
 }
 
 /* Binds a keysym name to an evdev keycode at the given level. */
-static void ascii_bind(const char* text, size_t sym_begin, size_t sym_end, uint32_t evdev, int level1) {
+static void ascii_bind(const char* text, size_t sym_begin, size_t sym_end, uint32_t evdev,
+                       int level1) {
     const size_t n = sym_end - sym_begin;
     if (n == 0 || n >= 32)
         return;
@@ -147,7 +149,7 @@ static void ascii_bind(const char* text, size_t sym_begin, size_t sym_end, uint3
     uint32_t cp = 0;
     if (n > 2 && name[0] == '0' && name[1] == 'x') {
         /* libxkbcommon's serializer writes keysyms as hex: 0x31 is '1'. */
-        char*      end   = NULL;
+        char* end = NULL;
         const long value = strtol(name, &end, 16);
         if (end != NULL && *end == 0 && value >= 0x20 && value <= 0x7e)
             cp = (uint32_t)value;
@@ -159,13 +161,19 @@ static void ascii_bind(const char* text, size_t sym_begin, size_t sym_end, uint3
         /* Named keysyms for punctuation. */
         static const struct {
             const char* name;
-            uint32_t    cp;
+            uint32_t cp;
         } table[] = {
-            {"space", 0x20},      {"exclam", 0x21},    {"quotedbl", 0x22},    {"numbersign", 0x23}, {"dollar", 0x24},       {"percent", 0x25},     {"ampersand", 0x26},
-            {"apostrophe", 0x27}, {"parenleft", 0x28}, {"parenright", 0x29},  {"asterisk", 0x2A},   {"plus", 0x2B},         {"comma", 0x2C},       {"minus", 0x2D},
-            {"period", 0x2E},     {"slash", 0x2F},     {"colon", 0x3A},       {"semicolon", 0x3B},  {"less", 0x3C},         {"equal", 0x3D},       {"greater", 0x3E},
-            {"question", 0x3F},   {"at", 0x40},        {"bracketleft", 0x5B}, {"backslash", 0x5C},  {"bracketright", 0x5D}, {"asciicircum", 0x5E}, {"underscore", 0x5F},
-            {"grave", 0x60},      {"braceleft", 0x7B}, {"bar", 0x7C},         {"braceright", 0x7D}, {"asciitilde", 0x7E},
+            {"space", 0x20},      {"exclam", 0x21},       {"quotedbl", 0x22},
+            {"numbersign", 0x23}, {"dollar", 0x24},       {"percent", 0x25},
+            {"ampersand", 0x26},  {"apostrophe", 0x27},   {"parenleft", 0x28},
+            {"parenright", 0x29}, {"asterisk", 0x2A},     {"plus", 0x2B},
+            {"comma", 0x2C},      {"minus", 0x2D},        {"period", 0x2E},
+            {"slash", 0x2F},      {"colon", 0x3A},        {"semicolon", 0x3B},
+            {"less", 0x3C},       {"equal", 0x3D},        {"greater", 0x3E},
+            {"question", 0x3F},   {"at", 0x40},           {"bracketleft", 0x5B},
+            {"backslash", 0x5C},  {"bracketright", 0x5D}, {"asciicircum", 0x5E},
+            {"underscore", 0x5F}, {"grave", 0x60},        {"braceleft", 0x7B},
+            {"bar", 0x7C},        {"braceright", 0x7D},   {"asciitilde", 0x7E},
         };
         for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i)
             if (strcmp(name, table[i].name) == 0) {
@@ -179,12 +187,12 @@ static void ascii_bind(const char* text, size_t sym_begin, size_t sym_end, uint3
     if (level1) {
         if (ascii_keycode[index] == 0) {
             ascii_keycode[index] = evdev;
-            ascii_shift[index]   = 0;
+            ascii_shift[index] = 0;
         }
     } else if (ascii_shift[index] == 0 && ascii_keycode[index] == 0) {
         /* No level-1 binding yet: remember the shifted one. */
         ascii_keycode[index] = evdev;
-        ascii_shift[index]   = 1;
+        ascii_shift[index] = 1;
     }
 }
 
@@ -204,15 +212,15 @@ static void ascii_map(const char* text, size_t len) {
     unsigned char shift[0x5F];
     memset(keycode, 0, sizeof(keycode));
     memset(shift, 0, sizeof(shift));
-    ascii_text_base                    = text;
+    ascii_text_base = text;
     uint32_t* const saved_keycode = ascii_keycode;
-    unsigned char* const saved_shift   = ascii_shift;
-    ascii_keycode                      = keycode;
-    ascii_shift                        = shift;
-    const size_t keycodes_end          = section_end(text, len, "xkb_keycodes");
-    const size_t symbols_end           = section_end(text, len, "xkb_symbols");
-    ascii_keycode                      = saved_keycode;
-    ascii_shift                        = saved_shift;
+    unsigned char* const saved_shift = ascii_shift;
+    ascii_keycode = keycode;
+    ascii_shift = shift;
+    const size_t keycodes_end = section_end(text, len, "xkb_keycodes");
+    const size_t symbols_end = section_end(text, len, "xkb_symbols");
+    ascii_keycode = saved_keycode;
+    ascii_shift = saved_shift;
     if (keycodes_end == 0 || symbols_end == 0)
         return;
     memcpy(ascii_keycode, keycode, sizeof(keycode));
@@ -222,13 +230,13 @@ static void ascii_map(const char* text, size_t len) {
         if (text[pos] != '<')
             continue;
         const size_t name_begin = pos + 1;
-        size_t       name_end   = name_begin;
+        size_t name_end = name_begin;
         while (name_end < keycodes_end && text[name_end] != '>' && text[name_end] != '\n')
             ++name_end;
         if (name_end >= keycodes_end || text[name_end] != '>')
             continue;
         const size_t value_begin = name_end + 1;
-        size_t       cursor      = value_begin;
+        size_t cursor = value_begin;
         while (cursor < keycodes_end && (text[cursor] == ' ' || text[cursor] == '\t'))
             ++cursor;
         if (cursor >= keycodes_end || text[cursor] != '=')
@@ -237,7 +245,7 @@ static void ascii_map(const char* text, size_t len) {
         while (cursor < keycodes_end && (text[cursor] == ' ' || text[cursor] == '\t'))
             ++cursor;
         const size_t num_begin = cursor;
-        uint32_t     value     = 0;
+        uint32_t value = 0;
         while (cursor < keycodes_end && text[cursor] >= '0' && text[cursor] <= '9') {
             value = value * 10U + (uint32_t)(text[cursor] - '0');
             ++cursor;
@@ -258,7 +266,7 @@ static void ascii_map(const char* text, size_t len) {
         if (cursor >= symbols_end || text[cursor] != '<')
             continue;
         const size_t name_begin = cursor + 1;
-        size_t       name_end   = name_begin;
+        size_t name_end = name_begin;
         while (name_end < symbols_end && text[name_end] != '>' && text[name_end] != '\n')
             ++name_end;
         if (name_end >= symbols_end || text[name_end] != '>')
@@ -279,12 +287,12 @@ static void ascii_map(const char* text, size_t len) {
             continue;
         /* split on commas; level 1 = first, level 2 = second */
         uint32_t level = 0;
-        size_t   item  = list_begin + 1;
+        size_t item = list_begin + 1;
         for (size_t scan = list_begin + 1; scan <= list_end; ++scan) {
             if (scan != list_end && text[scan] != ',')
                 continue;
             size_t sym_begin = item;
-            size_t sym_end   = scan;
+            size_t sym_end = scan;
             while (sym_end > sym_begin && (text[sym_end - 1] == ' ' || text[sym_end - 1] == '\t'))
                 --sym_end;
             while (sym_begin < sym_end && (text[sym_begin] == ' ' || text[sym_begin] == '\t'))
@@ -303,14 +311,14 @@ static void ascii_map(const char* text, size_t len) {
  * of appending a second table. */
 static const char kMarker[] = "trongdong-ebpf-unicode base=";
 
-static int        existing_base(const char* text, size_t len, uint32_t* base) {
+static int existing_base(const char* text, size_t len, uint32_t* base) {
     const char* found = (const char*)memmem(text, len, kMarker, sizeof(kMarker) - 1);
     if (found == NULL)
         return 0;
     const char* cursor = found + sizeof(kMarker) - 1;
-    const char* end    = text + len;
-    uint32_t    value  = 0;
-    int         digits = 0;
+    const char* end = text + len;
+    uint32_t value = 0;
+    int digits = 0;
     while (cursor < end && *cursor >= '0' && *cursor <= '9') {
         value = value * 10U + (uint32_t)(*cursor - '0');
         ++cursor;
@@ -327,21 +335,22 @@ int td_keymap_ascii_build(const char* text, size_t len, struct td_ascii_table* t
         return -1;
     memset(table->keycode, 0, sizeof(table->keycode));
     memset(table->shift, 0, sizeof(table->shift));
-    ascii_text_base                    = text;
+    ascii_text_base = text;
     uint32_t* const saved_keycode = ascii_keycode;
-    unsigned char* const saved_shift   = ascii_shift;
-    ascii_keycode                      = table->keycode;
-    ascii_shift                        = table->shift;
+    unsigned char* const saved_shift = ascii_shift;
+    ascii_keycode = table->keycode;
+    ascii_shift = table->shift;
     ascii_map(text, len);
     /* Usable when at least the letters resolved (check the built table
      * before restoring the global pointers). */
-    const int ok  = table->keycode['a' - 0x20] != 0;
+    const int ok = table->keycode['a' - 0x20] != 0;
     ascii_keycode = saved_keycode;
-    ascii_shift   = saved_shift;
+    ascii_shift = saved_shift;
     return ok ? 0 : -1;
 }
 
-void td_keymap_ascii_find(const struct td_ascii_table* table, uint32_t codepoint, uint32_t* evdev, int* shift) {
+void td_keymap_ascii_find(const struct td_ascii_table* table, uint32_t codepoint, uint32_t* evdev,
+                          int* shift) {
     if (evdev != NULL)
         *evdev = 0;
     if (shift != NULL)
@@ -382,7 +391,8 @@ uint32_t td_keymap_rebind_find(const struct td_rebind_table* table, uint32_t cod
     return 0;
 }
 
-int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len, uint32_t* out_base) {
+int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_len,
+                          uint32_t* out_base) {
     if (text == NULL || out == NULL || out_len == NULL || out_base == NULL)
         return -1;
     uint32_t existing = 0;
@@ -394,27 +404,27 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
         if (copy == NULL)
             return -1;
         memcpy(copy, text, len);
-        *out      = copy;
-        *out_len  = len;
+        *out = copy;
+        *out_len = len;
         *out_base = existing;
         return 0;
     }
     const size_t keycodes_end = section_end(text, len, "xkb_keycodes");
-    const size_t symbols_end  = section_end(text, len, "xkb_symbols");
+    const size_t symbols_end = section_end(text, len, "xkb_symbols");
     if (keycodes_end == 0 || symbols_end == 0)
         return -1;
 
-    uint32_t maximum     = 0;
-    size_t   value_begin = 0;
-    size_t   value_end   = 0;
+    uint32_t maximum = 0;
+    size_t value_begin = 0;
+    size_t value_end = 0;
     if (!keymap_maximum(text, keycodes_end, &maximum, &value_begin, &value_end))
         return -1;
     ascii_map(text, len);
-    const uint32_t base        = maximum + 1U;
+    const uint32_t base = maximum + 1U;
     const uint32_t new_maximum = base + TD_EBPF_UNICODE_COUNT - 1U;
 
-    struct buffer  buffer = {0};
-    char           line[64];
+    struct buffer buffer = {0};
+    char line[64];
     /* Up to the old maximum value, the new value, then the rest of the
      * keycodes section with the new keycode declarations. */
     append(&buffer, text, value_begin);
@@ -428,7 +438,8 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
      * table). Record the keycode and shift level for each ASCII character so
      * the injector honours the active layout instead of assuming QWERTY. */
     for (uint32_t cp = 0x20U; cp <= 0x7EU; ++cp) {
-        snprintf(line, sizeof(line), "\t// trongdong-ebpf-ascii %u=%u,%u\n", cp, ascii_keycode[cp - 0x20U], ascii_shift[cp - 0x20U]);
+        snprintf(line, sizeof(line), "\t// trongdong-ebpf-ascii %u=%u,%u\n", cp,
+                 ascii_keycode[cp - 0x20U], ascii_shift[cp - 0x20U]);
         append_text(&buffer, line);
     }
     for (uint32_t i = 0; i < TD_EBPF_UNICODE_COUNT; ++i) {
@@ -438,7 +449,8 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
     /* Up to the symbols closing brace, then the new bindings. */
     append(&buffer, text + keycodes_end, symbols_end - keycodes_end);
     for (uint32_t i = 0; i < TD_EBPF_UNICODE_COUNT; ++i) {
-        snprintf(line, sizeof(line), "\tkey <U%u> { [ U%04X ] };\n", base + i, td_ebpf_unicode_codepoints[i]);
+        snprintf(line, sizeof(line), "\tkey <U%u> { [ U%04X ] };\n", base + i,
+                 td_ebpf_unicode_codepoints[i]);
         append_text(&buffer, line);
     }
     append(&buffer, text + symbols_end, len - symbols_end);
@@ -447,8 +459,8 @@ int td_keymap_add_unicode(const char* text, size_t len, char** out, size_t* out_
         return -1;
     }
 
-    *out      = buffer.data;
-    *out_len  = buffer.length;
+    *out = buffer.data;
+    *out_len = buffer.length;
     *out_base = base;
     return 0;
 }
