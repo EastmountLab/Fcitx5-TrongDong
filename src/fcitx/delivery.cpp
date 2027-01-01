@@ -240,9 +240,9 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     // emit so those echoes can be ignored instead of retyped.
     if (ic.frontendName() != "wayland_v2") {
         for (uint32_t i = 0; i < p.erase; ++i)
-            s.ebpfEcho.push_back(8U);
+            s.ebpfEcho.emplace_back(8U, s.ebpfLastInjectionNs);
         for (const auto ch : text)
-            s.ebpfEcho.push_back(static_cast<uint32_t>(ch));
+            s.ebpfEcho.emplace_back(static_cast<uint32_t>(ch), s.ebpfLastInjectionNs);
     }
     auto icRef = ic.watch();
     const bool consumed = p.consume != 0;
