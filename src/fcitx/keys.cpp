@@ -28,10 +28,14 @@ void showStatus(T& instance, InputContext& context, const std::string& message) 
 void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
     auto& ic = *e.inputContext();
     const auto key = e.key();
-    if (!ic.hasFocus() || e.isRelease()) {
+    if (!ic.hasFocus()) {
         return;
     }
     auto& s = *ic.propertyFor(&factory_);
+    if (e.isRelease()) {
+        TD_DEBUG("keys: release sym=" << key.sym() << " rawCode=" << e.rawKey().code());
+        return;
+    }
     if (!s.enabled || s.applying) {
         return;
     }

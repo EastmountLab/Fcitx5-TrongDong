@@ -81,6 +81,23 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
         clear(ic, s);
         return false;
     }
+#if TD_WITH_EBPF
+    // Ownership-first eBPF lane: an identity literal (the key inserts exactly
+    // the character the physical key already produces, with no erase/edit)
+    // needs no forged event. Do not accept the key so the compositor delivers
+    // the user's physical key exactly once. This removes the Chromium
+    // first-key double-apply race (fresh composer/focus/clear) without a
+    // preedit fallback or per-app rejection. Policy state already advanced,
+    // so the next key plans its transform from the owned literal.
+    if (p.from_ebpf && ic.frontendName() == "ibus" && origin == Lane::Ebpf &&
+        requestedMode(&ic) == Mode::Ebpf && !fallbackOnly && !p.surrounding_edit && !p.erase &&
+        !p.erase_after &&
+        !p.replace_selection && !p.preedit_len && !p.wait_snapshot && p.commit_len == 1 &&
+        key.token >= 32 && key.token <= 126 &&
+        static_cast<unsigned char>(p.commit[0]) == key.token) {
+        return false;
+    }
+#endif
     struct Guard {
         TdEngine* engine;
         InputContext& ic;
@@ -235,10 +252,11 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     // fallback replay steps this key exactly once (see deliverOnce).
     s.ebpfCheckpoint.reset(td_context_clone(checkpoint));
     s.ebpfCheckpointRequestId = requestId;
-    // Frontends other than native Wayland text-input echo synthetic keys back
-    // through Fcitx. Track the exact press sequence the daemon is about to
-    // emit so those echoes can be ignored instead of retyped.
-    if (ic.frontendName() != "wayland_v2") {
+    // Only frontends that route synthetic keys back through Fcitx can echo.
+    // Native Wayland text-input and the GNOME Shell IBus bridge (frontend
+    // "ibus") never return our injected wl_keyboard events, so tracking
+    // tokens there only risks swallowing the user's next physical press.
+    if (ic.frontendName() != "wayland_v2" && ic.frontendName() != "ibus") {
         for (uint32_t i = 0; i < p.erase; ++i)
             s.ebpfEcho.emplace_back(8U, s.ebpfLastInjectionNs);
         for (const auto ch : text)
