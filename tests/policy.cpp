@@ -5,6 +5,7 @@
  */
 #include "auto-keymap/codec-inventory.h"
 #include "canonical.hpp"
+#include "completion.hpp"
 #include "codec.hpp"
 #include "keymap.hpp"
 #include "lexicon.hpp"
@@ -669,6 +670,60 @@ void coldSurroundingStart() {
     const TdFrame frame{bytes("editor"), {}, 0, 0, TD_FOCUS | TD_PREEDIT};
     CHECK(td_choose_mode(modeSwitch.engine.get(), modeSwitch.context.get(), &frame, 0));
     CHECK(shown(modeSwitch.key('a')) == "a");
+}
+
+void rawSelectionErase() {
+    constexpr auto flags = TD_FOCUS | TD_PREEDIT | TD_SURROUNDING | TD_SERIAL_ECHO;
+    const auto frame = [&](std::string_view text, uint32_t cursor, uint32_t anchor) {
+        return TdFrame{bytes("editor"), bytes(text), cursor, anchor, flags, 1};
+    };
+    TdPlan edit{};
+    edit.commit_len = 2;
+    edit.commit[0] = '\xC3';
+    edit.commit[1] = '\xB4';
+    edit.erase = 1;
+    // Chromium omnibox inline completion is a right-side selection. Clearing
+    // it costs one Backspace in addition to erasing the owned character.
+    CHECK(td::rawKeyEraseForSelection(frame("open.spotify.com", 1, 16), "o", edit) == 2);
+    // Unverified right-side selection (owned text not left of cursor) is left untouched.
+    CHECK(td::rawKeyEraseForSelection(frame("open.spotify.com", 1, 16), "x", edit) == 1);
+    // Delete-only right-side selection also clears the selection first.
+    TdPlan eraseOnly{};
+    eraseOnly.erase = 1;
+    eraseOnly.consume = 1;
+    CHECK(td::rawKeyEraseForSelection(frame("open.spotify.com", 1, 16), "o", eraseOnly) == 2);
+    // A verified left-side selection inside owned text: E==S replaces it,
+    // delete-only clears it, E>S clears then erases the remaining owned text.
+    const auto left = frame("abcXYZ", 3, 1);
+    TdPlan equal{};
+    equal.erase = 2;
+    equal.commit_len = 1;
+    equal.commit[0] = 'x';
+    CHECK(td::rawKeyEraseForSelection(left, "abc", equal) == 0);
+    TdPlan equalDelete{};
+    equalDelete.erase = 2;
+    equalDelete.consume = 1;
+    CHECK(td::rawKeyEraseForSelection(left, "abc", equalDelete) == 1);
+    TdPlan more{};
+    more.erase = 3;
+    more.commit_len = 1;
+    more.commit[0] = 'x';
+    CHECK(td::rawKeyEraseForSelection(left, "abc", more) == 2);
+    TdPlan less{};
+    less.erase = 1;
+    less.commit_len = 1;
+    less.commit[0] = 'x';
+    CHECK(td::rawKeyEraseForSelection(left, "abc", less) == 1);
+#if TD_WITH_EBPF
+    Fixture omnibox;
+    omnibox.config.mode = 2;
+    omnibox.configure();
+    const auto first = omnibox.key('o', "", 0, 0, flags, 1);
+    CHECK(first.consume && first.from_ebpf && committed(first) == "o" && first.erase == 0);
+    const auto second = omnibox.key('o', "open.spotify.com", 1, 16, flags, 2);
+    CHECK(second.consume && second.from_ebpf && second.erase == 2 &&
+          committed(second) == "\xC3\xB4" && !second.surrounding_edit && !second.replace_selection);
+#endif
 }
 
 void inlineCompletion() {
@@ -1371,6 +1426,7 @@ int main(int argc, char** argv) {
     ebpfLiteralBoundaries();
 #endif
     strictModesAndNfdEdits();
+    rawSelectionErase();
     inlineCompletion();
     reopenSurroundingWord();
     normalizedSurrounding();

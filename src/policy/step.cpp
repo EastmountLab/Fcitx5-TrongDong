@@ -132,14 +132,26 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
         return;
     if (key == TD_RAW_ESCAPE)
         key = c.reopened.empty() ? TD_RAW : TD_ESCAPE;
-    if (key == 8 && planOutputBackspace(e, c, lane, snap, plan))
+#if TD_WITH_DIRECT
+    const std::string ownedBefore = c.owned;
+#endif
+    if (key == 8 && planOutputBackspace(e, c, lane, snap, plan)) {
+#if TD_WITH_DIRECT
+        if (isDirect(lane) && plan.consume && !plan.wait_snapshot && !plan.surrounding_edit &&
+            !plan.replace_selection && (plan.erase || plan.commit_len))
+            plan.erase = rawKeyEraseForSelection(f, ownedBefore, plan);
+#endif
         return;
+    }
     if (e.autoSegment && !c.outputEdited)
         segmentStep(e, c, lane, snap, key, plan);
     else
         wordStep(e, c, lane, snap, key, plan);
 
 #if TD_WITH_DIRECT
+    if (isDirect(lane) && plan.consume && !plan.wait_snapshot && !plan.surrounding_edit &&
+        !plan.replace_selection && (plan.erase || plan.commit_len))
+        plan.erase = rawKeyEraseForSelection(f, ownedBefore, plan);
     // An unchanged delimiter can remain a physical key, preserving modifiers
     // held by the user. Keep replacements (including macro expansions) ordered.
     if (isDirect(lane) && printable(key) && nonWord(key) && plan.consume &&
