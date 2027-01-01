@@ -102,7 +102,8 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     bool commitFcitx(InputContext&, Context&, const TdPlan&, bool clearPreedit, bool withCursor);
     bool finishFcitxPlan(InputContext&, Context&, const TdPlan&, bool changed);
 #if TD_WITH_EBPF
-    std::optional<bool> applyEbpf(InputContext&, Context&, const TdPlan&, HeldKey key);
+    std::optional<bool> applyEbpf(InputContext&, Context&, const TdPlan&, HeldKey key,
+                                  const TdContext* checkpoint);
     void cancelEbpf(Context&);
     void syncEbpf();
     void updateEbpfPolicy();

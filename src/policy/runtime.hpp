@@ -36,7 +36,10 @@ enum {
     TD_DELETE_SELECTION = 64,
     TD_ANDROID_EDITOR = 512,
 #if TD_WITH_DIRECT
-    TD_DAEMON_UNAVAILABLE = 128
+    TD_DAEMON_UNAVAILABLE = 128,
+    // This step is the single fallback replay of a key whose direct-lane plan
+    // was rejected before sending anything; the pre-key context is exact.
+    TD_FALLBACK_REPLAY = 1024
 #endif
 };
 typedef struct {
@@ -78,6 +81,12 @@ TdBytes td_engine_lexicon(const TdEngine*);
 TdContext* td_context_new(void);
 void td_context_free(TdContext*);
 void td_context_reset(TdContext*);
+// Snapshot/restore a composition context. Frontends checkpoint before
+// planning a key for a direct lane; if that lane rejects the plan before
+// sending, restoring lets the fallback lane step the key exactly once
+// instead of feeding it a second time (repeat-to-undo: oo/dd/aa stay raw).
+TdContext* td_context_clone(const TdContext*);
+void td_context_restore(TdContext*, const TdContext*);
 enum class TdEchoState { Ready, Waiting, Conflict };
 TdEchoState td_echo_state(const TdEngine*, const TdContext*, const TdFrame*);
 bool td_defer_pending_reset(const TdEngine*, const TdContext*, const TdFrame*);

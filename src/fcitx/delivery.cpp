@@ -47,10 +47,23 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
         f.flags |= TD_DAEMON_UNAVAILABLE;
 #endif
     if (fallbackOnly)
-        f.flags |= TD_DAEMON_UNAVAILABLE;
+        f.flags |= TD_DAEMON_UNAVAILABLE | TD_FALLBACK_REPLAY;
     const auto origin = static_cast<Lane>(td_lane(engine_.get(), s.policy.get(), &f));
 #endif
     TdPlan p;
+#if TD_WITH_DIRECT
+    // Checkpoint before stepping: if the plan turns out to be for a direct
+    // lane but cannot be sent there, deliver() replays this key through the
+    // fallback lane. Restoring first makes the replay step the key exactly
+    // once; without it the key is fed twice — and for doubled Telex keys
+    // (oo/dd/aa) a second feed is repeat-to-undo, so they stay literal.
+    std::unique_ptr<TdContext, decltype(&td_context_free)> checkpoint{
+        fallbackOnly ? nullptr : td_context_clone(s.policy.get()), td_context_free};
+    const auto restoreCheckpoint = [&] {
+        if (checkpoint)
+            td_context_restore(s.policy.get(), checkpoint.get());
+    };
+#endif
     const int stepRc = td_step_bridge(engine_.get(), s.policy.get(), &f, key.token, &p);
     if (stepRc == 0) {
         TD_ERROR("delivery: core did not produce an edit plan");
@@ -90,10 +103,12 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
         if (origin == Lane::Ebpf && lane == Lane::Ebpf && requestedMode(&ic) == Mode::Ebpf &&
             !p.surrounding_edit && !p.erase_after && !p.preedit_len) {
             key.awaitingEbpf = true;
-            if (const auto result = applyEbpf(ic, s, p, key); result.has_value())
+            if (const auto result = applyEbpf(ic, s, p, key, checkpoint.get());
+                result.has_value())
                 return *result;
         }
         if (!fallbackOnly) {
+            restoreCheckpoint();
             retryFallback = true;
             return false;
         }
@@ -109,6 +124,7 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
                 return *result;
         }
         if (!fallbackOnly) {
+            restoreCheckpoint();
             retryFallback = true;
             return false;
         }
@@ -188,7 +204,8 @@ std::optional<bool> Addon::applyUinput(InputContext& ic, Context& s, const TdPla
 #endif
 
 #if TD_WITH_EBPF
-std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, HeldKey key) {
+std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan& p, HeldKey key,
+                                    const TdContext* checkpoint) {
     if (key.token == TD_FLUSH) {
         // A modifier shortcut (Ctrl/Alt/Super) is not an edit.  Injecting the
         // pending word here would emit wl_keyboard.modifiers(0) before the
@@ -213,6 +230,11 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                                   std::chrono::steady_clock::now().time_since_epoch())
                                   .count());
     s.ebpfEcho.clear();
+    // Keep the pre-plan context with the in-flight request: if the daemon
+    // rejects before sending, the completion callback restores it so the
+    // fallback replay steps this key exactly once (see deliverOnce).
+    s.ebpfCheckpoint.reset(td_context_clone(checkpoint));
+    s.ebpfCheckpointRequestId = requestId;
     // Frontends other than native Wayland text-input echo synthetic keys back
     // through Fcitx. Track the exact press sequence the daemon is about to
     // emit so those echoes can be ignored instead of retyped.
@@ -241,6 +263,10 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                     return;
                 }
                 s.ebpfRequestId = 0;
+                auto checkpoint = std::move(s.ebpfCheckpoint);
+                const bool checkpointValid =
+                    s.ebpfCheckpointRequestId == requestId && checkpoint != nullptr;
+                s.ebpfCheckpointRequestId = 0;
                 if (result != 0) {
                     s.ebpfEcho.clear();
                     TD_WARN("delivery: daemon edit failed (id="
@@ -262,6 +288,13 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                         updateLane(*ic, s, true);
                         return;
                     }
+                    // Nothing was sent for this key, so the pre-plan context
+                    // is still exact: restore it and let the fallback replay
+                    // step the key once instead of a second time.
+                    if (checkpointValid)
+                        td_context_restore(s.policy.get(), checkpoint.get());
+                    TD_DEBUG("delivery: fallback replay from pre-plan checkpoint (id="
+                             << requestId << ")");
                     bool wait = false;
                     const bool handled =
                         deliver(*ic, s, key.token, &wait, false, key.raw, key.time, true);
@@ -285,6 +318,8 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
     if (!started) {
         TD_WARN("delivery: daemon did not accept the edit request");
         s.ebpfRequestId = 0;
+        s.ebpfCheckpoint.reset();
+        s.ebpfCheckpointRequestId = 0;
         s.ebpfEcho.clear();
         s.ebpfFailedFocusGen = focusGeneration;
         return std::nullopt;

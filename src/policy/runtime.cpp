@@ -50,6 +50,11 @@ void td_context_reset(TdContext* c) {
     if (c)
         c->clear();
 }
+TdContext* td_context_clone(const TdContext* c) { return c ? new TdContext(*c) : nullptr; }
+void td_context_restore(TdContext* target, const TdContext* source) {
+    if (target && source)
+        *target = *source;
+}
 
 uint8_t td_mode(const TdEngine* e, const TdContext*, const TdFrame* f) {
     return e && f ? e->requested(*f) : 0;

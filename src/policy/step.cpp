@@ -52,6 +52,29 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
     }
     return SnapshotStatus::Ready;
 }
+#if TD_WITH_DIRECT
+// A fallback replay re-steps a key whose direct-lane plan was rejected
+// before anything was sent, so the pre-key context is still exact. When the
+// fallback lane is Surrounding, re-anchor it on the snapshot instead of
+// clearing it: text earlier direct-lane keys injected is visible there, and
+// clearing would restart the syllable, losing the first key of a
+// repeated-key transform (oo/dd/aa). Returns false when the caller must
+// clear as before: genuine daemon loss, or a fallback lane that cannot
+// reconcile with already-injected text.
+bool migrateDirectContext(const TdEngine& e, TdContext& c, const TdFrame& f) {
+    if (!(f.flags & TD_FALLBACK_REPLAY) || e.delivery(c, f) != Lane::Surrounding)
+        return false;
+    const auto snap = snapshot(f);
+    if (!snap || c.owned.empty() ||
+        !std::string_view(snap->text).substr(0, snap->byteCursor).ends_with(c.owned))
+        return false;
+    c.expected = snap->text;
+    c.cursor = snap->cursor;
+    c.lane = Lane::Surrounding;
+    c.echo.reset();
+    return true;
+}
+#endif
 } // namespace
 
 void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPlan& plan) {
@@ -63,7 +86,8 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
 #if TD_WITH_DIRECT
     c.graphemeErase = e.graphemeErase(f);
     // A composition from a lost session cannot be transferred to a fallback lane.
-    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane && isDirect(*c.lane))
+    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane && isDirect(*c.lane) &&
+        !migrateDirectContext(e, c, f))
         c.clear();
 #endif
     const auto snap = snapshot(f);

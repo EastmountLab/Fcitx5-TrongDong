@@ -56,6 +56,10 @@ struct Context final : InputContextProperty {
     uint64_t surroundingRevision = 0;
 #if TD_WITH_EBPF
     uint64_t ebpfRequestId = 0;
+    // Pre-plan policy snapshot of the in-flight eBPF request, restored if the
+    // daemon rejects before sending so the fallback replay steps the key once.
+    std::unique_ptr<TdContext, decltype(&td_context_free)> ebpfCheckpoint{nullptr, td_context_free};
+    uint64_t ebpfCheckpointRequestId = 0;
     uint64_t ebpfLastInjectionNs = 0;
     // Focus epoch for which the daemon could not complete an edit; the
     // configured fallback lane is used until the focus changes.
