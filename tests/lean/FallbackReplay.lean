@@ -25,7 +25,13 @@
       the transform (the reported bug, reproduced in the model);
     * `doubled_fix` — with restore, `oo`/`dd`/`aa` transform correctly and
       match the original direct-lane plan's shown text;
-    * concrete `decide` instances for 'o', 'd', 'a'.
+    * concrete `decide` instances for 'o', 'd', 'a';
+    * `triple_press_bug` — the observed three-press symptom on the buggy
+      build: first key already injected into the app, second key rejected
+      and replayed into a cleared composition, third key transforms with
+      the second, giving `oô`;
+    * `fix_surrounding_visible` — with the Surrounding re-anchor the
+      replayed second key replaces the injected first key (`oo -> ô`).
 
   The Surrounding re-anchor (`migrateDirectContext`) and all other lanes
   are covered by the C++ policy/smoke tests, not by this model.
@@ -124,5 +130,35 @@ theorem aa_bug : shown (replayBuggy ⟨['a']⟩ 'a') = ['a', 'a'] := by decide
 theorem aa_fix : shown (replayFixed ⟨['a']⟩ 'a') = ['â'] := by decide
 theorem aa_bug_ne_fix :
     shown (replayBuggy ⟨['a']⟩ 'a') ≠ shown (replayFixed ⟨['a']⟩ 'a') := by decide
+
+/-- Preedit-lane visible text: already-committed app text plus the shown
+    composition. -/
+def visible (app : List Char) (core : Ctx) : List Char := app ++ shown core
+
+/-- Pre-fix replay through a Preedit fallback: `step()` clears the
+    direct-lane context, so the replayed key starts a fresh composition. -/
+def replayClear (_ctx : Ctx) (k : Char) : Ctx := feed ⟨[]⟩ k
+
+/-- Observed triple-press symptom on the buggy build: the first key was
+    already injected into the app by the direct lane, the second key's
+    plan was rejected and replayed into the cleared composition, and the
+    third key transforms with the second — visible result `oô`. -/
+theorem triple_press_bug (c : Char) (hc : isDoubled c = true) :
+    visible [c] (feed (replayClear ⟨[c]⟩ c) c) = [c, transformed c] := by
+  simp [visible, replayClear, feed, shown, hc]
+
+theorem ooo_bug : visible ['o'] (feed (replayClear ⟨['o']⟩ 'o') 'o') = ['o', 'ô'] := by
+  decide
+
+/-- Surrounding fallback applies the replay plan's erase + insert to the
+    app text that already holds the injected first key. -/
+def surroundingApply (app : List Char) (erase : Nat) (ins : List Char) : List Char :=
+  app.take (app.length - erase) ++ ins
+
+/-- With the Surrounding re-anchor, the replayed second key replaces the
+    injected first key: `oo -> ô` (likewise `dd -> đ`, `aa -> â`). -/
+theorem fix_surrounding_visible (c : Char) :
+    surroundingApply [c] 1 [transformed c] = [transformed c] := by
+  simp [surroundingApply]
 
 end TrongDong

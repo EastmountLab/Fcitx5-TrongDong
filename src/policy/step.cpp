@@ -55,14 +55,19 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
 #if TD_WITH_DIRECT
 // A fallback replay re-steps a key whose direct-lane plan was rejected
 // before anything was sent, so the pre-key context is still exact. When the
-// fallback lane is Surrounding, re-anchor it on the snapshot instead of
-// clearing it: text earlier direct-lane keys injected is visible there, and
-// clearing would restart the syllable, losing the first key of a
-// repeated-key transform (oo/dd/aa). Returns false when the caller must
-// clear as before: genuine daemon loss, or a fallback lane that cannot
-// reconcile with already-injected text.
+// snapshot proves the context's owned text is exactly what earlier
+// direct-lane keys injected into the app, re-anchor on it as Surrounding
+// instead of clearing: Surrounding can erase/replace that injected text,
+// while clearing restarts the syllable and loses the first key of a
+// repeated-key transform (oo/dd/aa stay literal; a third press then pairs
+// with the replayed second and yields "oô"). This applies even when the
+// configured fallback is Preedit — Preedit cannot reconcile already-
+// injected text — and the Surrounding lane then sticks only until the
+// syllable boundary resets ownership. Passthrough stays untouched.
+// Returns false when the caller must clear as before: genuine daemon loss,
+// no snapshot, or owned text that the snapshot cannot verify.
 bool migrateDirectContext(const TdEngine& e, TdContext& c, const TdFrame& f) {
-    if (!(f.flags & TD_FALLBACK_REPLAY) || e.delivery(c, f) != Lane::Surrounding)
+    if (!(f.flags & TD_FALLBACK_REPLAY) || e.requestedFallback(f) == 0)
         return false;
     const auto snap = snapshot(f);
     if (!snap || c.owned.empty() ||

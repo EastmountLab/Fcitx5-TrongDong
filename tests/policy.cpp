@@ -1164,10 +1164,12 @@ void fallbackReplayDoubledKeys() {
     // context: feeding it twice reads as repeat-to-undo (oo/dd/aa stay
     // literal), and clearing the direct context loses the syllable's
     // first key.
+    // Configured fallback stays Preedit (the Fixture default): the replay
+    // must still reconcile through Surrounding when the snapshot verifies
+    // the already-injected first key, or oo/dd/aa restart and stay literal.
     for (const auto& [first, doubled] : {std::pair{"o"sv, "ô"sv}, {"d"sv, "đ"sv}, {"a"sv, "â"sv}}) {
         Fixture f;
         f.config.mode = 2;
-        f.config.fallback = 2; // Surrounding
         f.configure();
         const char key = first[0];
         // First key lands through eBPF; the app text now holds it.
