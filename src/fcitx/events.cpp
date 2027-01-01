@@ -63,6 +63,9 @@ void Addon::activate(const InputMethodEntry&, InputContextEvent& e) {
     auto& ic = *e.inputContext();
     auto& s = *ic.propertyFor(&factory_);
     td_context_reset(s.policy.get());
+#if TD_WITH_EBPF
+    s.ebpfRetryAfterNs = 0;
+#endif
     s.enabled = true;
     TD_DEBUG("addon activate program=" + std::string(ic.program()) +
              " frontend=" + std::string(ic.frontendName()));

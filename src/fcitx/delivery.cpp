@@ -289,18 +289,30 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                     s.ebpfEcho.clear();
                     TD_WARN("delivery: daemon edit failed (id="
                             << requestId << ", status=" << result << "); using the fallback lane");
-                    // The daemon cannot edit this focus epoch (no acquired
-                    // client socket, focus moved, or it is gone): remember it
-                    // and replay the key through the configured fallback lane
-                    // instead of dropping the text.
-                    s.ebpfFailedFocusGen = focusGeneration;
+                    // The daemon cannot edit this focus epoch. A transient
+                    // preflight rejection (-ENOTCONN, no verified focus target)
+                    // sent nothing and the observer can recover on the next
+                    // focus event/key; only pause eBPF briefly instead of
+                    // latching Preedit for the rest of the focus epoch.
+                    // Other failures keep the existing epoch fallback.
+                    const bool transient = result == -ENOTCONN;
+                    if (transient) {
+                        const uint64_t nowNs = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count());
+                        s.ebpfRetryAfterNs = nowNs + 50000000ULL;
+                    } else {
+                        s.ebpfFailedFocusGen = focusGeneration;
+                    }
                     if (!canEdit(*ic, s)) {
                         discardHeld(s);
                         return;
                     }
                     // Only preflight rejection guarantees no event was sent.
                     // An unconsumed key already passed through the frontend.
-                    if (!consumed || (result != -EAGAIN && result != -EINVAL)) {
+                    if (!consumed ||
+                        (result != -EAGAIN && result != -EINVAL && result != -ENOTCONN)) {
                         settleHeldLiteral(*ic, s);
                         clear(*ic, s);
                         updateLane(*ic, s, true);
@@ -326,6 +338,7 @@ std::optional<bool> Addon::applyEbpf(InputContext& ic, Context& s, const TdPlan&
                     updateLane(*ic, s, true);
                     return;
                 }
+                s.ebpfRetryAfterNs = 0;
                 if (s.enabled && ic->hasFocus()) {
                     drainKeys(*ic, s);
                     updateLane(*ic, s);

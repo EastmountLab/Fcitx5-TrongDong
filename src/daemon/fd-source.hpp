@@ -81,6 +81,16 @@ class EbpfFdSource final {
     // metadata for a client connection.
     void updateKeymapConnection(uint64_t clientInode, uint32_t objectId, uint32_t format,
                                 uint32_t size, std::string_view appId = {});
+    // Recover a wl_keyboard object id learned from server key/modifier events
+    // after the client's get_keyboard request was missed. Marks the keymap
+    // connection usable immediately and triggers a refresh if the original
+    // accepted-fd send already timed out.
+    void recoverKeymapConnection(uint64_t clientInode, uint32_t objectId,
+                                 std::string_view appId = {});
+    // True when a wl_keyboard.keymap event (format,size) matches the base or
+    // an extended keymap known to this source. Used to safely adopt a missed
+    // wl_keyboard object id from server traffic.
+    bool plausibleKeymapEvent(uint32_t format, uint32_t size);
     void updateKeymapAppId(uint64_t clientInode, std::string_view appId);
 
     // Registration callback into the daemon's SOCKHASH transport.  The

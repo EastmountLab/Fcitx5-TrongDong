@@ -64,6 +64,10 @@ struct Context final : InputContextProperty {
     // Focus epoch for which the daemon could not complete an edit; the
     // configured fallback lane is used until the focus changes.
     uint64_t ebpfFailedFocusGen = 0;
+    // Short retry window after a transient preflight rejection (the daemon
+    // had no verified focus target). Do not poison the whole focus epoch:
+    // retry the eBPF lane once this monotonic deadline passes.
+    uint64_t ebpfRetryAfterNs = 0;
     // (token, injection time ns) of synthetic keys the daemon is about to
     // emit. Entries expire quickly: clients that insert synthetic keys
     // directly (GTK Wayland, Chromium web fields) never echo them back

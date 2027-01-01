@@ -202,6 +202,7 @@ void Addon::cancelEbpf(Context& s) {
     s.ebpfEcho.clear();
     s.ebpfCheckpoint.reset();
     s.ebpfCheckpointRequestId = 0;
+    s.ebpfRetryAfterNs = 0;
 }
 #endif
 

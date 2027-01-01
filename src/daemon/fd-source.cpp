@@ -446,6 +446,21 @@ void EbpfFdSource::updateKeymapConnection(uint64_t clientInode, uint32_t objectI
             connection.size = size;
             connection.nativeRevision = ++nativeRevision_;
         }
+        if (connection.objectId == objectId) {
+            const auto target = targets_.find(clientInode);
+            if (target != targets_.end() && target->second.acceptedInode != 0 &&
+                target->second.family == TD_EBPF_FAMILY_WAYLAND &&
+                !pendingSends_.contains(clientInode) &&
+                !installedKeymaps_.contains(clientInode)) {
+                // The accepted-fd send window can expire before a late keymap
+                // object id is learned (pre-existing/missed get_keyboard).
+                // Re-acquire the accepted fd so the extended keymap is sent.
+                target->second.refreshPending = true;
+                if (connection.nativeRevision == 0U)
+                    connection.nativeRevision = ++nativeRevision_;
+                refresh = true;
+            }
+        }
         if (appChanged) {
             const auto [mode, codec] = policy_.select(connection.appId);
             const auto installed = installedKeymaps_.find(clientInode);
@@ -473,6 +488,63 @@ void EbpfFdSource::updateKeymapConnection(uint64_t clientInode, uint32_t objectI
     }
     if (refresh)
         fdAcquireRefreshKeymaps();
+}
+
+void EbpfFdSource::recoverKeymapConnection(uint64_t clientInode, uint32_t objectId,
+                                           std::string_view appId) {
+    if (clientInode == 0U || objectId == 0U)
+        return;
+    bool refresh = false;
+    {
+        std::scoped_lock lock(mutex_);
+        auto& connection = keymapConnections_[clientInode];
+        if (!appId.empty() && connection.appId != appId)
+            connection.appId.assign(appId);
+        const bool newlyKnown = connection.objectId == 0U;
+        if (newlyKnown) {
+            connection.objectId = objectId;
+            connection.lifetimeKnown = true;
+            if ((connection.format == 0U || connection.size == 0U) && !baseKeymap_.empty()) {
+                // The client's own keymap event was missed; report the base
+                // keymap size so the pending send skips the 500 ms grace and
+                // the keymap metadata is valid for later refreshes.
+                connection.format = 1U;
+                connection.size = static_cast<uint32_t>(baseKeymap_.size() + 1U);
+            }
+            connection.nativeRevision = ++nativeRevision_;
+        }
+        const auto target = targets_.find(clientInode);
+        if (newlyKnown && target != targets_.end() && target->second.acceptedInode != 0 &&
+            target->second.family == TD_EBPF_FAMILY_WAYLAND &&
+            !pendingSends_.contains(clientInode) &&
+            !installedKeymaps_.contains(clientInode)) {
+            target->second.refreshPending = true;
+            connection.nativeRevision = ++nativeRevision_;
+            refresh = true;
+        }
+        if (pendingSends_.contains(clientInode))
+            wakeLocked();
+    }
+    if (refresh)
+        fdAcquireRefreshKeymaps();
+}
+
+bool EbpfFdSource::plausibleKeymapEvent(uint32_t format, uint32_t size) {
+    if (format != 1U || size == 0U || size > (4U << 20U))
+        return false;
+    std::scoped_lock lock(mutex_);
+    if (baseKeymap_.empty())
+        return false;
+    const auto matches = [size](size_t known) {
+        return size == known || size + 1U == known || size == known + 1U;
+    };
+    if (matches(baseKeymap_.size()))
+        return true;
+    for (const auto& variant : cachedKeymaps_)
+        for (const auto& entry : variant)
+            if (entry && !entry->text.empty() && matches(entry->text.size()))
+                return true;
+    return false;
 }
 
 void EbpfFdSource::forgetKeymapObject(uint64_t inode, uint32_t objectId) {

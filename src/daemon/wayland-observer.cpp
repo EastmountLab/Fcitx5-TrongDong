@@ -361,6 +361,36 @@ namespace td {
             return value;
         }
 
+        // Conservative wire-shape checks used only to recover a wl_keyboard
+        // object whose client get_keyboard request happened before capture.
+        // wl_keyboard.enter has serial, surface, then a keys array (length +
+        // ASCII? no: evdev keycodes); require the array length to match the
+        // message exactly and all keycodes to be keyboard-range.
+        bool keyboardEnterShape(const unsigned char* frame, uint32_t msgSize) {
+            if (msgSize < 20U || msgSize > 20U + 256U * 4U)
+                return false;
+            const uint32_t keysLen = load32(frame + 16U);
+            if ((keysLen % 4U) != 0U || keysLen > 256U * 4U || msgSize != 20U + keysLen)
+                return false;
+            for (uint32_t off = 20U; off < msgSize; off += 4U) {
+                const uint32_t key = load32(frame + off);
+                if (key == 0U || key >= 0x100U)
+                    return false;
+            }
+            return true;
+        }
+
+        // wl_keyboard.key(serial, time, key, state). pointer.button has the
+        // same size/opcode but its button code is >= 0x100 (BTN_MISC), so a
+        // keyboard-range key plus state 0/1 excludes pointer buttons.
+        bool keyboardKeyShape(const unsigned char* frame, uint32_t msgSize) {
+            if (msgSize != 24U)
+                return false;
+            const uint32_t key   = load32(frame + 16U);
+            const uint32_t state = load32(frame + 20U);
+            return state <= 1U && key > 0U && key < 0x100U;
+        }
+
         // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     } // namespace
 
@@ -2159,6 +2189,7 @@ namespace td {
     void EbpfWaylandObserver::applyKeyboardMessageLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t opcode, uint32_t serial, uint32_t format,
                                                           uint32_t keymapSize) {
         if (opcode == 0U) {
+            const bool newlyKnown = conn.keyboardObjectId != objectId;
             conn.keyboardObjectId = objectId;
             conn.keymapFormat     = format;
             conn.keymapSize       = keymapSize;
@@ -2167,6 +2198,8 @@ namespace td {
             if (const auto parser = clientParsers_.find(conn.clientInode); parser != clientParsers_.end())
                 appId = parser->second.app_id;
             EbpfFdSource::instance().updateKeymapConnection(conn.clientInode, objectId, format, keymapSize, appId);
+            if (newlyKnown)
+                applyPendingWireLocked(inode, conn);
         } else if (opcode == 1U) {
             const bool newFocus = focused_.socketInode != inode || focused_.keyboard != objectId;
             if (newFocus)
@@ -2183,6 +2216,20 @@ namespace td {
             focused_ = {};
             bumpFocusLocked(&FocusGenerationCounts::waylandLeave);
         }
+    }
+
+    void EbpfWaylandObserver::recoverFocusLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t serial) {
+        const bool newFocus = focused_.socketInode != inode || focused_.keyboard != objectId;
+        if (newFocus)
+            bumpFocusLocked(&FocusGenerationCounts::waylandRecovered);
+        focused_ = {
+            .pid         = static_cast<pid_t>(conn.pid),
+            .socketInode = inode,
+            .clientInode = conn.clientInode,
+            .keyboard    = objectId,
+            .serial      = serial,
+            .generation  = focusGeneration_,
+        };
     }
 
     void EbpfWaylandObserver::applyPendingWireLocked(uint64_t inode, Connection& conn) {
@@ -2389,16 +2436,37 @@ namespace td {
                     ++keyboardFrames;
                     applyKeyboardMessageLocked(inode, conn, objectId, 2U, serial, 0U, 0U);
                     TD_DEBUG("observer: leave object=" + std::to_string(objectId) + " serial=" + std::to_string(serial) + " pid=" + std::to_string(conn.pid));
+                } else if ((opcode == 3U && keyboardKeyShape(frame, msgSize)) ||
+                           (opcode == 4U && msgSize == 28U)) {
+                    ++keyboardFrames;
+                    // The client can miss wl_keyboard.enter (e.g. focus set
+                    // before capture/socket tracking); a compositor key or
+                    // modifiers event on the focused keyboard proves focus.
+                    if (focused_.socketInode != inode || focused_.keyboard != objectId) {
+                        const uint32_t serial = load32(frame + 8);
+                        recoverFocusLocked(inode, conn, objectId, serial);
+                        TD_DEBUG("observer: recovered focus from key/modifiers object=" + std::to_string(objectId) + " pid=" + std::to_string(conn.pid));
+                    }
                 }
             } else if (conn.keyboardObjectId == 0U) {
-                // The wl_keyboard object id is only trusted when it comes from
-                // the client's wl_seat.get_keyboard request (new_id) or from a
-                // keymap event on an object already known to be the keyboard.
-                // Guessing from opcode/size alone matches wl_output.mode,
-                // wl_seat.name and wl_data_device.enter, and sending a
-                // wl_keyboard.keymap event to a non-keyboard object makes the
-                // client abort with a protocol error.
-                if (opcode == 1U && msgSize >= 20U) {
+                // The wl_keyboard object id is normally learned from the
+                // client's wl_seat.get_keyboard request (new_id). If that
+                // request happened before capture started, recover the object
+                // from strongly keyboard-shaped server events: a keymap
+                // event with a plausible keymap payload, or an enter followed
+                // by a keyboard key/modifiers event. Sending wl_keyboard.keymap
+                // to a non-keyboard object aborts the client, so reject
+                // ambiguous shapes (output.mode, seat.name, data_device).
+                if (opcode == 0U && msgSize == 16U) {
+                    const uint32_t format     = load32(frame + 8);
+                    const uint32_t keymapSize = load32(frame + 12);
+                    if (EbpfFdSource::instance().plausibleKeymapEvent(format, keymapSize)) {
+                        ++keyboardFrames;
+                        TD_DEBUG("observer: recovered keymap object=" + std::to_string(objectId) + " format=" + std::to_string(format) +
+                                 " size=" + std::to_string(keymapSize) + " pid=" + std::to_string(conn.pid));
+                        applyKeyboardMessageLocked(inode, conn, objectId, 0U, 0U, format, keymapSize);
+                    }
+                } else if (opcode == 1U && keyboardEnterShape(frame, msgSize)) {
                     const uint32_t serial = load32(frame + 8);
                     if (conn.pendingWire.size() >= 64U)
                         conn.pendingWire.pop_front();
@@ -2410,6 +2478,25 @@ namespace td {
                         conn.pendingWire.pop_front();
                     ++deferredFrames;
                     conn.pendingWire.push_back({.objectId = objectId, .opcode = 2U, .serial = serial});
+                } else if ((opcode == 3U && keyboardKeyShape(frame, msgSize)) ||
+                           (opcode == 4U && msgSize == 28U)) {
+                    const bool pendingEnter = std::any_of(conn.pendingWire.begin(), conn.pendingWire.end(), [&](const PendingWire& message) {
+                        return message.objectId == objectId && message.opcode == 1U;
+                    });
+                    const bool noFocus = focused_.pid <= 0 || focused_.keyboard == 0;
+                    if (pendingEnter || noFocus) {
+                        conn.keyboardObjectId = objectId;
+                        conn.keymapKnown      = false;
+                        std::string appId;
+                        if (const auto parser = clientParsers_.find(conn.clientInode); parser != clientParsers_.end())
+                            appId = parser->second.app_id;
+                        EbpfFdSource::instance().recoverKeymapConnection(conn.clientInode, objectId, appId);
+                        applyPendingWireLocked(inode, conn);
+                        if (focused_.socketInode != inode || focused_.keyboard != objectId)
+                            recoverFocusLocked(inode, conn, objectId, load32(frame + 8));
+                        ++keyboardFrames;
+                        TD_DEBUG("observer: recovered keyboard object=" + std::to_string(objectId) + " pid=" + std::to_string(conn.pid));
+                    }
                 }
             }
             consumed += msgSize;
