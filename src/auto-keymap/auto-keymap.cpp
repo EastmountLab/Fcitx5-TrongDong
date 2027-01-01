@@ -102,8 +102,22 @@ WaylandKeymap buildAutoKeymap(std::string_view input, Codec codec) {
         xkb_keymap_new_from_buffer(context.get(), input.data(), input.size(),
                                    XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS),
         xkb_keymap_unref);
-    if (!stock || xkb_keymap_num_layouts(stock.get()) != 1U)
+    if (!stock)
         return {};
+    const auto layoutCount = xkb_keymap_num_layouts(stock.get());
+    if (layoutCount == 0U)
+        return {};
+    // GNOME can publish duplicate copies of the same active layout (for
+    // example two "English (US)" groups). The route builder uses group 0,
+    // so accept duplicate named groups while still rejecting mixed layouts.
+    const auto* firstLayout = xkb_keymap_layout_get_name(stock.get(), 0U);
+    if (!firstLayout)
+        return {};
+    for (xkb_layout_index_t layout = 1U; layout < layoutCount; ++layout) {
+        const auto* name = xkb_keymap_layout_get_name(stock.get(), layout);
+        if (!name || std::string_view(name) != firstLayout)
+            return {};
+    }
     const std::unique_ptr<char, decltype(&std::free)> serial(
         xkb_keymap_get_as_string(stock.get(), XKB_KEYMAP_FORMAT_TEXT_V1), std::free);
     const std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state(xkb_state_new(stock.get()),
@@ -191,7 +205,7 @@ WaylandKeymap buildAutoKeymap(std::string_view input, Codec codec) {
             key.block = it->second;
         const auto levels = xkb_keymap_num_levels_for_key(stock.get(), c, 0);
         bool safe = key.block && levels > 0U && levels <= 32U &&
-                    xkb_keymap_num_layouts_for_key(stock.get(), c) == 1U &&
+                    xkb_keymap_num_layouts_for_key(stock.get(), c) == layoutCount &&
                     std::ranges::find(modifiers, c - 8) == modifiers.end() &&
                     !std::regex_search(key.block->body.begin(), key.block->body.end(), sideEffect);
         for (unsigned l = 0; safe && l < levels; ++l) {

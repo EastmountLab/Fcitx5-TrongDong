@@ -97,6 +97,7 @@ void EbpfFdSource::run() {
     std::vector<Watch> watched;
     std::vector<pollfd> pollFds;
     std::vector<std::pair<uint64_t, std::weak_ptr<FdGuard>>> ready;
+    uint64_t nextMonitorRetryMs = monitor_.fd() < 0 ? nowMs() + 1000U : UINT64_MAX;
     while (!stop_.load(std::memory_order_acquire)) {
         uint64_t due = UINT64_MAX;
         {
@@ -105,6 +106,8 @@ void EbpfFdSource::run() {
             while (read(wakeFd_.get(), &wake, sizeof(wake)) < 0 && errno == EINTR) {
             }
             const auto now = nowMs();
+            if (monitor_.fd() < 0)
+                due = std::min(due, nextMonitorRetryMs);
             pollFds.push_back({.fd = wakeFd_.get(), .events = POLLIN, .revents = 0});
             pollFds.push_back({.fd = monitor_.fd(), .events = POLLIN, .revents = 0});
             for (auto& [inode, pending] : pendingSends_) {
@@ -149,11 +152,34 @@ void EbpfFdSource::run() {
             const auto monitorEvents = pollFds[1].revents;
             if (monitorEvents & (POLLERR | POLLHUP | POLLNVAL)) {
                 monitor_.stop();
+                nextMonitorRetryMs = nowMs() + 1000U;
+                TD_WARN("fd-source: Wayland keymap monitor disconnected; will retry");
             } else if (monitorEvents & POLLIN) {
                 if (!monitor_.dispatch()) {
                     monitor_.stop();
+                    nextMonitorRetryMs = nowMs() + 1000U;
+                    TD_WARN("fd-source: Wayland keymap monitor failed; will retry");
                 } else if (const auto base = monitor_.take()) {
                     updateKeymapCache(*base, true);
+                    TD_INFO("fd-source: refreshed Wayland base keymap bytes=" << base->size());
+                }
+            }
+            if (monitor_.fd() < 0 && nowMs() >= nextMonitorRetryMs) {
+                if (monitor_.start()) {
+                    const auto base = monitor_.take();
+                    if (base) {
+                        updateKeymapCache(*base, false);
+                        TD_INFO("fd-source: Wayland keymap monitor ready; base keymap bytes="
+                                << base->size());
+                        nextMonitorRetryMs = UINT64_MAX;
+                    } else {
+                        TD_WARN("fd-source: Wayland keymap monitor connected without a keymap");
+                        monitor_.stop();
+                        nextMonitorRetryMs = nowMs() + 1000U;
+                    }
+                } else {
+                    TD_WARN("fd-source: Wayland keymap monitor unavailable; retrying");
+                    nextMonitorRetryMs = nowMs() + 1000U;
                 }
             }
             std::scoped_lock lock(mutex_);

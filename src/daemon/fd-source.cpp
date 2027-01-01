@@ -644,8 +644,17 @@ std::shared_ptr<const EbpfFdSource::CachedKeymap> EbpfFdSource::ensureKeymap(uin
 }
 
 void EbpfFdSource::initializeKeymapCache() {
-    (void)monitor_.start();
+    const bool started = monitor_.start();
     const auto base = monitor_.take();
+    if (base) {
+        TD_INFO("fd-source: initial Wayland keymap bytes=" << base->size());
+    } else {
+        monitor_.stop();
+        if (started)
+            TD_WARN("fd-source: initial Wayland monitor had no keymap; will retry");
+        else
+            TD_WARN("fd-source: initial Wayland monitor unavailable; will retry");
+    }
     updateKeymapCache(base ? std::string_view(*base) : std::string_view{}, false);
 }
 
