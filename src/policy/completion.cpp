@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "completion.hpp"
+#include "canonical.hpp"
 #include "plan.hpp"
+#include "snapshot.hpp"
 #include "text.hpp"
 #include <algorithm>
 #include <utility>
@@ -101,5 +103,41 @@ bool continueCompletion(const TdEngine& e, TdContext& c, const TdFrame& f, uint3
     }
     plan.surrounding_edit = plan.replace_selection = 1;
     return true;
+}
+uint32_t rawKeyEraseForSelection(const TdFrame& f, string_view ownedBefore, const TdPlan& plan) {
+    if (!(f.flags & TD_SURROUNDING) || f.cursor == f.anchor || ownedBefore.empty())
+        return plan.erase;
+    const auto text = view(f.surrounding, maxSurround);
+    if (!text)
+        return plan.erase;
+    const auto cursorByte = byteAt(*text, f.cursor);
+    const auto anchorByte = byteAt(*text, f.anchor);
+    if (!cursorByte || !anchorByte)
+        return plan.erase;
+    if (f.anchor > f.cursor) {
+        // Chromium inline autocomplete selects the completion suffix to the
+        // right of the cursor. The first Backspace clears that selection, so
+        // every erase of owned text left of the cursor needs one extra step.
+        if (*anchorByte <= *cursorByte ||
+            !canonicalSuffix(text->substr(0, *cursorByte), ownedBefore))
+            return plan.erase;
+        return plan.erase > 0 ? plan.erase + 1 : plan.erase;
+    }
+    // Left-side selection contained in the owned text. The first commit key
+    // replaces the selection; count the Backspaces relative to that.
+    const auto selected = text->substr(*anchorByte, *cursorByte - *anchorByte);
+    const size_t selectedCount = scalarCount(selected);
+    const size_t ownedScalars = scalarCount(ownedBefore);
+    if (selectedCount == 0 || selectedCount > ownedScalars)
+        return plan.erase;
+    const auto ownedAt = byteAt(ownedBefore, ownedScalars - selectedCount);
+    if (!ownedAt || !canonicalEqual(selected, ownedBefore.substr(*ownedAt)) ||
+        !canonicalSuffix(text->substr(0, *anchorByte), ownedBefore.substr(0, *ownedAt)))
+        return plan.erase;
+    if (plan.erase < selectedCount)
+        return plan.erase; // Not verified as a pure owned-text edit.
+    if (plan.erase == selectedCount)
+        return plan.commit_len ? 0 : 1;
+    return plan.erase - selectedCount + 1;
 }
 } // namespace td
