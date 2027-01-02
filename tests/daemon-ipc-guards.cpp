@@ -9,8 +9,12 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <climits>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 extern char** environ;
@@ -21,14 +25,26 @@ static int verifyLauncher() {
     assert(!trustedFcitxLauncher(getpid(), "/tmp/not-a-system-launcher"));
     assert(!trustedFcitxLauncher(getpid(), "/usr/bin/fcitx5"));
     // Exercise the identity check on a system-owned executable without
-    // launching Fcitx5, the daemon or any privileged backend.
-    char binary[] = "/usr/bin/sleep";
-    if (access(binary, X_OK) != 0) {
+    // launching Fcitx5, the daemon or any privileged backend. Some systems
+    // ship coreutils as symlinks under /usr/bin; the guard intentionally
+    // rejects symlinked paths, so resolve the fixture to its real path.
+    char link[] = "/usr/bin/sleep";
+    if (access(link, X_OK) != 0) {
         if (errno == ENOENT) {
             std::fputs("SKIP: launcher fixture /usr/bin/sleep is unavailable\n", stderr);
             return td::test::skip;
         }
         return td::test::unavailable("launching /usr/bin/sleep", errno);
+    }
+    char binary[PATH_MAX]{};
+    if (!realpath(link, binary))
+        return td::test::unavailable("resolving /usr/bin/sleep", errno);
+    struct stat fixture{};
+    if (stat(binary, &fixture) != 0 || !S_ISREG(fixture.st_mode) || fixture.st_uid != 0 ||
+        (fixture.st_mode & (S_IWGRP | S_IWOTH))) {
+        std::fprintf(stderr, "SKIP: launcher fixture %s is not a root-owned regular file\n",
+                     binary);
+        return td::test::skip;
     }
     if (const int status = td::test::checkProcExe(); status != 0)
         return status;
@@ -37,7 +53,11 @@ static int verifyLauncher() {
     pid_t child = 0;
     assert(posix_spawn(&child, binary, nullptr, nullptr, args, environ) == 0);
     const bool match = trustedFcitxLauncher(child, binary);
-    const bool mismatch = trustedFcitxLauncher(child, "/usr/bin/true");
+    char otherPath[PATH_MAX]{};
+    const char* other = "/usr/bin/true";
+    if (realpath(other, otherPath) && std::strcmp(otherPath, binary) != 0)
+        other = otherPath;
+    const bool mismatch = trustedFcitxLauncher(child, other);
     kill(child, SIGTERM);
     while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
     }
