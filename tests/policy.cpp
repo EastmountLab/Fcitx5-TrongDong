@@ -1291,30 +1291,36 @@ void codecInventories() {
 
 void perAppCodecSelection() {
     Fixture f;
+#if TD_WITH_DIRECT
     f.config.mode = 2;
+    constexpr auto codecFlags = TD_FOCUS;
+#else
+    f.config.mode = 1;
+    constexpr auto codecFlags = TD_FOCUS | TD_PREEDIT | TD_SURROUNDING;
+#endif
     f.config.codec = 0;
     f.config.app_profiles = bytes("app_id,mode,encoding\n"
                                   "appA,,TCVN3\n"
                                   "appB,,VNI Windows\n");
     f.configure();
-    const TdFrame frameA{bytes("appA"), {}, 0, 0, TD_FOCUS};
-    const TdFrame frameB{bytes("appB"), {}, 0, 0, TD_FOCUS};
-    const TdFrame frameOther{bytes("other"), {}, 0, 0, TD_FOCUS};
+    const TdFrame frameA{bytes("appA"), {}, 0, 0, codecFlags};
+    const TdFrame frameB{bytes("appB"), {}, 0, 0, codecFlags};
+    const TdFrame frameOther{bytes("other"), {}, 0, 0, codecFlags};
     CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_TCVN3);
     CHECK(td_codec(f.engine.get(), &frameB) == TD_CODEC_VNI_WINDOWS);
     CHECK(td_codec(f.engine.get(), &frameOther) == TD_CODEC_UNICODE);
-    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS, 0, "appA")) == "a");
-    CHECK(committed(f.key('s', {}, 0, 0, TD_FOCUS, 0, "appA")) == "\xC2\xB8");
-    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS, 0, "appB")) == "a");
-    CHECK(committed(f.key('s', {}, 0, 0, TD_FOCUS, 0, "appB")) == "\xC3\xB9");
+    CHECK(committed(f.key('a', {}, 0, 0, codecFlags, 0, "appA")) == "a");
+    CHECK(committed(f.key('s', "a", 1, 1, codecFlags, 0, "appA")) == "\xC2\xB8");
+    CHECK(committed(f.key('a', {}, 0, 0, codecFlags, 0, "appB")) == "a");
+    CHECK(committed(f.key('s', "a", 1, 1, codecFlags, 0, "appB")) == "\xC3\xB9");
     // Changing the profile changes the codec used by the same app.
     f.config.app_profiles = bytes("app_id,mode,encoding\n"
                                   "appA,,VISCII\n"
                                   "appB,,VNI Windows\n");
     f.configure();
     CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_VISCII);
-    CHECK(committed(f.key('a', {}, 0, 0, TD_FOCUS, 0, "appA")) == "a");
-    CHECK(committed(f.key('s', {}, 0, 0, TD_FOCUS, 0, "appA")) == "\xC3\xA1");
+    CHECK(committed(f.key('a', {}, 0, 0, codecFlags, 0, "appA")) == "a");
+    CHECK(committed(f.key('s', "a", 1, 1, codecFlags, 0, "appA")) == "\xC3\xA1");
     CHECK(td_choose_codec(f.engine.get(), &frameA, TD_CODEC_TCVN3));
     CHECK(td_codec(f.engine.get(), &frameA) == TD_CODEC_TCVN3);
     CHECK(td_choose_codec(f.engine.get(), &frameA, static_cast<uint8_t>(td::codecNames.size())));
