@@ -120,6 +120,32 @@ void settlePreedit() {
     CHECK(committed(f.key(TD_SETTLE)).empty());
 }
 
+void passthroughEchoGate() {
+#if TD_WITH_EBPF
+    constexpr auto flags = TD_FOCUS | TD_PREEDIT | TD_SURROUNDING | TD_SERIAL_ECHO;
+    Fixture f;
+    f.config.mode = 2;
+    f.configure();
+    const TdFrame before{bytes("editor"), bytes(""), 0, 0, flags, 1};
+    TdPlan literal{};
+    CHECK(td_step_bridge(f.engine.get(), f.context.get(), &before, 'o', &literal));
+    CHECK(literal.from_ebpf && literal.consume && literal.commit_len == 1 &&
+          literal.commit[0] == 'o' && literal.erase == 0);
+    CHECK(td_arm_literal_echo(f.context.get(), &before, 'o'));
+    // A key arriving before the app snapshot contains the passed-through
+    // literal must wait instead of planning an edit against stale text.
+    TdPlan stale{};
+    CHECK(td_step_bridge(f.engine.get(), f.context.get(), &before, 'f', &stale));
+    CHECK(stale.wait_snapshot && !stale.consume && !stale.erase && stale.commit_len == 0);
+    // Once the surrounding snapshot confirms the literal, the transform
+    // plans against the real app text.
+    const TdFrame after{bytes("editor"), bytes("o"), 1, 1, flags, 2};
+    TdPlan fresh{};
+    CHECK(td_step_bridge(f.engine.get(), f.context.get(), &after, 'f', &fresh));
+    CHECK(fresh.from_ebpf && fresh.consume && fresh.erase == 1 && committed(fresh) == "ò");
+#endif
+}
+
 void escapedRestoreBaseline() {
     Fixture f;
     f.config.spell = BRONZECORE_RELAXED;
@@ -1395,6 +1421,7 @@ int main(int argc, char** argv) {
     preeditOrder();
     mixedTelex();
     settlePreedit();
+    passthroughEchoGate();
     escapedRestoreBaseline();
     singleLettersAndPrefixes();
     telexPresets();

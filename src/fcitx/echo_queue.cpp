@@ -5,6 +5,8 @@
  */
 #include "addon.hpp"
 #include "log.hpp"
+#include "policy/snapshot.hpp"
+#include "policy/state.hpp"
 #include <algorithm>
 #include <fcitx-utils/key.h>
 #include <fcitx/inputcontext.h>
@@ -59,9 +61,13 @@ void Addon::settleHeldLiteral(InputContext& ic, Context& s) {
     const bool completion =
         s.completionWaitApp && mayUseHeld(ic, s) && *s.completionWaitApp == copy(current.app);
 #if TD_WITH_EBPF
+    const bool directWaiting = s.policy && s.policy->lane && td::isDirect(*s.policy->lane) &&
+        td_echo_state(engine_.get(), s.policy.get(), &current) == TdEchoState::Waiting;
     const bool ebpf =
-        s.ebpfRequestId != 0 || std::any_of(s.heldKeys.begin(), s.heldKeys.end(),
-                                            [](const HeldKey& key) { return key.awaitingEbpf; });
+        s.ebpfRequestId != 0 ||
+        std::any_of(s.heldKeys.begin(), s.heldKeys.end(),
+                    [](const HeldKey& key) { return key.awaitingEbpf; }) ||
+        directWaiting;
 #endif
     const bool same = mayUseHeld(ic, s) && td_echo_state(engine_.get(), s.policy.get(), &current) !=
                                                TdEchoState::Conflict;
@@ -194,7 +200,8 @@ void Addon::drainKeys(InputContext& ic, Context& s, bool explicitEcho) {
             s.completionWaitApp.reset();
         bool wait = false;
         const auto key = s.heldKeys.front();
-        const auto consumed = deliver(ic, s, key.token, &wait, explicitEcho, key.raw, key.time);
+        const auto consumed =
+            deliver(ic, s, key.token, &wait, explicitEcho, key.raw, key.time, false, false);
         if (wait) {
             if (progress) {
                 armEchoTimeout(ic, s);

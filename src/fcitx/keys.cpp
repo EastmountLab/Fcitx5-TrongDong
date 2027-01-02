@@ -234,7 +234,7 @@ void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
         }
     }
     if (ordered && !s.heldKeys.empty()) {
-        enqueue(ic, s, {k, e.rawKey(), e.time()});
+        enqueue(ic, s, {k, e.rawKey(), e.time(), requestedMode(&ic) == Mode::Ebpf});
         if (!s.echoDispatch || !s.echoDispatch->isEnabled() || ic.frontendName() != "wayland_v2") {
             drainKeys(ic, s);
         }
@@ -244,7 +244,7 @@ void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
         if (deliver(ic, s, k, &wait, false, e.rawKey(), e.time())) {
             e.filterAndAccept();
         } else if (wait) {
-            enqueue(ic, s, {k, e.rawKey(), e.time()});
+            enqueue(ic, s, {k, e.rawKey(), e.time(), requestedMode(&ic) == Mode::Ebpf});
             e.filterAndAccept();
         }
     }

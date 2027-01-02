@@ -114,10 +114,32 @@ TdEchoState td_echo_state(const TdEngine* e, const TdContext* c, const TdFrame* 
                          (snap ? c->matchesEarlierEcho(*snap) : !(f->flags & TD_SURROUNDING));
     return earlier ? TdEchoState::Waiting : TdEchoState::Conflict;
 }
+int td_arm_literal_echo(TdContext* c, const TdFrame* f, uint32_t token) {
+    if (!c || !f || token < 32U || token > 126U || !c->lane || !td::isDirect(*c->lane))
+        return 0;
+    const auto snap = td::snapshot(*f);
+    if (!snap)
+        return 0;
+    const auto at = snap->byteCursor;
+    if (at > snap->text.size())
+        return 0;
+    std::string expected(snap->text);
+    expected.insert(at, 1, static_cast<char>(token));
+    const auto left = std::string_view(expected).substr(0, at + 1);
+    if (!left.ends_with(c->owned))
+        return 0;
+    c->expected = std::move(expected);
+    c->cursor = snap->cursor + 1;
+    c->echo = TdContext::Echo{at, at + 1, snap->text.size() - at, snap->cursor,
+                              snap->revision, {}};
+    return 1;
+}
 bool td_defer_pending_reset(const TdEngine* e, const TdContext* c, const TdFrame* f) {
     // A reset between delete and commit echoes is not permission to replace.
-    return c && c->echo && (!c->lane || c->lane == td::Lane::Surrounding) &&
-           td_echo_state(e, c, f) == TdEchoState::Waiting;
+    const bool laneWaits = c && c->echo &&
+        (!c->lane || c->lane == td::Lane::Surrounding ||
+         (td::isDirect(*c->lane) && td_echo_state(e, c, f) == TdEchoState::Waiting));
+    return laneWaits && td_echo_state(e, c, f) == TdEchoState::Waiting;
 }
 void td_observe(const TdEngine*, TdContext* c, const TdFrame* f) {
     if (!c || !f)

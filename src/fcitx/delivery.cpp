@@ -21,17 +21,19 @@ namespace td::frontend {
 using namespace fcitx;
 
 bool Addon::deliver(InputContext& ic, Context& s, uint32_t k, bool* wait, bool explicitEcho,
-                    std::optional<Key> raw, int time, bool fallbackOnly) {
+                    std::optional<Key> raw, int time, bool fallbackOnly, bool allowPassthrough) {
     const HeldKey key{k, raw, time};
     bool retryFallback = false;
-    const bool handled = deliverOnce(ic, s, key, wait, explicitEcho, fallbackOnly, retryFallback);
+    const bool handled =
+        deliverOnce(ic, s, key, wait, explicitEcho, fallbackOnly, retryFallback, allowPassthrough);
     if (retryFallback && !fallbackOnly && canEdit(ic, s))
-        return deliverOnce(ic, s, key, wait, explicitEcho, true, retryFallback);
+        return deliverOnce(ic, s, key, wait, explicitEcho, true, retryFallback, false);
     return handled;
 }
 
 bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, bool explicitEcho,
-                        [[maybe_unused]] bool fallbackOnly, bool& retryFallback) {
+                        [[maybe_unused]] bool fallbackOnly, bool& retryFallback,
+                        bool allowPassthrough) {
     retryFallback = false;
     if (s.applying) {
         return false;
@@ -82,19 +84,34 @@ bool Addon::deliverOnce(InputContext& ic, Context& s, HeldKey key, bool* wait, b
         return false;
     }
 #if TD_WITH_EBPF
+    // Queued keys were already accepted from the frontend; deliver them
+    // through the daemon FIFO rather than passing them back through a
+    // different channel. Convert an unchanged delimiter plan into a literal
+    // commit for that lane.
+    if (!allowPassthrough && p.from_ebpf && key.token >= 32 && key.token <= 126 &&
+        !p.consume && !p.erase && !p.erase_after && !p.commit_len && !p.preedit_len &&
+        !p.surrounding_edit && requestedMode(&ic) == Mode::Ebpf) {
+        p.commit[0] = static_cast<char>(key.token);
+        p.commit_len = 1;
+        p.consume = 1;
+    }
     // Ownership-first eBPF lane: an identity literal (the key inserts exactly
     // the character the physical key already produces, with no erase/edit)
     // needs no forged event. Do not accept the key so the compositor delivers
-    // the user's physical key exactly once. This removes the Chromium
-    // first-key double-apply race (fresh composer/focus/clear) without a
-    // preedit fallback or per-app rejection. Policy state already advanced,
-    // so the next key plans its transform from the owned literal.
-    if (p.from_ebpf && ic.frontendName() == "ibus" && origin == Lane::Ebpf &&
-        requestedMode(&ic) == Mode::Ebpf && !fallbackOnly && !p.surrounding_edit && !p.erase &&
-        !p.erase_after &&
-        !p.replace_selection && !p.preedit_len && !p.wait_snapshot && p.commit_len == 1 &&
-        key.token >= 32 && key.token <= 126 &&
-        static_cast<unsigned char>(p.commit[0]) == key.token) {
+    // the user's physical key exactly once, but arm a policy echo barrier:
+    // until the app snapshot contains that literal, subsequent keys wait
+    // instead of erasing/inserting against stale surrounding text.
+    if (allowPassthrough && p.from_ebpf && ic.frontendName() == "ibus" &&
+        origin == Lane::Ebpf && requestedMode(&ic) == Mode::Ebpf && !fallbackOnly &&
+        s.ebpfRequestId == 0 && s.heldKeys.empty() && !s.applying && !p.surrounding_edit &&
+        !p.erase && !p.erase_after && !p.replace_selection && !p.preedit_len &&
+        !p.wait_snapshot && p.commit_len == 1 && key.token >= 32 && key.token <= 126 &&
+        static_cast<unsigned char>(p.commit[0]) == key.token &&
+        td_arm_literal_echo(s.policy.get(), &f, key.token)) {
+        s.ebpfLastInjectionNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
         return false;
     }
 #endif

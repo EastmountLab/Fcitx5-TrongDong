@@ -89,6 +89,10 @@ TdContext* td_context_clone(const TdContext*);
 void td_context_restore(TdContext*, const TdContext*);
 enum class TdEchoState { Ready, Waiting, Conflict };
 TdEchoState td_echo_state(const TdEngine*, const TdContext*, const TdFrame*);
+// Arm an insertion-only echo after a physical pass-through literal. Until the
+// surrounding snapshot confirms it, ordered keys wait instead of planning
+// edits against app text that does not contain the literal yet.
+int td_arm_literal_echo(TdContext*, const TdFrame*, uint32_t token);
 bool td_defer_pending_reset(const TdEngine*, const TdContext*, const TdFrame*);
 uint8_t td_mode(const TdEngine*, const TdContext*, const TdFrame*);
 uint8_t td_lane(const TdEngine*, const TdContext*, const TdFrame*);
