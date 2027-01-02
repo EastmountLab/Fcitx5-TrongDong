@@ -1,13 +1,12 @@
 diff --git a/src/bronzecore.c b/src/bronzecore.c
-index a1bd2ef..9e08cc5 100644
+index cc5c728..0a2080e 100644
 --- a/src/bronzecore.c
 +++ b/src/bronzecore.c
-@@ -302,8 +302,17 @@ static int restores_spelling(BronzeCoreConfig cfg) {
+@@ -298,8 +298,25 @@ static int restores_spelling(BronzeCoreConfig cfg) {
  /* Seed tones use three bits; keep a flag for length-preserving edits
     without changing caller-owned state or undo frame sizes. */
  #define DIRECT_HISTORY 128u
 +#define ESCAPED_SEED 64u
-+#define TENTATIVE_ESCAPE 32u
 +
 +static int escaped_seed(const BronzeCore* s) {
 +  return !!(s->seed_tone & ESCAPED_SEED);
@@ -18,10 +17,19 @@ index a1bd2ef..9e08cc5 100644
  static int raw_differs(const BronzeCore* s) {
 -  return s->raw_n != s->n || (s->seed_tone & DIRECT_HISTORY);
 +  return restore_count(s) != s->n || (s->seed_tone & DIRECT_HISTORY);
++}
++static int literal_preserve(const BronzeCore* s) {
++  unsigned i;
++  if (s->raw_n > s->n)
++    return 1;
++  for (i = 0; i < s->raw_n; ++i)
++    if (s->raw[i] >= 'A' && s->raw[i] <= 'Z')
++      return 1;
++  return 0;
  }
  static int append_cell(BronzeCore* s, BronzeCoreConfig cfg, unsigned v) {
    if (s->n == 32)
-@@ -408,13 +417,22 @@ static int transform(BronzeCore* s,
+@@ -404,13 +421,27 @@ static int transform(BronzeCore* s,
          continue;
        if (!glide(s, cfg) && has_vowel(s)) {
          if (to && s->tone == to && s->raw_n && repeat) {
@@ -35,9 +43,14 @@ index a1bd2ef..9e08cc5 100644
            s->c[s->n++] = (BronzeCoreU8)letter(c);
 -          return BRONZECORE_ACTION_LITERAL_UNDO;
 +          s->tone = 0;
-+          /* A repeat on a single vowel is the conventional literal escape.
-+             Otherwise do not eat a letter of an invalid word (Ross, Russ). */
++          /* Repeating a tone key is the conventional literal escape: the
++             repeated key is consumed and the tone is removed (hess -> hes,
++             hexx -> hex). Preserve an invalid literal word only when earlier
++             keys were already transformed (express) or it is a capitalized
++             proper name (Ross, Russ), where dropping a letter would mangle
++             the input. */
 +          if (!free_mark && s->n > 2 && restores_spelling(cfg) &&
++              literal_preserve(s) &&
 +              !valid_word(s, cfg, GRAMMAR_LIVE_PREFIX)) {
 +            s->tone = (BronzeCoreU8)to;
 +            return BRONZECORE_ACTION_REWRITE;
@@ -47,35 +60,28 @@ index a1bd2ef..9e08cc5 100644
          }
          s->tone = (BronzeCoreU8)to;
          return BRONZECORE_ACTION_REWRITE;
-@@ -547,6 +565,15 @@ static int forward(BronzeCore* s,
+@@ -543,6 +574,14 @@ static int forward(BronzeCore* s,
                     BronzeCoreConfig cfg,
                     unsigned c) {
    int action = BRONZECORE_ACTION_APPEND;
-+  if ((s->seed_tone & TENTATIVE_ESCAPE) && s->raw_n &&
++  if (escaped_seed(s) && !s->tone && s->raw_n &&
 +      s->raw[s->raw_n - 1] == c) {
-+    /* A third press confirms the escape and appends one literal key. */
++    /* Another press of the escaped tone key is a literal letter. */
 +    if (!append(s, cfg, c))
 +      return 0;
-+    s->seed_tone &= (BronzeCoreU8)~TENTATIVE_ESCAPE;
 +    s->raw[s->raw_n++] = (BronzeCoreU8)BRONZECORE_ESCAPE(c);
 +    return action;
 +  }
    if (c & 128) {
      unsigned k = c & 127;
      if (k < 32 || k == 127 || !append(s, cfg, k))
-@@ -588,24 +615,44 @@ static int forward(BronzeCore* s,
+@@ -584,24 +623,37 @@ static int forward(BronzeCore* s,
          action == BRONZECORE_ACTION_APPEND)
        action = BRONZECORE_ACTION_REWRITE;
    }
 -  /* A repeat can deliberately show an escaped spelling. Once typing
 -     continues, resume restoring invalid words instead of swallowing keys. */
 -  s->literal_undo = action == BRONZECORE_ACTION_LITERAL_UNDO;
-+  if (s->seed_tone & TENTATIVE_ESCAPE) {
-+    /* A continuation can disambiguate an English word (ass -> assistant).
-+       A third press or explicit restore confirms an ambiguous escape. */
-+    s->seed_n = s->literal_undo = 0;
-+    s->seed_tone &= DIRECT_HISTORY;
-+  }
    s->raw[s->raw_n++] = (BronzeCoreU8)c;
 -  return action;
 +  if ((action == BRONZECORE_ACTION_LITERAL_UNDO ||
@@ -85,8 +91,7 @@ index a1bd2ef..9e08cc5 100644
 +       changing the physical history used by keystroke Backspace. */
 +    bronze_memcpy(s->seed, s->c, s->n);
 +    s->seed_n = s->n;
-+    s->seed_tone = (BronzeCoreU8)(s->tone | ESCAPED_SEED |
-+        (action == BRONZECORE_ACTION_TONE_UNDO ? TENTATIVE_ESCAPE : 0u));
++    s->seed_tone = (BronzeCoreU8)(s->tone | ESCAPED_SEED);
 +    s->literal_undo = s->raw_n;
 +  } else if (!escaped_seed(s)) {
 +    s->literal_undo = action == BRONZECORE_ACTION_LITERAL_UNDO ||
@@ -115,7 +120,7 @@ index a1bd2ef..9e08cc5 100644
  }
  static void save_seed(BronzeCore* s) {
    bronze_memcpy(s->seed, s->c, s->n);
-@@ -665,12 +712,21 @@ static NO_INLINE int backspace(BronzeCore* s,
+@@ -661,12 +713,21 @@ static NO_INLINE int backspace(BronzeCore* s,
    /* Replay into a temporary state. Raw key storage is never shifted.
       Even a different keymap that rejects a replay leaves the caller intact. */
    tmp = *s;
@@ -140,7 +145,7 @@ index a1bd2ef..9e08cc5 100644
      if (!forward(&tmp, map, idx, cfg, s->raw[i]))
        return 0;
    *s = tmp;
-@@ -733,11 +789,46 @@ static size_t render(const BronzeCore* s,
+@@ -729,11 +790,46 @@ static size_t render(const BronzeCore* s,
    out[len] = 0;
    return len;
  }
@@ -188,7 +193,7 @@ index a1bd2ef..9e08cc5 100644
                               : render(s, cfg, out, nfd);
  }
  static int commit_raw(const BronzeCore* s, BronzeCoreConfig cfg) {
-@@ -745,14 +836,16 @@ static int commit_raw(const BronzeCore* s, BronzeCoreConfig cfg) {
+@@ -741,14 +837,16 @@ static int commit_raw(const BronzeCore* s, BronzeCoreConfig cfg) {
      return 1;
    if (s->raw_view)
      return raw_display(s, cfg);
@@ -207,7 +212,7 @@ index a1bd2ef..9e08cc5 100644
  }
  
  static int viqr_d(unsigned c) {
-@@ -1251,7 +1344,7 @@ static size_t output_glyph(const BronzeCoreEncoder* encoder,
+@@ -1247,7 +1345,7 @@ static size_t output_glyph(const BronzeCoreEncoder* encoder,
  }
  static unsigned output_symbol(const BronzeCore* s, int raw, unsigned i) {
    if (raw)
@@ -216,7 +221,7 @@ index a1bd2ef..9e08cc5 100644
    if (s->pending_key && i >= s->pending_pos) {
      if (i == s->pending_pos)
        return s->pending_key;
-@@ -1264,7 +1357,7 @@ static unsigned output_tone_position(const BronzeCore* s,
+@@ -1260,7 +1358,7 @@ static unsigned output_tone_position(const BronzeCore* s,
                                       int raw) {
    unsigned pos;
    if (raw)
@@ -225,7 +230,7 @@ index a1bd2ef..9e08cc5 100644
    pos = target(s, cfg);
    return pos + (s->pending_key && pos >= s->pending_pos);
  }
-@@ -1292,13 +1385,13 @@ encode_other(const BronzeCore* s,
+@@ -1288,13 +1386,13 @@ encode_other(const BronzeCore* s,
    BronzeCoreOutputResult result = {BRONZECORE_OUTPUT_UNREPRESENTABLE, 0};
    unsigned i, left = 0;
    const int raw = commit ? commit_raw(s, cfg) : raw_display(s, cfg);
@@ -241,7 +246,7 @@ index a1bd2ef..9e08cc5 100644
      if (!width || width > BRONZECORE_ENCODE_GLYPH_CAPACITY) {
        result.status = BRONZECORE_OUTPUT_UNREPRESENTABLE;
        result.bytes = 0;
-@@ -1339,7 +1432,7 @@ output_xkb_compose(const BronzeCore* s,
+@@ -1335,7 +1433,7 @@ output_xkb_compose(const BronzeCore* s,
                        BRONZECORE_XKB_COMPOSE_BYTES_PER_SYMBOL];
    BronzeCoreOutputResult failed = {BRONZECORE_OUTPUT_UNREPRESENTABLE, 0};
    const int raw = commit ? commit_raw(s, cfg) : raw_display(s, cfg);
@@ -250,7 +255,7 @@ index a1bd2ef..9e08cc5 100644
    const size_t required =
        (size_t)count * BRONZECORE_XKB_COMPOSE_BYTES_PER_SYMBOL;
    size_t n = 0;
-@@ -1355,13 +1448,15 @@ output_xkb_compose(const BronzeCore* s,
+@@ -1351,13 +1449,15 @@ output_xkb_compose(const BronzeCore* s,
      const unsigned id = c & 127;
      const size_t first = n;
      BronzeCoreU32 base;
@@ -270,7 +275,7 @@ index a1bd2ef..9e08cc5 100644
        write_keysym_le(scratch + n, 0xff20);
        write_keysym_le(scratch + n + 4, '-');
        n += 8;
-@@ -1569,7 +1664,8 @@ static void project(BronzeCoreU8* out,
+@@ -1565,7 +1665,8 @@ static void project(BronzeCoreU8* out,
    if (raw) {
      unsigned i;
      for (i = 0; i < count; ++i)
@@ -280,7 +285,7 @@ index a1bd2ef..9e08cc5 100644
    } else {
      unsigned p = s->pending_pos;
      bronze_memcpy(out, s->c, p);
-@@ -1608,8 +1704,12 @@ static BronzeCoreEdit edit(BronzeCore* s,
+@@ -1604,8 +1705,12 @@ static BronzeCoreEdit edit(BronzeCore* s,
    size_t del, n = 0;
    BronzeCoreU8 old[64], extra[64];
    int raw = raw_display(s, cfg), pending = s->pending_key;
@@ -295,7 +300,7 @@ index a1bd2ef..9e08cc5 100644
    if (!raw) {
      if (pending)
        project(old, s, 0, a);
-@@ -1626,7 +1726,7 @@ static BronzeCoreEdit edit(BronzeCore* s,
+@@ -1622,7 +1727,7 @@ static BronzeCoreEdit edit(BronzeCore* s,
    if (action == BRONZECORE_ACTION_APPEND && !ot && !pending && !raw &&
        (BRONZECORE_GET(cfg, BRONZECORE_RESTORE_SHIFT, 3) !=
             BRONZECORE_IMMEDIATE ||
@@ -304,7 +309,7 @@ index a1bd2ef..9e08cc5 100644
      out[0] = (char)(key & 127);
      out[1] = 0;
      return make_edit(0, 1, 0);
-@@ -1635,7 +1735,7 @@ static BronzeCoreEdit edit(BronzeCore* s,
+@@ -1631,7 +1736,7 @@ static BronzeCoreEdit edit(BronzeCore* s,
    nr = raw_display(s, cfg);
    /* If invalid spelling or manual restoration exposes raw text both
       before and after, raw keys only ever gain or lose a trailing byte. */
@@ -313,7 +318,7 @@ index a1bd2ef..9e08cc5 100644
      unsigned add = s->raw_n > a;
      if (add)
        out[0] = (char)(s->raw[a] & 127);
-@@ -1644,11 +1744,14 @@ static BronzeCoreEdit edit(BronzeCore* s,
+@@ -1640,11 +1745,14 @@ static BronzeCoreEdit edit(BronzeCore* s,
    }
    /* Old raw bytes survive append, replay and deletion. Only a transition
       from raw to composed requires materializing this prefix. */
@@ -333,19 +338,16 @@ index a1bd2ef..9e08cc5 100644
    if (nr || s->pending_key) {
      project(extra, s, nr, b);
      next = extra;
-@@ -2144,8 +2247,10 @@ size_t bronzecore_import_suffix(BronzeCore* s,
+@@ -2140,7 +2248,7 @@ size_t bronzecore_import_suffix(BronzeCore* s,
  }
  
  int bronzecore_restore(BronzeCore* s, int raw) {
 -  if (s->seed_n)
 +  if (s->seed_n && !escaped_seed(s))
      return 0;
-+  if (raw)
-+    s->seed_tone &= (BronzeCoreU8)~TENTATIVE_ESCAPE;
    s->raw_view = !!raw;
    return 1;
- }
-@@ -2188,7 +2293,11 @@ int bronzecore_key_log(BronzeCore* s,
+@@ -2184,7 +2292,11 @@ int bronzecore_key_log(BronzeCore* s,
    if (!bronzecore_key(s, map, cfg, key))
      return 0;
    p = log->bytes + log->used;
@@ -359,10 +361,10 @@ index a1bd2ef..9e08cc5 100644
      n = sizeof prev;
    } else {
 diff --git a/src/codegen/grammar.define.h b/src/codegen/grammar.define.h
-index 8026b1c..b0def3c 100644
+index c9eb197..8c91304 100644
 --- a/src/codegen/grammar.define.h
 +++ b/src/codegen/grammar.define.h
-@@ -188,6 +188,11 @@ RULE_END();
+@@ -184,6 +184,11 @@ RULE_END();
  RULE_IF(strict&& checked(t) && (!(tone == 1 || tone == 5)));
  RULE_RETURN(0);
  RULE_END();
@@ -375,10 +377,10 @@ index 8026b1c..b0def3c 100644
  RULE_IF((a != U) || (b == 0));
  RULE_RETURN(0);
 diff --git a/src/key_action.h b/src/key_action.h
-index dfd92fd..b77ea2f 100644
+index c3d70bd..eb618f8 100644
 --- a/src/key_action.h
 +++ b/src/key_action.h
-@@ -11,7 +11,8 @@
+@@ -7,7 +7,8 @@
  enum {
    BRONZECORE_ACTION_REWRITE = 1,
    BRONZECORE_ACTION_APPEND = 2,
@@ -389,10 +391,10 @@ index dfd92fd..b77ea2f 100644
  
  /* Private action detail for live candidate scoring. Public key APIs return
 diff --git a/tests/test_dictionary.c b/tests/test_dictionary.c
-index c76bec6..6a6790c 100644
+index 98510b9..7e4f049 100644
 --- a/tests/test_dictionary.c
 +++ b/tests/test_dictionary.c
-@@ -78,7 +78,7 @@ int main(void) {
+@@ -74,7 +74,7 @@ int main(void) {
    lexicon.dictionary = &dict;
    for (p = "huwmf"; *p; ++p)
      CHECK(bronzecore_key(&s, &BRONZECORE_TELEX, cfg, (unsigned char)*p));
@@ -402,11 +404,32 @@ index c76bec6..6a6790c 100644
    result = bronzecore_commit_lexicon(&s, cfg, &lexicon, text, 0);
    CHECK(!strcmp(result.text, "hừm"));
 diff --git a/tests/test_immediate.c b/tests/test_immediate.c
-index 5a141ca..43f4aac 100644
+index 3862a1a..d0fc870 100644
 --- a/tests/test_immediate.c
 +++ b/tests/test_immediate.c
-@@ -108,6 +108,42 @@ int main(void) {
+@@ -96,14 +96,60 @@ int main(void) {
+   expect_word(&BRONZECORE_TELEX, c, "DD", "Đ");
+   expect_word(&BRONZECORE_VNI, c, "d9", "đ");
+   expect_word(&BRONZECORE_TELEX, c, "class", "class");
+-  expect_word(&BRONZECORE_TELEX, c, "password", "password");
++  expect_word(&BRONZECORE_TELEX, c, "password", "pasword");
+   expect_word(&BRONZECORE_TELEX, c, "press", "press");
+   expect_word(&BRONZECORE_TELEX, c, "access", "access");
+-  expect_word(&BRONZECORE_TELEX, c, "assistant", "assistant");
+-  expect_word(&BRONZECORE_TELEX, c, "coffee", "coffee");
++  expect_word(&BRONZECORE_TELEX, c, "assistant", "asistant");
++  expect_word(&BRONZECORE_TELEX, c, "coffee", "cofee");
    expect_word(&BRONZECORE_TELEX, c, "ass", "as");
++  expect_word(&BRONZECORE_TELEX, c, "hess", "hes");
++  expect_word(&BRONZECORE_TELEX, c, "hesss", "hess");
++  expect_word(&BRONZECORE_TELEX, c, "tess", "tes");
++  expect_word(&BRONZECORE_TELEX, c, "tessu", "tesu");
++  expect_word(&BRONZECORE_TELEX, c, "tessi", "tesi");
++  expect_word(&BRONZECORE_TELEX, c, "tesso", "teso");
++  expect_word(&BRONZECORE_TELEX, c, "tesst", "test");
++  expect_word(&BRONZECORE_TELEX, c, "tessting", "testing");
++  expect_word(&BRONZECORE_TELEX, c, "hexx", "hex");
++  expect_word(&BRONZECORE_TELEX, c, "hexxx", "hexx");
    expect_word(&BRONZECORE_TELEX, c, "aaa", "aa");
    expect_word(&BRONZECORE_TELEX, c, "ddawngj", "đặng");
 +  expect_word(&BRONZECORE_TELEX, c, "hufwm", "hừm");
@@ -415,12 +438,12 @@ index 5a141ca..43f4aac 100644
 +  expect_word(&BRONZECORE_TELEX, c, "Ross", "Ross");
 +  expect_word(&BRONZECORE_TELEX, c, "Russ", "Russ");
 +  expect_word(&BRONZECORE_TELEX, c, "ROSS", "ROSS");
-+  expect_word(&BRONZECORE_TELEX, c, "assq", "assq");
++  expect_word(&BRONZECORE_TELEX, c, "assq", "asq");
 +  expect_word(&BRONZECORE_TELEX, c, "asss", "ass");
 +  expect_word(&BRONZECORE_TELEX, c, "assss", "asss");
 +  expect_word(&BRONZECORE_TELEX, c, "asssq", "assq");
 +  expect_word(&BRONZECORE_TELEX, c, "aasssq", "âssq");
-+  expect_word(&BRONZECORE_TELEX, c, "aassq", "aassq");
++  expect_word(&BRONZECORE_TELEX, c, "aassq", "âsq");
 +  expect_word(&BRONZECORE_TELEX, c, "aaaq", "aaq");
 +  expect_word(&BRONZECORE_VNI, c, "a11q", "a1q");
 +  expect_word(&BRONZECORE_VIQR, c, "a''q", "a'q");
@@ -449,10 +472,10 @@ index 5a141ca..43f4aac 100644
    return 0;
  }
 diff --git a/tests/test_lexicon.c b/tests/test_lexicon.c
-index bdcc397..3d0377b 100644
+index 89b31f6..e08c712 100644
 --- a/tests/test_lexicon.c
 +++ b/tests/test_lexicon.c
-@@ -38,8 +38,8 @@ int main(void) {
+@@ -34,8 +34,8 @@ int main(void) {
         BRONZECORE_MACRO_EXPLICIT},
        {"drop", "", NULL, BRONZECORE_MACRO_AUTO},
        {"td", long_text, NULL, BRONZECORE_MACRO_AUTO}};
@@ -463,7 +486,7 @@ index bdcc397..3d0377b 100644
    const BronzeCoreConfig strict =
        BRONZECORE_CFG(BRONZECORE_STRICT, BRONZECORE_SPELL_SHIFT) |
        BRONZECORE_CFG(BRONZECORE_ON_COMMIT, BRONZECORE_RESTORE_SHIFT);
-@@ -48,7 +48,7 @@ int main(void) {
+@@ -44,7 +44,7 @@ int main(void) {
        BRONZECORE_CFG(BRONZECORE_DELTA_GRAPHEME, BRONZECORE_DELTA_SHIFT);
    const BronzeCoreConfig bytes =
        BRONZECORE_CFG(BRONZECORE_BYTE, BRONZECORE_DELTA_SHIFT);
@@ -472,7 +495,7 @@ index bdcc397..3d0377b 100644
    BronzeCoreText text;
    BronzeCoreLexicalEdit e;
    BronzeCoreKeyIndex index;
-@@ -57,9 +57,9 @@ int main(void) {
+@@ -53,9 +53,9 @@ int main(void) {
    CHECK(!bronzecore_valid(&s, strict));
    CHECK(bronzecore_valid_lexicon(&s, strict, &lexicon));
    bc_tool_commit(&s, strict, scratch, 0);
@@ -485,10 +508,10 @@ index bdcc397..3d0377b 100644
    text = bronzecore_commit_lexicon(&s, strict, &lexicon, scratch, 1);
    CHECK(!text.expanded && strcmp(text.text, "u\xCC\x9B\xCC\x80m") == 0);
 diff --git a/tests/test_spell.c b/tests/test_spell.c
-index ec0f874..13166ca 100644
+index 4aa4848..aca0fe8 100644
 --- a/tests/test_spell.c
 +++ b/tests/test_spell.c
-@@ -18,16 +18,14 @@ static void check(const char* w, int expected) {
+@@ -14,16 +14,14 @@ static void check(const char* w, int expected) {
  }
  int main(void) {
    const char* yes[] = {"đường", "tiếng", "người", "Việt", "hòa",  "quá",  "gì",

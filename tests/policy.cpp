@@ -120,6 +120,39 @@ void settlePreedit() {
     CHECK(committed(f.key(TD_SETTLE)).empty());
 }
 
+void toneRepeatEscape() {
+    for (const uint8_t restore : {BRONZECORE_ON_COMMIT, BRONZECORE_IMMEDIATE}) {
+        for (const bool segmented : {false, true}) {
+            Fixture f;
+            f.config.spell = BRONZECORE_RELAXED;
+            f.config.restore = restore;
+            f.config.auto_segment = segmented;
+            f.configure();
+            // Repeating a tone key escapes the mark and consumes one key.
+            CHECK(f.feed("ess ") == "es ");
+            CHECK(f.feed("hess ") == "hes ");
+            CHECK(f.feed("hesss ") == "hess ");
+            CHECK(f.feed("tess ") == "tes ");
+            CHECK(f.feed("tessu ") == "tesu ");
+            CHECK(f.feed("tessi ") == "tesi ");
+            CHECK(f.feed("tesso ") == "teso ");
+            CHECK(f.feed("tesst ") == "test ");
+            CHECK(f.feed("tessting ") == "testing ");
+            CHECK(f.feed("hesst ") == "hest ");
+            CHECK(f.feed("ex ") == "ẽ ");
+            CHECK(f.feed("hexx ") == "hex ");
+            CHECK(f.feed("hexxx ") == "hexx ");
+            if (!segmented) {
+                // English words with prior transformations and capitalized
+                // names still restore their literal spelling.
+                CHECK(f.feed("buzz express ") == "buzz express ");
+                CHECK(f.feed("class press access ") == "class press access ");
+                CHECK(f.feed("Ross Russ ") == "Ross Russ ");
+            }
+        }
+    }
+}
+
 void escapedRestoreBaseline() {
     Fixture f;
     f.config.spell = BRONZECORE_RELAXED;
@@ -132,7 +165,7 @@ void escapedRestoreBaseline() {
     CHECK(f.feed("aass").empty());
     CHECK(committed(f.key(TD_RAW)) == "âs");
     td_context_reset(f.context.get());
-    CHECK(f.feed("assistant ") == "assistant ");
+    CHECK(f.feed("assistant ") == "asistant ");
     CHECK(f.feed("asss ") == "ass ");
     CHECK(f.feed("asssq ") == "assq ");
     CHECK(f.feed("aasss").empty());
@@ -1346,6 +1379,7 @@ int main(int argc, char** argv) {
     preeditOrder();
     mixedTelex();
     settlePreedit();
+    toneRepeatEscape();
     escapedRestoreBaseline();
     singleLettersAndPrefixes();
     telexPresets();
