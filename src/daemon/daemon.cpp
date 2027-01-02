@@ -331,7 +331,17 @@ int main(int argc, char** argv) {
             if (rejection) {
                 TD_WARN("ebpf: edit rejected before enqueue (id=" << id << ", reason=" << rejection
                                                                   << ")");
-                publishCompletion(region, bestIndex, id, seq, generation, -EAGAIN, 0);
+                // Distinguish transient focus-target failures from a stale
+                // slot so the addon retries eBPF after a short pause instead
+                // of forcing its fallback lane for the whole focus epoch.
+                const bool transient =
+                    std::strcmp(rejection, "wayland-target-unverified") == 0 ||
+                    std::strcmp(rejection, "x11-target-unverified") == 0 ||
+                    std::strcmp(rejection, "x11-focus-unavailable") == 0 ||
+                    std::strcmp(rejection, "x11-connection-unavailable") == 0 ||
+                    std::strcmp(rejection, "focus-generation-changed-during-capture") == 0;
+                publishCompletion(region, bestIndex, id, seq, generation,
+                                  transient ? -ENOTCONN : -EAGAIN, 0);
             }
         }
 

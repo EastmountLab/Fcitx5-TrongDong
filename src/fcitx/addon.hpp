@@ -93,16 +93,17 @@ class Addon final : public fcitx::InputMethodEngineV2 {
     void clear(InputContext& ic, Context& s);
     bool deliver(InputContext& ic, Context& s, uint32_t k, bool* wait = nullptr,
                  bool explicitEcho = false, std::optional<fcitx::Key> raw = {}, int time = 0,
-                 bool fallbackOnly = false);
+                 bool fallbackOnly = false, bool allowPassthrough = true);
     bool deliverOnce(InputContext&, Context&, HeldKey, bool* wait, bool explicitEcho,
-                     bool fallbackOnly, bool& retryFallback);
+                     bool fallbackOnly, bool& retryFallback, bool allowPassthrough = true);
     bool applyPreedit(InputContext&, Context&, const TdPlan&);
     bool applySurrounding(InputContext&, Context&, const TdFrame&, const TdPlan&,
                           bool explicitEcho);
     bool commitFcitx(InputContext&, Context&, const TdPlan&, bool clearPreedit, bool withCursor);
     bool finishFcitxPlan(InputContext&, Context&, const TdPlan&, bool changed);
 #if TD_WITH_EBPF
-    std::optional<bool> applyEbpf(InputContext&, Context&, const TdPlan&, HeldKey key);
+    std::optional<bool> applyEbpf(InputContext&, Context&, const TdPlan&, HeldKey key,
+                                  const TdContext* checkpoint);
     void cancelEbpf(Context&);
     void syncEbpf();
     void updateEbpfPolicy();

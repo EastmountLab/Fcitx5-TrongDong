@@ -286,6 +286,16 @@ static int checkFallback(Instance& instance, Run& r, bool ambiguous, bool busy, 
                     key(Key(FcitxKey_a), 20);
                     key(Key(FcitxKey_s), 21);
                     CHECK(client.preedit() == "á" && client.forwarded.empty());
+                    key(Key(FcitxKey_space), 22);
+                    CHECK(client.text == "á " && client.preedit().empty());
+                    // Doubled Telex keys must survive the fallback replay:
+                    // every key above was rejected before send and replayed
+                    // through Preedit, so oo still has to become ô.
+                    key(Key(FcitxKey_o), 23);
+                    key(Key(FcitxKey_o), 24);
+                    CHECK(client.preedit() == "ô");
+                    key(Key(FcitxKey_space), 25);
+                    CHECK(client.text == "á ô " && client.preedit().empty());
                     CHECK(state->ebpfRequestId == 0 && state->heldKeys.empty());
                     sent = true;
                     instance.eventLoop().exit();

@@ -52,6 +52,34 @@ SnapshotStatus refreshSnapshot(const TdEngine& e, TdContext& c, const TdFrame& f
     }
     return SnapshotStatus::Ready;
 }
+#if TD_WITH_DIRECT
+// A fallback replay re-steps a key whose direct-lane plan was rejected
+// before anything was sent, so the pre-key context is still exact. When the
+// snapshot proves the context's owned text is exactly what earlier
+// direct-lane keys injected into the app, re-anchor on it as Surrounding
+// instead of clearing: Surrounding can erase/replace that injected text,
+// while clearing restarts the syllable and loses the first key of a
+// repeated-key transform (oo/dd/aa stay literal; a third press then pairs
+// with the replayed second and yields "oô"). This applies even when the
+// configured fallback is Preedit — Preedit cannot reconcile already-
+// injected text — and the Surrounding lane then sticks only until the
+// syllable boundary resets ownership. Passthrough stays untouched.
+// Returns false when the caller must clear as before: genuine daemon loss,
+// no snapshot, or owned text that the snapshot cannot verify.
+bool migrateDirectContext(const TdEngine& e, TdContext& c, const TdFrame& f) {
+    if (!(f.flags & TD_FALLBACK_REPLAY) || e.requestedFallback(f) == 0)
+        return false;
+    const auto snap = snapshot(f);
+    if (!snap || c.owned.empty() ||
+        !std::string_view(snap->text).substr(0, snap->byteCursor).ends_with(c.owned))
+        return false;
+    c.expected = snap->text;
+    c.cursor = snap->cursor;
+    c.lane = Lane::Surrounding;
+    c.echo.reset();
+    return true;
+}
+#endif
 } // namespace
 
 void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPlan& plan) {
@@ -63,7 +91,8 @@ void step(const TdEngine& e, TdContext& c, const TdFrame& f, uint32_t key, TdPla
 #if TD_WITH_DIRECT
     c.graphemeErase = e.graphemeErase(f);
     // A composition from a lost session cannot be transferred to a fallback lane.
-    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane && isDirect(*c.lane))
+    if ((f.flags & TD_DAEMON_UNAVAILABLE) && c.lane && isDirect(*c.lane) &&
+        !migrateDirectContext(e, c, f))
         c.clear();
 #endif
     const auto snap = snapshot(f);

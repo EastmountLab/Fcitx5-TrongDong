@@ -234,9 +234,8 @@ void EbpfKeyboard::reportUnavailable(const char* component, int error, const cha
 uint64_t EbpfKeyboard::nextRequestId() { return nextId_.fetch_add(1, std::memory_order_relaxed); }
 
 const char* EbpfKeyboard::capture(Work& work) {
-    if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
-        if (!EbpfWaylandObserver::instance().focused(work.wl))
-            return "wayland-target-unverified";
+    const bool waylandSession = std::getenv("WAYLAND_DISPLAY") != nullptr;
+    if (waylandSession && EbpfWaylandObserver::instance().focused(work.wl)) {
         if (!isXwayland(work.wl.pid)) {
             if (work.expectedFocusGeneration != 0U &&
                 EbpfWaylandObserver::instance().focusGeneration() != work.expectedFocusGeneration)
@@ -247,14 +246,18 @@ const char* EbpfKeyboard::capture(Work& work) {
         // XWayland is only the Wayland-side relay; resolve the recipient
         // X11 connection and its application PID through AF_UNIX peer inodes.
     }
+    // Either this is an X11 session/XWayland target, or the Wayland observer
+    // has no verified focus target yet (missed enter on an existing client
+    // connection). In a mixed session the focused window may still be an X11
+    // client, so try the X11 path before rejecting as unverified.
     work.wayland = false;
     const std::unique_ptr<xcb_connection_t, decltype(&xcb_disconnect)> conn(
         xcb_connect(nullptr, nullptr), &xcb_disconnect);
     if (!conn || (xcb_connection_has_error(conn.get()) != 0))
-        return "x11-connection-unavailable";
+        return waylandSession ? "wayland-target-unverified" : "x11-connection-unavailable";
     FocusTarget target{};
     if (!targetForX11(conn.get(), target))
-        return "x11-focus-unavailable";
+        return waylandSession ? "wayland-target-unverified" : "x11-focus-unavailable";
     work.x11FocusWindow = target.window;
     xcb_window_t window = target.window;
     for (unsigned depth = 0; depth < 64 && window != XCB_WINDOW_NONE; ++depth) {
@@ -272,7 +275,7 @@ const char* EbpfKeyboard::capture(Work& work) {
             break;
         window = parent;
     }
-    return "x11-target-unverified";
+    return waylandSession ? "wayland-target-unverified" : "x11-target-unverified";
 }
 
 const char* EbpfKeyboard::emitAsync(uint64_t requestId, size_t count, std::u32string text,

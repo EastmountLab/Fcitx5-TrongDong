@@ -120,6 +120,32 @@ void settlePreedit() {
     CHECK(committed(f.key(TD_SETTLE)).empty());
 }
 
+void passthroughEchoGate() {
+#if TD_WITH_EBPF
+    constexpr auto flags = TD_FOCUS | TD_PREEDIT | TD_SURROUNDING | TD_SERIAL_ECHO;
+    Fixture f;
+    f.config.mode = 2;
+    f.configure();
+    const TdFrame before{bytes("editor"), bytes(""), 0, 0, flags, 1};
+    TdPlan literal{};
+    CHECK(td_step_bridge(f.engine.get(), f.context.get(), &before, 'o', &literal));
+    CHECK(literal.from_ebpf && literal.consume && literal.commit_len == 1 &&
+          literal.commit[0] == 'o' && literal.erase == 0);
+    CHECK(td_arm_literal_echo(f.context.get(), &before, 'o'));
+    // A key arriving before the app snapshot contains the passed-through
+    // literal must wait instead of planning an edit against stale text.
+    TdPlan stale{};
+    CHECK(td_step_bridge(f.engine.get(), f.context.get(), &before, 'f', &stale));
+    CHECK(stale.wait_snapshot && !stale.consume && !stale.erase && stale.commit_len == 0);
+    // Once the surrounding snapshot confirms the literal, the transform
+    // plans against the real app text.
+    const TdFrame after{bytes("editor"), bytes("o"), 1, 1, flags, 2};
+    TdPlan fresh{};
+    CHECK(td_step_bridge(f.engine.get(), f.context.get(), &after, 'f', &fresh));
+    CHECK(fresh.from_ebpf && fresh.consume && fresh.erase == 1 && committed(fresh) == "ò");
+#endif
+}
+
 void escapedRestoreBaseline() {
     Fixture f;
     f.config.spell = BRONZECORE_RELAXED;
@@ -1158,6 +1184,55 @@ void ebpfLiteralBoundaries() {
         CHECK(macro.consume && macro.erase && committed(macro) == "Xin chào ");
     }
 }
+void fallbackReplayDoubledKeys() {
+    // A direct-lane plan rejected before send is replayed through the
+    // fallback lane. The replay must step the key once from the pre-plan
+    // context: feeding it twice reads as repeat-to-undo (oo/dd/aa stay
+    // literal), and clearing the direct context loses the syllable's
+    // first key.
+    // Configured fallback stays Preedit (the Fixture default): the replay
+    // must still reconcile through Surrounding when the snapshot verifies
+    // the already-injected first key, or oo/dd/aa restart and stay literal.
+    for (const auto& [first, doubled] : {std::pair{"o"sv, "ô"sv}, {"d"sv, "đ"sv}, {"a"sv, "â"sv}}) {
+        Fixture f;
+        f.config.mode = 2;
+        f.configure();
+        const char key = first[0];
+        // First key lands through eBPF; the app text now holds it.
+        CHECK(committed(f.key(key, {}, 0, 0, TD_FOCUS)) == first);
+        std::unique_ptr<TdContext, decltype(&td_context_free)> checkpoint{
+            td_context_clone(f.context.get()), td_context_free};
+        CHECK(checkpoint);
+        const auto planned = f.key(key, {}, 0, 0, TD_FOCUS);
+        CHECK(planned.from_ebpf && planned.erase == 1 && committed(planned) == doubled);
+        // Fallback replay: restore, then step once with the replay flags.
+        td_context_restore(f.context.get(), checkpoint.get());
+        const auto replay = f.key(key, first, 1, 1,
+                                  TD_FOCUS | TD_SURROUNDING | TD_DAEMON_UNAVAILABLE |
+                                      TD_FALLBACK_REPLAY,
+                                  1);
+        CHECK(replay.consume && !replay.from_ebpf && replay.surrounding_edit);
+        CHECK(replay.erase == 1 && committed(replay) == doubled);
+    }
+    // Preedit fallback, daemon rejects every key before send: the first key
+    // replays into Preedit, later keys plan there directly.
+    {
+        Fixture f;
+        f.config.mode = 2;
+        f.configure();
+        std::unique_ptr<TdContext, decltype(&td_context_free)> checkpoint{
+            td_context_clone(f.context.get()), td_context_free};
+        CHECK(checkpoint);
+        CHECK(committed(f.key('o', {}, 0, 0, TD_FOCUS)) == "o");
+        td_context_restore(f.context.get(), checkpoint.get());
+        const auto replay = f.key('o', {}, 0, 0,
+                                  TD_FOCUS | TD_PREEDIT | TD_DAEMON_UNAVAILABLE | TD_FALLBACK_REPLAY);
+        CHECK(!replay.from_ebpf && shown(replay) == "o");
+        CHECK(shown(f.key('o', {}, 0, 0, TD_FOCUS | TD_PREEDIT | TD_DAEMON_UNAVAILABLE)) == "ô");
+        CHECK(committed(f.key(' ', {}, 0, 0, TD_FOCUS | TD_PREEDIT | TD_DAEMON_UNAVAILABLE)) ==
+              "ô ");
+    }
+}
 void daemonStartupPolicy() {
     Fixture f;
     f.config.app_profiles = bytes("app_id,mode,encoding,fallback,keymap\n"
@@ -1346,6 +1421,7 @@ int main(int argc, char** argv) {
     preeditOrder();
     mixedTelex();
     settlePreedit();
+    passthroughEchoGate();
     escapedRestoreBaseline();
     singleLettersAndPrefixes();
     telexPresets();
@@ -1369,6 +1445,7 @@ int main(int argc, char** argv) {
 #if TD_WITH_EBPF
     daemonStartupPolicy();
     ebpfLiteralBoundaries();
+    fallbackReplayDoubledKeys();
 #endif
     strictModesAndNfdEdits();
     inlineCompletion();

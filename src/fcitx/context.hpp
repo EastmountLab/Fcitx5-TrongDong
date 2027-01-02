@@ -56,11 +56,24 @@ struct Context final : InputContextProperty {
     uint64_t surroundingRevision = 0;
 #if TD_WITH_EBPF
     uint64_t ebpfRequestId = 0;
+    // Pre-plan policy snapshot of the in-flight eBPF request, restored if the
+    // daemon rejects before sending so the fallback replay steps the key once.
+    std::unique_ptr<TdContext, decltype(&td_context_free)> ebpfCheckpoint{nullptr, td_context_free};
+    uint64_t ebpfCheckpointRequestId = 0;
     uint64_t ebpfLastInjectionNs = 0;
     // Focus epoch for which the daemon could not complete an edit; the
     // configured fallback lane is used until the focus changes.
     uint64_t ebpfFailedFocusGen = 0;
-    std::deque<uint32_t> ebpfEcho;
+    // Short retry window after a transient preflight rejection (the daemon
+    // had no verified focus target). Do not poison the whole focus epoch:
+    // retry the eBPF lane once this monotonic deadline passes.
+    uint64_t ebpfRetryAfterNs = 0;
+    // (token, injection time ns) of synthetic keys the daemon is about to
+    // emit. Entries expire quickly: clients that insert synthetic keys
+    // directly (GTK Wayland, Chromium web fields) never echo them back
+    // through the IM, and a stale entry would swallow the user's next
+    // identical physical press — exactly the doubled-key (oo/dd/aa) case.
+    std::deque<std::pair<uint32_t, uint64_t>> ebpfEcho;
 #endif
     std::unique_ptr<EventSourceTime> echoTimeout;
     std::unique_ptr<EventSource> echoDispatch;

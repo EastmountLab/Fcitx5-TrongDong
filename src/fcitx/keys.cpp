@@ -28,10 +28,14 @@ void showStatus(T& instance, InputContext& context, const std::string& message) 
 void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
     auto& ic = *e.inputContext();
     const auto key = e.key();
-    if (!ic.hasFocus() || e.isRelease()) {
+    if (!ic.hasFocus()) {
         return;
     }
     auto& s = *ic.propertyFor(&factory_);
+    if (e.isRelease()) {
+        TD_DEBUG("keys: release sym=" << key.sym() << " rawCode=" << e.rawKey().code());
+        return;
+    }
     if (!s.enabled || s.applying) {
         return;
     }
@@ -61,19 +65,35 @@ void Addon::keyEvent(const InputMethodEntry&, KeyEvent& e) {
         return;
 #if TD_WITH_EBPF
     if (!s.ebpfEcho.empty()) {
-        uint32_t token = 0;
-        if (key.sym() == FcitxKey_BackSpace)
-            token = 8U;
-        else
-            token = Key::keySymToUnicode(key.sym());
-        if (token != 0U && token == s.ebpfEcho.front()) {
+        // Synthetic echoes that do return arrive within a few ms of
+        // injection. Older entries belong to clients that inserted the
+        // synthetic key directly (GTK Wayland, Chromium web fields) and
+        // never echo it; without expiry they would swallow the user's next
+        // identical physical press — the doubled-key (oo/dd/aa) failure.
+        // Auto-repeat is always physical, never a synthetic echo.
+        const auto nowNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        while (!s.ebpfEcho.empty() && nowNs - s.ebpfEcho.front().second > 75000000ULL)
             s.ebpfEcho.pop_front();
-            // Let the application handle its own injected key event.
-            return;
-        }
-        if (token != 0U) {
-            TD_DEBUG("delivery: unexpected echo; cleared echo queue");
-            s.ebpfEcho.clear();
+        if (!s.ebpfEcho.empty() && !e.rawKey().states().test(KeyState::Repeat)) {
+            uint32_t token = 0;
+            if (key.sym() == FcitxKey_BackSpace)
+                token = 8U;
+            else
+                token = Key::keySymToUnicode(key.sym());
+            if (token != 0U && token == s.ebpfEcho.front().first) {
+                TD_DEBUG("delivery: ebpf echo swallowed token="
+                         << token << " ageMs=" << (nowNs - s.ebpfEcho.front().second) / 1000000ULL);
+                s.ebpfEcho.pop_front();
+                // Let the application handle its own injected key event.
+                return;
+            }
+            if (token != 0U) {
+                TD_DEBUG("delivery: unexpected echo; cleared echo queue");
+                s.ebpfEcho.clear();
+            }
         }
     }
 #endif
@@ -214,7 +234,7 @@ void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
         }
     }
     if (ordered && !s.heldKeys.empty()) {
-        enqueue(ic, s, {k, e.rawKey(), e.time()});
+        enqueue(ic, s, {k, e.rawKey(), e.time(), requestedMode(&ic) == Mode::Ebpf});
         if (!s.echoDispatch || !s.echoDispatch->isEnabled() || ic.frontendName() != "wayland_v2") {
             drainKeys(ic, s);
         }
@@ -224,7 +244,7 @@ void Addon::routeKey(KeyEvent& e, Context& s, uint32_t k) {
         if (deliver(ic, s, k, &wait, false, e.rawKey(), e.time())) {
             e.filterAndAccept();
         } else if (wait) {
-            enqueue(ic, s, {k, e.rawKey(), e.time()});
+            enqueue(ic, s, {k, e.rawKey(), e.time(), requestedMode(&ic) == Mode::Ebpf});
             e.filterAndAccept();
         }
     }

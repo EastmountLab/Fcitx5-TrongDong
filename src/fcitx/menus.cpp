@@ -11,6 +11,7 @@
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/instance.h>
 #include <fcitx/userinterfacemanager.h>
+#include <chrono>
 
 namespace td::frontend {
 using namespace fcitx;
@@ -67,11 +68,17 @@ void Addon::markDaemonAvailability(TdFrame& frame, const Context& s) {
         return;
     auto& client = td::EbpfClient::instance();
     const uint64_t focusGen = client.focusGeneration();
+    const uint64_t nowNs = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
     // The daemon is unusable for this focus epoch when it is disconnected,
     // has no focused client socket yet, or failed an edit for this epoch.
-    // Use the configured fallback lane instead of swallowing keys.
+    // A transient preflight rejection only pauses eBPF until its short retry
+    // deadline so one missed focus event cannot force Preedit for all words.
     if (!client.available() || focusGen == 0U ||
-        (s.ebpfFailedFocusGen != 0U && s.ebpfFailedFocusGen == focusGen))
+        (s.ebpfFailedFocusGen != 0U && s.ebpfFailedFocusGen == focusGen) ||
+        (s.ebpfRetryAfterNs != 0U && nowNs < s.ebpfRetryAfterNs))
         frame.flags |= TD_DAEMON_UNAVAILABLE;
 }
 #endif

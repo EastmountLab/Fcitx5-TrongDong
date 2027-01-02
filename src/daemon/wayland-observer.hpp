@@ -52,6 +52,7 @@ namespace td {
     struct FocusGenerationCounts {
         uint64_t waylandEnter = 0;
         uint64_t waylandLeave = 0;
+        uint64_t waylandRecovered = 0;
         uint64_t x11FocusIn = 0;
         uint64_t x11FocusOut = 0;
         uint64_t x11KeyTarget = 0;
@@ -289,6 +290,7 @@ namespace td {
         bool              untrackClientInodeIf(uint64_t inode, const ProcessWatch* expected, uint64_t* retiredCookie = nullptr,
                                                const std::chrono::steady_clock::time_point* lastSeen = nullptr, uint64_t expectedCookie = 0);
         void              applyKeyboardMessageLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t opcode, uint32_t serial, uint32_t format, uint32_t keymapSize);
+        void              recoverFocusLocked(uint64_t inode, Connection& conn, uint32_t objectId, uint32_t serial);
         void              applyPendingWireLocked(uint64_t inode, Connection& conn);
         // Bytes captured before the connection was identified are fed into the
         // connection state under mutex_, before the live path can see it.
